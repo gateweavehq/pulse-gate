@@ -15,7 +15,8 @@ button[disabled]{opacity:.4;cursor:default}.actions{display:flex;gap:10px;margin
 </style></head><body>
 <div class="brand"><svg width="44" height="44" viewBox="0 0 240 240"><rect width="240" height="240" rx="52" fill="#0a0f0d"/><path d="M58 202 V112 a62 62 0 0 1 124 0 V202" fill="none" stroke="#e8f5ee" stroke-width="22" stroke-linecap="round"/><polyline points="26,142 82,142 104,100 130,180 148,142 214,142" fill="none" stroke="#22ff88" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/></svg><h1>Pulse<span>Gate</span></h1></div>
 <p class="tag">Agents propose. A live human approves. · <span id="mode">…</span></p>
-<div class="card"><div class="row"><div><div class="t">Agent wants to send €240</div><div class="s" id="prompt">Press start, then look at the camera</div></div><span class="pill wait" id="pill">● Idle</span></div>
+<div class="card"><div class="row"><div><div class="t">Agent wants to send €240</div><div class="s" id="prompt">Press Start to simulate a signal</div></div><span class="pill wait" id="pill">● Idle</span></div>
 <canvas id="wave" width="640" height="144"></canvas><div class="mono" id="metrics">pulse — bpm · breath —/min</div>
 <div class="actions"><button class="primary" id="start">Start check</button><button class="primary" id="approve" disabled>Approve</button><button class="ghost" id="reject">Reject</button></div></div>
+<script src="dist/mockSignal.js"></script>
 <script src="dist/renderer.js"></script></body></html>

@@ -1,14 +1,13 @@
-import type { SignalSample } from "./types";
-
 /**
  * Simulated signal source so the UI runs without camera/SDK/credits.
  * Emits ~72 bpm pulse waveform + ~14 breaths/min, locking after ~3 s.
  */
-export class MockSignal {
+class MockSignal {
   private timer: ReturnType<typeof setInterval> | null = null;
   private startedAt = 0;
 
-  start(onSample: (s: SignalSample) => void): void {
+  start(onSample: (s: import("./types").SignalSample) => void): void {
+    this.stop();
     this.startedAt = Date.now();
     this.timer = setInterval(() => {
       const t = (Date.now() - this.startedAt) / 1000;
