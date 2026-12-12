@@ -43,6 +43,21 @@ The draft Worker returns HTTP 503 for approval, redemption and key discovery.
 Use the local mock mode while passkey verification and single-use redemption are
 under development.
 
+## Action identity
+
+`node demo-agent.mjs` prints a local example proposal and its action digest.
+The digest is lowercase SHA-256 hex of the UTF-8 bytes of the RFC 8785
+canonical JSON object `{ "tool": <name>, "args": <object> }`.
+
+The executor must derive both fields from the actual validated instruction
+it will execute, including every property that affects the operation. For a
+future redemption request, it must recompute the digest from that instruction
+and compare it with the approval claim. Audience and token lifetime belong
+to separate claims. Parse and validate inputs before hashing, including
+rejecting duplicate JSON member names at ingress and applying the tool's
+numeric precision rules. Use strings for exact values outside JSON number
+precision.
+
 ## Honest limits
 
 Camera liveness alone does not stop virtual-camera injection. PulseGate is a
