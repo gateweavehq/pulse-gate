@@ -5,6 +5,7 @@ import { Alert, AlertDescription } from "../components/ui/alert";
 import { Progress } from "../components/ui/progress";
 import { Switch } from "../components/ui/switch";
 import { Confirmation } from "./Confirmation";
+import { StagingConfirmation, useStagingQueue } from "./StagingConfirmation";
 import { Camera } from "./Camera";
 import { Controller, request, running, type Snapshot } from "./controller";
 
@@ -22,8 +23,9 @@ function Diagnostics({ state: s }: { state: Snapshot }) {
   </details>;
 }
 
-export function App({ controller }: { controller: Controller }) {
+export function App({ controller, staging = false }: { controller: Controller; staging?: boolean }) {
   const s = useSyncExternalStore(controller.subscribe, controller.snapshot, controller.snapshot);
+  const queue = useStagingQueue(staging, controller);
   const active = running(s);
   const status = s.phase === "waiting" ? "Measuring" : s.phase === "verified" ? "Pulse confirmed" :
     s.phase === "idle" ? "Awaiting check" : "Check ended";
@@ -38,12 +40,12 @@ export function App({ controller }: { controller: Controller }) {
   return <main className="presence-motion" data-phase={s.phase} data-platform={platform.startsWith("Win") ? "windows" : platform.startsWith("Mac") ? "mac" : undefined}>
     <header><div className="brand"><img src="logo-light.svg" alt="" width="24" height="24" /><h1>PulseGate</h1></div>
       <p>Agents propose. A live human approves.</p>
-      <span className="mode">{mode}{!s.real && s.unavailable && <small>Real measurement unavailable</small>}</span>
+      <span className="mode">{staging && "Staging · "}{mode}{!s.real && s.unavailable && <small>Real measurement unavailable</small>}</span>
     </header>
-    <Confirmation part={request} phase={s.phase} simulated={!s.wasReal} answer={controller.answer} />
+    {staging ? <StagingConfirmation {...queue} verified={verified && s.remaining > 0} /> : <Confirmation part={request} phase={s.phase} simulated={!s.wasReal} answer={controller.answer} />}
     <section className="presence" aria-labelledby="presence-title">
       <div className="section-head"><h2 id="presence-title">Presence check</h2>
-        <Button onClick={() => void controller.start()} disabled={active || verified} className="start"><Play />Start check</Button></div>
+        <Button onClick={() => void controller.start()} disabled={active || verified || (staging && (!queue.proposal || queue.status !== "pending"))} className="start"><Play />Start check</Button></div>
       <div className="camera-option"><div><label id="camera-label" htmlFor="real">Use real camera measurement</label>
         <p id="camera-cost">Up to 45 seconds · uses one measurement credit</p></div>
         <Switch id="real" aria-labelledby="camera-label" aria-describedby="camera-cost" checked={s.real}

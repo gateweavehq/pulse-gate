@@ -1,6 +1,6 @@
 # Staging passkey test
 
-The staging Worker supports one fixed, simulated payment and a dedicated
+The staging Worker supports agent-proposed EUR payments and the fixed-action simulation on a dedicated
 staging D1 database. The main Worker continues to reject approval API
 requests. The staging browser uses native WebAuthn and retains the approval
 token only in page memory. The browser remembers the registered credential
@@ -9,8 +9,8 @@ ID so revisiting staging can reuse the same passkey.
 ## Local validation
 
 Create `staging/.dev.vars` with `STAGING_ENABLED=true`, `STAGING_ORIGIN=http://localhost:8787`,
-a random `STAGING_ACCESS_KEY` of at least 32 characters and
-`STAGING_SIGNING_JWK` containing a local Ed25519 private JWK. Keep both keys
+independent random `STAGING_ACCESS_KEY` and `STAGING_AGENT_KEY` values of at least 32 characters each, and
+`STAGING_SIGNING_JWK` containing a local Ed25519 private JWK. Keep all secrets
 out of Git. The supplied config uses a synthetic database ID for local use.
 
 Run the migrations and start the Worker from the repository root:
@@ -29,3 +29,59 @@ Use the exact HTTPS origin the tester opens. WebAuthn credentials in the
 local test belong to localhost. Serve the staging assets and API under the
 same origin. The public demo assets can be served alongside them. The
 staging access key is supplied only to authorized testers.
+
+## Agent handoff
+
+Apply all migrations through `0005_staging_proposals.sql` before publishing
+the staging Worker and assets. Configure the Worker secret `STAGING_AGENT_KEY`
+and give that value to the demo agent and companion as `PULSEGATE_AGENT_KEY`.
+The browser uses the separate tester access key. All API requests use POST
+with JSON. Browser requests must also supply the matching Origin.
+
+The following shell example uses curl and jq. Keep the same local action
+through proposal and redemption. A proposal waits up to five minutes and the
+receipt lasts up to two minutes after issuance.
+
+```sh
+origin='https://<staging-host>'
+agent_key='<staging-agent-key>'
+agent() {
+  curl --silent --show-error --fail-with-body "$origin/staging/api/agent/$1" \
+    -H "Authorization: Bearer $agent_key" -H 'Content-Type: application/json' \
+    --data-binary @-
+}
+action='{"tool":"payments.send","args":{"amountMinor":1234,"recipient":"vendor@example.com","currency":"EUR"}}'
+proposal=$(printf '%s' "$action" | agent propose)
+printf '%s' "$proposal" | jq '{summary,approvalUrl}'
+id=$(printf '%s' "$proposal" | jq -r .id)
+printf '{}' | agent pending | jq
+```
+
+Run the companion presence check, scan the QR or open the approval on this
+computer, then review and approve with a registered passkey. The browser
+also supports rejection. In the same shell, claim the receipt and redeem it
+against the original payment.
+
+```sh
+state=$(jq -n --arg id "$id" '{id:$id}' | agent status)
+printf '%s' "$state" | jq '{status,expiresAt}'
+# Repeat the status call while pending. Keep the first approved response.
+if printf '%s' "$state" | jq -e '.token | type == "string"' >/dev/null; then
+  printf '%s' "$state" | jq --arg id "$id" --argjson action "$action" \
+    '$action + {id:$id,token:.token}' | agent redeem
+fi
+unset state agent_key
+```
+
+The companion sends `observeOnly: true` on status requests. This leaves the
+one-time claim for the executor. Dismiss hides a request in the current
+companion session. The approval page performs server-side rejection.
+
+Issuance commits the receipt and advances the challenge before signing.
+Publishing the signed token to the proposal requires a subsequent guarded
+write. A crash between those steps can leave the proposal pending until
+expiry. Its approved challenge prevents replacement, and the undelivered
+receipt cannot authorize another action. Submit a fresh proposal in that
+case, or if the executor loses the first token response. Rejection and
+redemption update the linked proposal in the same database statement via
+migration 0005 triggers.

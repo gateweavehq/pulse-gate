@@ -10,6 +10,8 @@ const messages = {
   passkey_refused: "The device passkey could not be registered.",
   passkey_or_approval_refused: "The device could not verify this approval.",
 };
+const proposalId = location.hash.match(/^#approve=([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i)?.[1];
+let reviewed;
 let credentialId = readCredential();
 let proposal;
 let token;
@@ -54,9 +56,9 @@ async function api(endpoint, body) {
 function updateControls(busy = false) {
   buttons.forEach(button => { button.disabled = busy; });
   if (busy) return;
-  byId("begin").disabled = !credentialId;
-  byId("approve").disabled = !proposal;
-  byId("reject").disabled = !proposal;
+  byId("begin").disabled = !(credentialId || proposalId);
+  byId("approve").disabled = proposalId ? !credentialId || reviewed?.status !== "pending" : !proposal;
+  byId("reject").disabled = proposalId ? !credentialId || reviewed?.status !== "pending" : !proposal;
   byId("redeem").disabled = !token;
 }
 
@@ -83,10 +85,21 @@ handle("enroll", async () => {
   rememberCredential(enrollment.credentialId);
   proposal = token = undefined;
   byId("review").hidden = true;
+  if (proposalId) return review();
   byId("status").textContent = "Passkey registered. Review the test action.";
 });
 
+async function review() {
+  reviewed = await api("proposal", { id: proposalId });
+  byId("summary").textContent = reviewed.summary;
+  byId("details").textContent = reviewed.tool + "\n" + JSON.stringify(reviewed.args, null, 2);
+  byId("review").hidden = false;
+  byId("status").textContent = reviewed.status === "pending"
+    ? "Test only. No money moves. " + (credentialId ? "Review the details before approving." : "Register a passkey to continue.")
+    : "Proposal " + reviewed.status + ".";
+}
 handle("begin", async () => {
+  if (proposalId) return review();
   proposal = await api("approval/start", { credentialId });
   token = undefined;
   byId("summary").textContent = proposal.summary;
@@ -95,15 +108,19 @@ handle("begin", async () => {
 });
 
 handle("approve", async () => {
+  if (proposalId) await startLinked();
   const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(proposal.options) });
   ({ token } = await api("approval/finish", { id: proposal.id, response: passkey.toJSON() }));
   proposal = undefined;
+  if (proposalId) return review();
   byId("status").textContent = "Passkey approved the test action. The one-time approval is ready.";
 });
 
 handle("reject", async () => {
+  if (proposalId) await startLinked();
   await api("approval/reject", { id: proposal.id });
   proposal = token = undefined;
+  if (proposalId) return review();
   byId("status").textContent = "Rejected. The test action did not run.";
 });
 
@@ -117,3 +134,17 @@ if (credentialId) {
   byId("status").textContent = "Passkey remembered on this browser. Enter your staging access key to continue.";
 }
 updateControls();
+
+async function startLinked() {
+  if (!proposal || proposal.expiresAt <= Date.now()) {
+    const started = Date.now();
+    proposal = await api("approval/start", { credentialId, proposalId });
+    proposal.expiresAt = Math.min(started + 120000, reviewed.expiresAt);
+  }
+}
+
+if (proposalId) {
+  byId("redeem").hidden = true;
+  byId("intro").textContent = "Review the agent’s simulated payment. The agent can run it once after passkey approval.";
+  byId("access-key").addEventListener("change", () => byId("begin").click());
+}

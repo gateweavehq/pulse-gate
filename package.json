@@ -5,6 +5,7 @@
     "@tailwindcss/cli": "4.3.5",
     "@tailwindcss/oxide-wasm32-wasi": "4.3.5",
     "@types/node": "^22.0.0",
+    "@types/qrcode": "1.5.6",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "electron": "45.6.1",
@@ -27,7 +28,7 @@
     "dev": "tsc -p tsconfig.json --watch",
     "start": "npm run build && electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && tsc worker/staging.mts worker/index.ts worker/approval.mts worker/issuance.ts worker/receipts.ts worker/passkeys.ts --strict --skipLibCheck --target ES2022 --module NodeNext --allowJs --outDir dist && node --test test/renderer.test.cjs test/worker.test.cjs test/action.test.mjs test/receipts.test.cjs test/issuance.test.cjs test/passkeys.test.cjs test/approval.test.mjs test/staging.test.mjs test/measurement.test.cjs test/autoframe.test.cjs test/adaptive.test.cjs"
+    "test": "npm run build && tsc worker/staging.mts worker/index.ts worker/approval.mts worker/issuance.ts worker/receipts.ts worker/passkeys.ts --strict --skipLibCheck --target ES2022 --module NodeNext --allowJs --outDir dist && node --test test/renderer.test.cjs test/worker.test.cjs test/action.test.mjs test/receipts.test.cjs test/issuance.test.cjs test/passkeys.test.cjs test/approval.test.mjs test/staging.test.mjs test/measurement.test.cjs test/autoframe.test.cjs test/adaptive.test.cjs test/companion-staging.test.cjs test/demo-agent.test.mjs test/staging-page.test.mjs"
   },
   "version": "0.1.0",
   "dependencies": {
@@ -39,6 +40,7 @@
     "cn": "0.5.2",
     "jose": "6.2.19",
     "lucide-react": "1.87.0",
+    "qrcode": "1.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   }

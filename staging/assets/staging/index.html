@@ -17,13 +17,14 @@
     button { min-height: 44px; padding: 8px 14px; border-radius: 8px; border: 1px solid #689a7b; background: #173625; color: inherit; font: inherit; font-weight: 650; cursor: pointer; }
     button:disabled { opacity: .48; cursor: default; }
     :focus-visible { outline: 2px solid #9af9be; outline-offset: 3px; }
+    #summary, #details { overflow-wrap: anywhere; white-space: pre-wrap; }
     #status { padding: 12px; border-radius: 8px; background: #19241d; }
   </style>
 </head>
 <body>
   <main>
     <h1>Test a passkey approval</h1>
-    <p>Use your device passkey to approve a test action and redeem the approval once. This test sends no payment.</p>
+    <p id="intro">Use your device passkey to approve a test action and redeem the approval once. This test sends no payment.</p>
     <section>
       <label for="access-key">Staging access key</label>
       <input id="access-key" type="password" autocomplete="off" spellcheck="false">
@@ -35,6 +36,7 @@
     <section id="review" hidden>
       <h2>Test action</h2>
       <p id="summary"></p>
+      <pre id="details"></pre>
       <div class="actions">
         <button id="approve" type="button">Approve with passkey</button>
         <button id="reject" type="button">Reject</button>

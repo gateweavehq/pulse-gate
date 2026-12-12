@@ -119,6 +119,8 @@ button:disabled, [data-disabled] { cursor: default; }
 /* An enabled Approve is the one green action on the card; Reject stays quiet. */
 .request .approve-button:not(:disabled) { background: #0b7a45; color: #ffffff; }
 .request .approve-button:not(:disabled):hover { background: #096238; }
+.passkey-handoff { display: grid; justify-items: start; gap: 8px; margin-top: 12px; }
+.passkey-handoff h3 { font-weight: 650; }
 .presence { margin: 32px 0 22px; }
 .section-head, .camera-option, .instrument-head, .window-time, summary { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .section-head h2 { font: 600 28px/1.15 "Fraunces", Georgia, serif; font-variation-settings: "opsz" 48, "SOFT" 30; letter-spacing: -.015em; }

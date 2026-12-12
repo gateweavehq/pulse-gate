@@ -6,11 +6,12 @@ import {
 import { base64url, importJWK, type JWK } from "jose";
 import { approveWithPasskey, redeemSignedApproval } from "./approval.mjs";
 import { isTopLevelPasskeyResponse } from "./passkeys.js";
-import { actionHash } from "../shared/action.mjs";
+import { actionHash, canonicalJSON } from "../shared/action.mjs";
 
 interface Statement {
   bind(...values: (string | number)[]): Statement;
   first<T>(): Promise<T | null>;
+  all<T>(): Promise<{ results: T[] }>;
   run(): Promise<WriteResult>;
 }
 interface WriteResult { success: boolean; meta: { changes: number } }
@@ -18,6 +19,7 @@ interface Env {
   DB: { prepare(sql: string): Statement; batch(statements: Statement[]): Promise<WriteResult[]> };
   STAGING_ENABLED?: string;
   STAGING_ORIGIN: string;
+  STAGING_AGENT_KEY?: string;
   STAGING_ACCESS_KEY?: string;
   STAGING_SIGNING_JWK: string;
 }
@@ -31,13 +33,28 @@ const lifetimeMs = 120_000;
 
 type Credential = { id: string; userHandle: string; publicKey: string; counter: number };
 
+type Payment = typeof action.args;
+interface Proposal {
+  id: string; tool: string; args_json: string; action_hash: string; summary: string;
+  status: string; expires_at: number;
+}
+
+function allowed(tool: unknown, value: unknown): value is Payment {
+  if (tool !== "payments.send" || !value || typeof value !== "object" || Array.isArray(value)) return false;
+  const args = value as Payment;
+  return Object.keys(args).length === 3 && args.currency === "EUR"
+    && Number.isInteger(args.amountMinor) && args.amountMinor >= 1 && args.amountMinor <= 1_000_000
+    && typeof args.recipient === "string" && args.recipient.length <= 254
+    && /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(args.recipient);
+}
+
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
 }
 
-function authorized(request: Request, env: Env): boolean {
-  const key = env.STAGING_ACCESS_KEY;
-  if (!key || key.length < 32 || request.headers.get("origin") !== env.STAGING_ORIGIN) return false;
+function authorized(request: Request, env: Env, agent: boolean): boolean {
+  const key = agent ? env.STAGING_AGENT_KEY : env.STAGING_ACCESS_KEY;
+  if (!key || key.length < 32 || (!agent && request.headers.get("origin") !== env.STAGING_ORIGIN)) return false;
   const offered = new TextEncoder().encode(request.headers.get("authorization") ?? "");
   const expected = new TextEncoder().encode(`Bearer ${key}`);
   return offered.length === expected.length && timingSafeEqual(offered, expected);
@@ -83,7 +100,7 @@ export default {
       return json({ error: "not_found" }, 404);
     }
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
-    if (url.origin !== env.STAGING_ORIGIN || !authorized(request, env)) {
+    if (url.origin !== env.STAGING_ORIGIN || !authorized(request, env, url.pathname.startsWith("/staging/api/agent/"))) {
       return json({ error: "unauthorized" }, 401);
     }
 
@@ -94,10 +111,51 @@ export default {
       const rpID = url.hostname;
       const origin = env.STAGING_ORIGIN;
       const db = env.DB;
-      const digest = await actionHash(action.tool, action.args);
+      const approvalUrl = (id: string) => origin + "/staging/#approve=" + id;
+      const lookup = (id: unknown) => db.prepare(`SELECT id, tool, args_json, action_hash, summary, expires_at,
+        CASE WHEN status = 'pending' AND expires_at <= ? THEN 'expired' ELSE status END AS status
+        FROM staging_proposals WHERE id = ?`).bind(Date.now(), field(id)).first<Proposal>();
+      const unavailable = () => json({ error: "approval_unavailable" }, 409);
+      const refused = () => json({ error: "receipt_refused" }, 409);
       const keyConfig = { issuer: origin, keyId: "pulsegate-staging-1" };
 
       switch (url.pathname) {
+        case "/staging/api/agent/propose": {
+          const { tool, args } = body;
+          if (!allowed(tool, args)) return json({ error: "action_not_allowed" }, 400);
+          const id = crypto.randomUUID();
+          const digest = await actionHash(tool, args);
+          const summary = `Send €${(args.amountMinor / 100).toFixed(2)} to ${args.recipient} (test only)`;
+          const now = Date.now();
+          const result = await db.prepare(`INSERT INTO staging_proposals
+            (id, tool, args_json, action_hash, summary, status, created_at, expires_at)
+            SELECT ?, ?, ?, ?, ?, 'pending', ?, ? WHERE
+            (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 20`)
+            .bind(id, "payments.send", canonicalJSON(args), digest, summary, now, now + 300_000, now).run();
+          return changed(result) ? json({ id, digest, summary, approvalUrl: approvalUrl(id) })
+            : json({ error: "too_many_pending" }, 409);
+        }
+        case "/staging/api/agent/pending": {
+          const { results } = await db.prepare(`SELECT id, tool, args_json, action_hash, summary, expires_at
+            FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
+            ORDER BY created_at DESC, rowid DESC LIMIT 20`).bind(Date.now()).all<Proposal>();
+          return json(results.map(p => ({ id: p.id, tool: p.tool, args: JSON.parse(p.args_json),
+            digest: p.action_hash, summary: p.summary, expiresAt: p.expires_at, approvalUrl: approvalUrl(p.id) })));
+        }
+        case "/staging/api/proposal":
+        case "/staging/api/agent/status": {
+          const p = await lookup(body.id);
+          if (!p) return unavailable();
+          if (p.status === "approved" && url.pathname.endsWith("/status") && body.observeOnly !== true) {
+            const claimed = await db.prepare(`UPDATE staging_proposals SET token_taken_at = ?
+              WHERE id = ? AND status = 'approved' AND token_taken_at IS NULL AND token IS NOT NULL
+              RETURNING status, expires_at AS expiresAt, token`).bind(Date.now(), field(body.id)).first();
+            if (claimed) return json(claimed);
+          }
+          const state = { status: p.status, expiresAt: p.expires_at };
+          return json(url.pathname.endsWith("/status") ? state
+            : { ...state, summary: p.summary, tool: p.tool, args: JSON.parse(p.args_json) });
+        }
         case "/staging/api/enroll/start": {
           const options = await generateRegistrationOptions({
             rpName: "PulseGate staging", rpID, userID, userName: "staging-tester",
@@ -146,6 +204,23 @@ export default {
           });
           const id = crypto.randomUUID();
           const now = Date.now();
+          if (body.proposalId !== undefined) {
+            const p = await lookup(body.proposalId);
+            if (!p || p.status !== "pending") return unavailable();
+            const [linked, inserted] = await db.batch([
+              db.prepare(`UPDATE staging_proposals SET challenge_id = ? WHERE id = ? AND status = 'pending'
+                AND expires_at > ? AND (challenge_id IS NULL OR challenge_id IN
+                  (SELECT id FROM challenges WHERE status = 'pending' AND expires_at <= ?))`)
+                .bind(id, p.id, now, now),
+              db.prepare(`INSERT INTO challenges (id, action_hash, summary, nonce, prompt, created_at, expires_at,
+                approval_credential_id, approval_audience)
+                SELECT challenge_id, action_hash, summary, ?, 'passkey', ?, min(expires_at, ?), ?, ?
+                FROM staging_proposals WHERE id = ? AND challenge_id = ?`)
+                .bind(options.challenge, now, now + lifetimeMs, credential.id, audience, p.id, id),
+            ]);
+            return changed(linked) && changed(inserted) ? json({ id, summary: p.summary, options }) : unavailable();
+          }
+          const digest = await actionHash(action.tool, action.args);
           await db.prepare(`INSERT INTO challenges (id, action_hash, summary, nonce, prompt, created_at, expires_at,
               approval_credential_id, approval_audience) VALUES (?, ?, ?, ?, 'passkey', ?, ?, ?, ?)`)
             .bind(id, digest, summary, options.challenge, now, now + lifetimeMs, credential.id, audience).run();
@@ -153,27 +228,47 @@ export default {
         }
         case "/staging/api/approval/finish": {
           const id = field(body.id);
-          const snapshot = await db.prepare(`SELECT c.nonce, p.id, p.user_handle AS userHandle, p.public_key AS publicKey, p.counter
+          const snapshot = await db.prepare(`SELECT c.nonce, c.action_hash AS actionHash, s.id AS proposalId, p.id, p.user_handle AS userHandle, p.public_key AS publicKey, p.counter
               FROM challenges c JOIN approval_passkeys p ON p.id = c.approval_credential_id
-              WHERE c.id = ? AND c.status = 'pending' AND c.action_hash = ? AND c.approval_audience = ?
+              LEFT JOIN staging_proposals s ON s.challenge_id = c.id
+              WHERE c.id = ? AND c.status = 'pending' AND c.approval_audience = ?
                 AND c.expires_at > ? AND p.user_handle = ? AND p.revoked_at IS NULL`)
-            .bind(id, digest, audience, Date.now(), userHandle).first<Credential & { nonce: string }>();
+            .bind(id, audience, Date.now(), userHandle).first<Credential & { nonce: string; actionHash: string; proposalId: string | null }>();
           if (!snapshot) return json({ error: "approval_unavailable" }, 409);
           const privateKey = await importJWK(JSON.parse(env.STAGING_SIGNING_JWK) as JWK, "Ed25519");
           if (privateKey instanceof Uint8Array || privateKey.type !== "private") return json({ error: "staging_unavailable" }, 503);
-          const { nonce, ...credential } = snapshot;
+          const { nonce, actionHash: digest, proposalId, ...credential } = snapshot;
           const token = await approveWithPasskey(db, body.response as AuthenticationResponseJSON, {
             challenge: { id, nonce, actionHash: digest, audience }, credential,
           }, { ...keyConfig, origin, rpID, privateKey });
-          return token ? json({ token }) : json({ error: "passkey_or_approval_refused" }, 403);
+          if (!token) return json({ error: "passkey_or_approval_refused" }, 403);
+          if (!proposalId) return json({ token });
+          const stored = await db.prepare(`UPDATE staging_proposals SET status = 'approved', token = ?
+            WHERE id = ? AND challenge_id = ? AND action_hash = ? AND status = 'pending'`)
+            .bind(token, proposalId, id, digest).run();
+          return changed(stored) ? json({ approved: true }) : unavailable();
         }
         case "/staging/api/approval/reject": {
           const result = await db.prepare(`UPDATE challenges SET status = 'rejected'
-            WHERE id = ? AND action_hash = ? AND approval_audience = ? AND status = 'pending' AND expires_at > ?`)
-            .bind(field(body.id), digest, audience, Date.now()).run();
+            WHERE id = ? AND approval_audience = ? AND status = 'pending' AND expires_at > ?
+              AND NOT EXISTS (SELECT 1 FROM staging_proposals p WHERE p.challenge_id = challenges.id
+                AND (p.action_hash <> challenges.action_hash OR p.status <> 'pending'))`)
+            .bind(field(body.id), audience, Date.now()).run();
           return changed(result) ? json({ rejected: true }) : json({ error: "approval_unavailable" }, 409);
         }
+        case "/staging/api/agent/redeem":
         case "/staging/api/redeem": {
+          let digest: string;
+          if (url.pathname.includes("/agent/")) {
+            if (!allowed(body.tool, body.args)) return refused();
+            digest = await actionHash(body.tool, body.args);
+            const match = await db.prepare(`SELECT id FROM staging_proposals
+              WHERE id = ? AND action_hash = ? AND status = 'approved' AND token = ?`)
+              .bind(field(body.id), digest, field(body.token)).first();
+            if (!match) return refused();
+          } else {
+            digest = await actionHash(action.tool, action.args);
+          }
           const { kty, crv, x } = JSON.parse(env.STAGING_SIGNING_JWK) as JWK;
           const publicKey = await importJWK({ kty, crv, x } as JWK, "Ed25519");
           if (publicKey instanceof Uint8Array || publicKey.type !== "public") return json({ error: "staging_unavailable" }, 503);

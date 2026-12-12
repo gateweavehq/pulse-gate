@@ -45,3 +45,17 @@ test("verified shows the camera-off status, countdown and enabled Approve in the
   assert.doesNotMatch(approve, /\sdisabled=/);
   controller.close();
 });
+
+test("real proposal shows its summary and gates QR handoff on verification", () => {
+  const { StagingConfirmation } = require("../dist/ui/StagingConfirmation");
+  const proposal = { id: "proposal", summary: "Send €12.34 to vendor@example.com (test only)",
+    args: { amountMinor: 1234, recipient: "vendor@example.com" }, expiresAt: Date.now() + 60000 };
+  const card = verified => renderToString(createElement(StagingConfirmation, {
+    proposal, waiting: 2, status: "pending", dismiss() {}, verified,
+  }));
+  assert.match(card(false), /Send €12.34 to vendor@example.com/);
+  assert.doesNotMatch(card(false), /Scan with your phone|Open on this computer/);
+  assert.match(card(true), /Approve with your passkey/);
+  assert.match(card(true), /Scan with your phone/);
+  assert.match(card(true), /Open on this computer/);
+});
