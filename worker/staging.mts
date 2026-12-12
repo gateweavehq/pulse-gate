@@ -249,12 +249,14 @@ export default {
           return changed(stored) ? json({ approved: true }) : unavailable();
         }
         case "/staging/api/approval/reject": {
-          const result = await db.prepare(`UPDATE challenges SET status = 'rejected'
+          // Success is the returned row: D1 counts the proposal trigger's write in meta.changes.
+          const rejected = await db.prepare(`UPDATE challenges SET status = 'rejected'
             WHERE id = ? AND approval_audience = ? AND status = 'pending' AND expires_at > ?
               AND NOT EXISTS (SELECT 1 FROM staging_proposals p WHERE p.challenge_id = challenges.id
-                AND (p.action_hash <> challenges.action_hash OR p.status <> 'pending'))`)
-            .bind(field(body.id), audience, Date.now()).run();
-          return changed(result) ? json({ rejected: true }) : json({ error: "approval_unavailable" }, 409);
+                AND (p.action_hash <> challenges.action_hash OR p.status <> 'pending'))
+            RETURNING id`)
+            .bind(field(body.id), audience, Date.now()).first<{ id: string }>();
+          return rejected ? json({ rejected: true }) : json({ error: "approval_unavailable" }, 409);
         }
         case "/staging/api/agent/redeem":
         case "/staging/api/redeem": {

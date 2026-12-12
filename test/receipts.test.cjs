@@ -33,10 +33,7 @@ function fixture(t) {
       return {
         bind(...values) {
           return {
-            async run() {
-              const { changes } = statement.run(...values);
-              return { success: true, meta: { changes } };
-            },
+            async first() { return statement.get(...values) ?? null; },
           };
         },
       };

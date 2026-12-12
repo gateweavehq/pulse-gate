@@ -21,10 +21,12 @@ const routes = ["enroll/start", "enroll/finish", "approval/start", "approval/fin
 
 async function setup(t) {
   const sql = new DatabaseSync(":memory:");
+  let total;
   t.after(() => sql.close());
   for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals"]) {
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
+  total = sql.prepare("SELECT total_changes() AS n");
   const DB = {
     prepare(query) {
       const statement = sql.prepare(query);
@@ -33,7 +35,12 @@ async function setup(t) {
           return {
             all: () => ({ results: statement.all(...values) }),
             first: () => statement.get(...values) ?? null,
-            run: () => ({ success: true, meta: { changes: statement.run(...values).changes } }),
+            // Like D1, count every row the statement changed, trigger writes included.
+            run: () => {
+              const before = total.get().n;
+              statement.run(...values);
+              return { success: true, meta: { changes: total.get().n - before } };
+            },
           };
         },
       };
