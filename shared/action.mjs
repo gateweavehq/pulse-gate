@@ -49,12 +49,16 @@ function valueJSON(value, ancestors) {
   return serialized;
 }
 
+export function canonicalJSON(value) {
+  return valueJSON(value, new WeakSet());
+}
+
 /** Hash a tool name and scoped JSON arguments using RFC 8785 serialization. */
 export async function actionHash(tool, args) {
   if (typeof tool !== "string" || tool.trim() === "" || !isRecord(args)) {
     throw new TypeError("Expected a tool name and JSON arguments object");
   }
-  const canonical = valueJSON({ tool, args }, new WeakSet());
+  const canonical = canonicalJSON({ tool, args });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }

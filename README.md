@@ -16,24 +16,28 @@ The public Worker ([worker/index.ts](worker/index.ts)) still returns HTTP 503
 for challenge, verification, redemption and key discovery.
 
 The staging Worker ([worker/staging.mts](worker/staging.mts)) runs the full
-passkey flow behind an access key. The flow was validated with a real device.
+passkey flow behind an access key. Agents can propose EUR test payments and
+collect a single-use receipt after browser approval.
 The test payment is simulated and moves no money.
 [Hosted staging](https://pulse.gateweave.com/staging/)
 
 ## How it works
 
-1. The action digest is the lowercase SHA-256 hex of the UTF-8 bytes of the
+1. The companion displays the oldest pending proposal. A presence check opens a
+   60-second window to scan its QR code or open the approval page locally. The
+   tester reviews the server-generated summary and approves with a passkey.
+2. The action digest is the lowercase SHA-256 hex of the UTF-8 bytes of the
    RFC 8785 canonical JSON object containing the tool name and arguments
    (`tool` and `args`). The executor recomputes it from the validated
    instruction it will execute. [Action digest code](shared/action.mjs)
-2. After verifying the passkey, the server records the receipt, marks the
+3. After verifying the passkey, the server records the receipt, marks the
    challenge approved and updates the passkey counter in one D1 operation.
    [Issuance code](worker/issuance.ts) ·
    [Migration 0003](migrations/0003_atomic_approval_issuance.sql)
-3. After D1 commits, the server signs an Ed25519 receipt bound to the action
+4. After D1 commits, the server signs an Ed25519 receipt bound to the action
    digest and executor. The receipt lasts at most 120 seconds.
    [Approval service](worker/approval.mts)
-4. Redemption checks the signed receipt against the executor and action
+5. Redemption checks the signed receipt against the executor and action
    digest. A conditional database update consumes a matching, unused,
    unexpired receipt only once. [Redemption code](worker/receipts.ts)
 
@@ -73,6 +77,22 @@ npm exec -- install-electron
 npm start
 ```
 
+### Run the companion and demo agent against staging
+
+Set these variables in the launching environment. The companion can also read
+them from a local root `.env` file. Use an HTTPS staging origin reachable from
+the phone, or `http://localhost:8787` for same-computer development.
+
+```sh
+export PULSEGATE_STAGING_URL='https://<staging-host>'
+export PULSEGATE_AGENT_KEY='<staging-agent-key>'
+node demo-agent.mjs --staging --amount 12.34 --to vendor@example.com
+```
+
+Launch `npm start` in a second terminal with the same settings. The agent
+waits for the receipt, checks its own action and redeems once. With no staging
+configuration, the companion shows the local €240 request.
+
 ### SmartSpectra
 
 On Windows x64, use Node 22.12 or later and run `npm ci --include=optional`
@@ -86,7 +106,7 @@ The companion requests video, displays validation codes and the latest pulse
 and breathing rates, and ends each real check within 30 seconds. Approve,
 Reject and closing the window end it earlier. Telemetry is disabled. When
 real measurement is unavailable, **Start check** can still run a labeled
-simulation. Approval in this window is local to the companion.
+simulation. In staging mode, the browser passkey completes approval.
 [Get a SmartSpectra API key](https://physiology.presagetech.com)
 
 ## Honest limits

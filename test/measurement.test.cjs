@@ -213,6 +213,20 @@ for (const enabled of [false, true]) {
 test("Windows chrome removes the menu, main keeps the key private and enforces a 45-second backstop", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const sentinel = randomUUID();
+  const agentKey = randomUUID();
+  const proposalId = randomUUID();
+  const stagingOrigin = "https://staging.test";
+  const approvalUrl = stagingOrigin + "/staging/#approve=" + proposalId;
+  const pending = { id: proposalId, tool: "payments.send", args: { currency: "EUR", amountMinor: 1, recipient: "v@example.com" },
+    expiresAt: Date.now() + 300000, summary: "Test payment", digest: "a".repeat(64), approvalUrl };
+  const foreign = { ...pending, id: randomUUID(), approvalUrl: "https://foreign.test/" };
+  const wrongPath = { ...pending, id: randomUUID(), approvalUrl: stagingOrigin + "/other/" };
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.headers.authorization, "Bearer " + agentKey);
+    if (url.endsWith("/pending")) return Response.json([pending, foreign, wrongPath, { ...pending, digest: "" }]);
+    assert.deepEqual(JSON.parse(options.body), { id: proposalId, observeOnly: true });
+    return Response.json({ status: "approved", token: "private-receipt" });
+  });
   const ipcMain = new EventEmitter();
   const config = new Map();
   const messages = [];
@@ -225,7 +239,8 @@ test("Windows chrome removes the menu, main keeps the key private and enforces a
     loadURL(url) { contents.mainFrame.url = url; }, destroy: t.mock.fn() });
   const menu = t.mock.fn();
   let windowOptions;
-  const electron = { Menu: { setApplicationMenu: menu }, app: { whenReady: () => Promise.resolve(), on() {} },
+  const openExternal = t.mock.fn(async () => {});
+  const electron = { shell: { openExternal }, Menu: { setApplicationMenu: menu }, app: { whenReady: () => Promise.resolve(), on() {} },
     BrowserWindow: class { constructor(options) { assert.equal(menu.mock.callCount(), 1); assert.equal(menu.mock.calls[0].arguments[0], null); windowOptions = options; return win; } }, ipcMain };
   let nativeOptions;
   const binding = { bindSmartSpectraIpc() {
@@ -236,17 +251,29 @@ test("Windows chrome removes the menu, main keeps the key private and enforces a
       });
     });
   } };
-  const modules = { electron, "./measurement": measurement, "./videoWriter": require("../dist/videoWriter.js"), "@smartspectra/node-sdk/main": binding,
+  const modules = { electron, "./staging": require("../dist/staging"), "./measurement": measurement, "./videoWriter": require("../dist/videoWriter.js"), "@smartspectra/node-sdk/main": binding,
     "node:fs": { readFileSync() { throw Error(); } } };
   vm.runInNewContext(readFileSync(require.resolve("../dist/main.js"), "utf8"), {
     require: name => modules[name] ?? require(name), exports: {}, __dirname,
-    process: { platform: "win32", env: { SMARTSPECTRA_API_KEY: sentinel } },
+    process: { platform: "win32", env: { SMARTSPECTRA_API_KEY: sentinel, PULSEGATE_STAGING_URL: stagingOrigin, PULSEGATE_AGENT_KEY: agentKey } },
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(windowOptions.titleBarStyle, "hidden");
   assert.deepEqual({ ...windowOptions.titleBarOverlay }, { color: "#f7f5f1", symbolColor: "#1d1b18", height: 40 });
   assert.equal(windowOptions.webPreferences.devTools, false);
-  for (const fn of config.values()) messages.push(await fn());
+  const event = { senderFrame: contents.mainFrame };
+  messages.push(await config.get("pulsegate:config")());
+  const list = await config.get("pulsegate:pending")(event);
+  assert.deepEqual(list, [pending]);
+  messages.push(list, await config.get("pulsegate:status")(event, proposalId));
+  const open = id => config.get("pulsegate:openApproval")(event, id);
+  for (const invalid of [foreign.id, wrongPath.id, "invalid"]) await assert.rejects(open(invalid));
+  await open(proposalId);
+  assert.equal(openExternal.mock.callCount(), 1);
+  assert.equal(openExternal.mock.calls[0].arguments[0], approvalUrl);
+  assert.equal(JSON.stringify(messages).includes(agentKey), false);
+  assert.equal(JSON.stringify(messages).includes("private-receipt"), false);
+  t.after(() => win.emit("closed"));
   assert.equal(messages[0].realAvailable, true);
   const port = Object.assign(new EventEmitter(), { postMessage: msg => messages.push(msg) });
   ipcMain.emit("smartspectra:attach", { sender: contents, senderFrame: contents.mainFrame, ports: [port] });

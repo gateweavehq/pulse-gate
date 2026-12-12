@@ -1,0 +1,102 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import QRCode from "qrcode";
+import { ArrowUpRight, Check, X } from "lucide-react";
+import { Button } from "../components/ui/button";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "../components/ui/item";
+import type { StagingProposal, ProposalStatus } from "../types";
+import type { Controller } from "./controller";
+
+export function useStagingQueue(enabled: boolean, controller: Controller) {
+  const [proposal, select] = useState<StagingProposal>();
+  const [waiting, setWaiting] = useState(0);
+  const [status, setStatus] = useState<ProposalStatus>("pending");
+  const hidden = useRef(new Map<string, number>());
+  const dismiss = useCallback(() => {
+    if (proposal) hidden.current.set(proposal.id, proposal.expiresAt);
+    controller.close();
+    select(undefined);
+    setStatus("pending");
+  }, [controller, proposal]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    async function refresh() {
+      const list = await window.pulsegate.pending();
+      if (!live) return;
+      for (const [id, expiry] of hidden.current) if (expiry <= Date.now()) hidden.current.delete(id);
+      const queue = list.filter(p => !hidden.current.has(p.id) && p.expiresAt > Date.now());
+      const selected = proposal ?? queue.at(-1);
+      select(selected);
+      setWaiting(queue.filter(p => p.id !== selected?.id).length);
+    }
+    const tick = () => void refresh().catch(() => {});
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => { live = false; clearInterval(timer); };
+  }, [enabled, proposal]);
+
+  useEffect(() => {
+    if (!proposal || status !== "pending") return;
+    let live = true;
+    async function check(p: StagingProposal) {
+      let state: ProposalStatus;
+      try { state = (await window.pulsegate.status(p.id)).status; }
+      catch { state = Date.now() >= p.expiresAt ? "expired" : "pending"; }
+      if (live && state !== "pending") {
+        controller.close();
+        setStatus(state);
+      }
+    }
+    void check(proposal);
+    const timer = setInterval(() => void check(proposal), 2000);
+    return () => { live = false; clearInterval(timer); };
+  }, [controller, proposal, status]);
+  useEffect(() => {
+    if (status === "pending") return;
+    const timer = setTimeout(dismiss, 2500);
+    return () => clearTimeout(timer);
+  }, [dismiss, status]);
+  return { proposal, status, waiting, dismiss };
+}
+
+function Handoff({ proposal }: { proposal: StagingProposal }) {
+  const [image, setImage] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    QRCode.toDataURL(proposal.approvalUrl, { width: 200 }).then(url => { if (live) setImage(url); })
+      .catch(() => { if (live) setError("QR code unavailable. Open the approval on this computer."); });
+    return () => { live = false; };
+  }, [proposal.approvalUrl]);
+  return <div className="passkey-handoff"><h3>Approve with your passkey</h3>
+    {image && <img src={image} width="200" height="200" alt="Approval QR code" />}
+    <p>Scan with your phone</p>
+    <Button onClick={() => void window.pulsegate.openApproval(proposal.id).catch(() => setError("Approval page unavailable."))}>Open on this computer</Button>
+    <p>Reject on the approval page</p>{error && <p role="status">{error}</p>}
+  </div>;
+}
+
+export function StagingConfirmation({ proposal, waiting, status, dismiss, verified }: ReturnType<typeof useStagingQueue> & { verified: boolean }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!proposal) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [proposal]);
+  if (!proposal) return <Item variant="outline">Waiting for an agent request</Item>;
+  const approved = status === "approved" || status === "redeemed";
+  const Icon = approved ? Check : status === "pending" ? ArrowUpRight : X;
+  const seconds = Math.max(0, Math.ceil((proposal.expiresAt - now) / 1000));
+  return <Item variant="outline" className={`request ${status !== "pending" ? "answered" : ""} ${approved ? "approved" : ""}`}>
+    <ItemMedia variant="icon"><Icon /></ItemMedia>
+    <ItemContent className="min-w-0 wrap-anywhere"><ItemTitle role="heading" aria-level={2}>{proposal.summary}</ItemTitle>
+      <ItemDescription>€{(proposal.args.amountMinor / 100).toFixed(2)} · {proposal.args.recipient}</ItemDescription>
+      <ItemDescription role="status">{approved ? "Approved · receipt issued to the agent" : status === "rejected" ? "Rejected"
+        : status === "expired" ? "Expired" : `Expires in ${seconds} s`}</ItemDescription>
+      {waiting > 0 && <p>{waiting} more waiting</p>}
+      {status === "pending" && verified && seconds > 0 && <Handoff key={proposal.id} proposal={proposal} />}
+    </ItemContent>
+    {status === "pending" && <ItemActions><Button variant="outline" onClick={dismiss}>Dismiss</Button></ItemActions>}
+  </Item>;
+}

@@ -49,10 +49,19 @@ export interface RealSignal {
   stop(): void;
 }
 
+export type ProposalStatus = "pending" | "approved" | "redeemed" | "expired" | "rejected";
+export interface StagingProposal {
+  id: string; tool: string; summary: string; digest: string; approvalUrl: string; expiresAt: number;
+  args: { amountMinor: number; recipient: string; currency: "EUR" };
+}
+
 declare global {
   interface Window {
     pulsegate: {
-      config(): Promise<{ realAvailable: boolean; record?: boolean }>;
+      config(): Promise<{ realAvailable: boolean; record?: boolean; staging?: boolean }>;
+      pending(): Promise<StagingProposal[]>;
+      status(id: string): Promise<{ status: ProposalStatus }>;
+      openApproval(id: string): Promise<void>;
       saveRecording?(session: string, name: string, bytes: Uint8Array): Promise<void>;
     };
     createRealSignal?: () => RealSignal;

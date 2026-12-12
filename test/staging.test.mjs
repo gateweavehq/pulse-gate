@@ -22,7 +22,7 @@ const routes = ["enroll/start", "enroll/finish", "approval/start", "approval/fin
 async function setup(t) {
   const sql = new DatabaseSync(":memory:");
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals"]) {
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
   const DB = {
@@ -31,6 +31,7 @@ async function setup(t) {
       return {
         bind(...values) {
           return {
+            all: () => ({ results: statement.all(...values) }),
             first: () => statement.get(...values) ?? null,
             run: () => ({ success: true, meta: { changes: statement.run(...values).changes } }),
           };
@@ -52,12 +53,13 @@ async function setup(t) {
   const { privateKey } = await generateKeyPair("Ed25519", { extractable: true });
   const env = {
     DB, STAGING_ENABLED: "true", STAGING_ORIGIN: origin, STAGING_ACCESS_KEY: "a".repeat(40),
-    STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
+    STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
   async function request(route, { method = "POST", body = {}, raw, key = env.STAGING_ACCESS_KEY,
     headerOrigin = origin, urlOrigin = origin } = {}) {
     const path = route.startsWith("/") ? route : api + route;
     const headers = { Origin: headerOrigin, "Content-Type": "application/json" };
+    if (headerOrigin === null) delete headers.Origin;
     if (key != null) headers.Authorization = `Bearer ${key}`;
     return staging.fetch(new Request(urlOrigin + path, {
       method, headers, body: method === "GET" ? undefined : raw ?? JSON.stringify(body),
@@ -67,7 +69,8 @@ async function setup(t) {
     sql.prepare("INSERT INTO approval_passkeys (id, user_handle, public_key, counter, revoked_at) VALUES (?, ?, ?, ?, ?)")
       .run(credential.id, handle, credential.publicKey, credential.counter, revoked);
   }
-  return { sql, env, request, seedPasskey };
+  const agent = (route, body = {}) => request("agent/" + route, { body, key: env.STAGING_AGENT_KEY, headerOrigin: null });
+  return { sql, env, request, seedPasskey, agent };
 }
 
 async function ok(response) {
@@ -243,4 +246,105 @@ test("internal errors keep secrets and stack traces out of the response", async 
   const { env, request } = await setup(t);
   env.DB.prepare = () => { throw new Error(env.STAGING_ACCESS_KEY + env.STAGING_SIGNING_JWK); };
   await refused(await request("approval/start"), 503, "staging_unavailable");
+});
+
+const payment = { tool: "payments.send", args: { amountMinor: 1234, recipient: "vendor@example.com", currency: "EUR" } };
+
+test("agent key is independent of tester key and Origin", async t => {
+  const { env, request, agent } = await setup(t);
+  for (const key of [null, "z".repeat(40), env.STAGING_ACCESS_KEY]) {
+    await refused(await request("agent/pending", { key }), 401, "unauthorized");
+  }
+  assert.deepEqual(await ok(await agent("pending")), []);
+  await refused(await request("proposal", { headerOrigin: null }), 401, "unauthorized");
+  await refused(await request("proposal", { key: env.STAGING_AGENT_KEY }), 401, "unauthorized");
+  for (const value of [undefined, "short"]) {
+    env.STAGING_AGENT_KEY = value;
+    await refused(await agent("pending"), 401, "unauthorized");
+  }
+});
+
+test("allowlist validates exact payment arguments and constructs the summary", async t => {
+  const { request, agent } = await setup(t);
+  for (const body of [{ ...payment, tool: "other" }, { args: {} }, ...[
+    { extra: true }, { amountMinor: 0 }, { amountMinor: 1.2 }, { amountMinor: 1000001 },
+    { amountMinor: "1234" }, { recipient: "invalid" }, { recipient: "a".repeat(250) + "@mail.test" }, { currency: "USD" },
+  ].map(patch => ({ ...payment, args: { ...payment.args, ...patch } }))]) {
+    await refused(await agent("propose", body), 400, "action_not_allowed");
+  }
+  const result = await ok(await agent("propose", { ...payment, summary: "wrong" }));
+  assert.equal(result.summary, "Send €12.34 to vendor@example.com (test only)");
+  assert.equal(result.approvalUrl, origin + "/staging/#approve=" + result.id);
+  const [pending] = await ok(await agent("pending"));
+  assert.deepEqual(pending, { ...payment, ...result, expiresAt: pending.expiresAt });
+  assert.deepEqual(await ok(await request("proposal", { body: { id: result.id } })),
+    { ...payment, summary: result.summary, expiresAt: pending.expiresAt, status: "pending" });
+});
+
+test("pending cap excludes expired proposals and lists newest first", async t => {
+  const { sql, agent } = await setup(t);
+  const ids = [];
+  for (let i = 0; i < 20; i++) ids.push((await ok(await agent("propose", payment))).id);
+  await refused(await agent("propose", payment), 409, "too_many_pending");
+  assert.deepEqual((await ok(await agent("pending"))).map(p => p.id), ids.reverse());
+  sql.prepare("UPDATE staging_proposals SET expires_at = 0 WHERE id = ?").run(ids[0]);
+  assert.deepEqual(await ok(await agent("status", { id: ids[0] })), { expiresAt: 0, status: "expired" });
+  await ok(await agent("propose", payment));
+});
+
+async function startProposal(t) {
+  const context = await setup(t);
+  const { seedPasskey, agent, request } = context;
+  seedPasskey();
+  const { id } = await ok(await agent("propose", payment));
+  const start = () => request("approval/start", { body: { proposalId: id, credentialId: credential.id } });
+  const challenge = await ok(await start());
+  return { ...context, id, challenge, start };
+}
+
+test("only an expired pending challenge can be replaced and rejection publishes no token", async t => {
+  const { sql, agent, request, id, challenge, start } = await startProposal(t);
+  await refused(await start(), 409, "approval_unavailable");
+  sql.prepare("UPDATE challenges SET expires_at = 0 WHERE id = ?").run(challenge.id);
+  const replacement = await ok(await start());
+  await refused(await request("approval/reject", { body: { id: challenge.id } }), 409, "approval_unavailable");
+  await ok(await request("approval/reject", { body: { id: replacement.id } }));
+  const status = await ok(await agent("status", { id }));
+  assert.deepEqual(status, { status: "rejected", expiresAt: status.expiresAt });
+});
+
+async function approveProposal(t) {
+  const context = await startProposal(t);
+  const { sql, request, challenge } = context;
+  const fixtureAssertion = fixture.withVerification;
+  sql.prepare("UPDATE challenges SET nonce = ? WHERE id = ?").run(fixtureAssertion.challenge, challenge.id);
+  const assertion = structuredClone(fixtureAssertion.response);
+  assertion.response.userHandle = userHandle;
+  assert.deepEqual(await ok(await request("approval/finish", { body: { id: challenge.id, response: assertion } })),
+    { approved: true });
+  return context;
+}
+
+test("finish verifies the stored proposal digest", async t => {
+  const { agent, id } = await approveProposal(t);
+  const { token } = await ok(await agent("status", { id }));
+  assert.equal(JSON.parse(Buffer.from(token.split(".")[1], "base64url")).act, await actionHash(payment.tool, payment.args));
+});
+
+test("only one status reader claims the approved token", async t => {
+  const { agent, id } = await approveProposal(t);
+  const observed = await ok(await agent("status", { id, observeOnly: true }));
+  assert.deepEqual(observed, { status: "approved", expiresAt: observed.expiresAt });
+  const reads = await Promise.all([1, 2, 3].map(async () => ok(await agent("status", { id }))));
+  assert.equal(reads.filter(read => typeof read.token === "string").length, 1);
+});
+
+test("redemption binds the executor's amount and consumes the receipt once", async t => {
+  const { agent, id } = await approveProposal(t);
+  const { token } = await ok(await agent("status", { id }));
+  const redeem = args => agent("redeem", { id, token, tool: payment.tool, args });
+  await refused(await redeem({ ...payment.args, amountMinor: 1235 }), 409, "receipt_refused");
+  assert.deepEqual(await ok(await redeem(payment.args)), { simulated: true });
+  await refused(await redeem(payment.args), 409, "receipt_refused");
+  assert.equal((await ok(await agent("status", { id }))).status, "redeemed");
 });

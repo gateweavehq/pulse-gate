@@ -1,10 +1,12 @@
-import { app, BrowserWindow, Menu, ipcMain } from "electron";
+import { app, BrowserWindow, Menu, ipcMain, shell } from "electron";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createVideoWriter } from "./videoWriter";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { prepareRealMeasurement, protectMeasurementPort } from "./measurement";
+
+import { stagingClient, stagingOrigin } from "./staging";
 
 function loadEnv(): Record<string, string> {
   try {
@@ -19,6 +21,9 @@ function loadEnv(): Record<string, string> {
 }
 
 const env = loadEnv();
+const origin = stagingOrigin(process.env.PULSEGATE_STAGING_URL || env.PULSEGATE_STAGING_URL);
+const agentKey = process.env.PULSEGATE_AGENT_KEY || env.PULSEGATE_AGENT_KEY;
+delete process.env.PULSEGATE_AGENT_KEY;
 const key = process.env.SMARTSPECTRA_API_KEY || env.SMARTSPECTRA_API_KEY || "";
 delete process.env.SMARTSPECTRA_API_KEY; // Do not pass an inherited credential to child processes.
 // Debug recording is opt-in and local only: PULSEGATE_RECORD=1.
@@ -68,8 +73,18 @@ function createWindow(): void {
   wc.ipc.handle("pulsegate:config", () => ({
     realAvailable: available, hasApiKey: Boolean(key.trim()),
     apiUrl: process.env.PULSEGATE_API_URL || env.PULSEGATE_API_URL || "http://localhost:8787",
-    record,
+    record, staging: Boolean(origin && agentKey),
   }));
+  if (origin && agentKey) {
+    const client = stagingClient(origin, agentKey, url => shell.openExternal(url));
+    for (const method of ["pending", "status", "openApproval"] as const) {
+      wc.ipc.handle("pulsegate:" + method, (event, id: unknown) => {
+        if (event.senderFrame !== wc.mainFrame || event.senderFrame?.url !== page) throw new Error("Invalid caller");
+        return client[method](id);
+      });
+    }
+    win.once("closed", client.stop);
+  }
   const writeVideo = createVideoWriter();
   wc.ipc.handle("pulsegate:save-recording", (event, session: unknown, name: unknown, bytes: unknown) => {
     if (!record || event.senderFrame !== wc.mainFrame || event.senderFrame?.url !== page) return;
