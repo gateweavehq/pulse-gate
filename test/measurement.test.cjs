@@ -16,75 +16,119 @@ test("missing SDK or native library leaves real unavailable", () => {
   assert.equal(measurement.prepareRealMeasurement(randomUUID(), () => { throw Error(); }), false);
 });
 
-async function renderer(t, signal) {
-  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const elements = {};
-  const element = id => elements[id] ??= {
-    disabled: false, checked: false,
-    toggleAttribute(name, value) { this[name] = value; },
-    addEventListener(event, fn) { this[event] = fn; },
-    getContext: () => ({ clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {} }),
-  };
-  const window = {
-    addEventListener(event, fn) { this[event] = fn; },
-    createRealSignal: () => signal,
-    pulsegate: { config: async () => ({ realAvailable: true }) },
-  };
-  const context = vm.createContext({ window, document: { getElementById: element },
-    setTimeout, clearTimeout, setInterval, clearInterval });
-  for (const name of ["mockSignal", "renderer"]) {
-    vm.runInContext(readFileSync(require.resolve(`../dist/${name}.js`), "utf8"), context);
-  }
-  await new Promise(resolve => setImmediate(resolve));
-  return { element, window, realStart() {
-    element("real").checked = true;
-    return element("start").click();
-  } };
+const { Controller, request } = require("../dist/ui/controller.js");
+const response = approved => ({ id: request.approval.id, approved });
+const sample = pulseBpm => ({ pulseBpm, breathRate: null, ts: Date.now(), validation: "pending", waveform: 0 });
+
+function renderer(t, signal, record) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 100 });
+  const mock = { start: t.mock.fn(), stop: t.mock.fn() };
+  const ui = new Controller({ mock, real: () => signal, record });
+  ui.configure({ realAvailable: true });
+  return { mock, ui, realStart() { ui.selectReal(true); return ui.start(); } };
 }
 
 test("mock is the default even when real is available", async t => {
   const start = t.mock.fn();
-  const ui = await renderer(t, { start });
-  await ui.element("start").click();
+  const { ui, mock } = renderer(t, { start });
+  await ui.start();
   assert.equal(start.mock.callCount(), 0);
-  assert.match(ui.element("mode").textContent, /Mock/);
+  assert.equal(mock.start.mock.callCount(), 1);
+  assert.equal(ui.snapshot().real, false);
+  ui.close();
+});
+
+test("approval requires a pulse lock of more than two seconds", async t => {
+  const { ui, mock } = renderer(t, {});
+  await ui.start();
+  const emit = mock.start.mock.calls[0].arguments[0];
+  emit(sample(72));
+  t.mock.timers.tick(2000);
+  emit(sample(72));
+  ui.answer(response(true));
+  assert.equal(ui.snapshot().phase, "waiting");
+  t.mock.timers.tick(1);
+  emit(sample(72));
+  assert.equal(ui.snapshot().phase, "challenge");
+  ui.answer(response(true));
+  assert.equal(ui.snapshot().phase, "approved");
 });
 
 test("real startup failure stops SDK and returns to explicit mock mode", async t => {
   const stop = t.mock.fn();
-  const ui = await renderer(t, { async start() { throw Error(); }, stop });
-  await ui.realStart();
+  const { ui, realStart } = renderer(t, { async start() { throw Error(); }, stop });
+  await realStart();
   assert.equal(stop.mock.callCount(), 1);
-  assert.equal(ui.element("real").checked, false);
-  assert.match(ui.element("mode").textContent, /Mock · real measurement unavailable/);
+  assert.equal(ui.snapshot().real, false);
+  assert.equal(ui.snapshot().unavailable, true);
+  assert.equal(ui.snapshot().error, true);
 });
 
 test("30 second cap stops even a pending SDK start", async t => {
   let complete;
   const stop = t.mock.fn();
-  const ui = await renderer(t, { start: () => new Promise(resolve => { complete = resolve; }), stop });
-  const pending = ui.realStart();
+  const { ui, realStart } = renderer(t, { start: () => new Promise(resolve => { complete = resolve; }), stop });
+  const pending = realStart();
   t.mock.timers.tick(29_999);
   assert.equal(stop.mock.callCount(), 0);
   t.mock.timers.tick(1);
   assert.equal(stop.mock.callCount(), 1);
   complete();
   await pending;
-  assert.match(ui.element("mode").textContent, /Mock/);
+  assert.equal(ui.snapshot().real, false);
+  assert.equal(ui.snapshot().phase, "idle");
+});
+
+test("reject during startup ignores a late stream, error and sample", async t => {
+  let late;
+  const stop = t.mock.fn();
+  const { ui, realStart } = renderer(t, { stop, start(emit, fail, stream) {
+    return new Promise(resolve => { late = () => { stream({}); emit(sample(90)); fail(); resolve(); }; });
+  } });
+  const pending = realStart();
+  ui.answer(response(false));
+  late();
+  await pending;
+  assert.equal(stop.mock.callCount(), 1);
+  assert.equal(ui.snapshot().phase, "rejected");
+  assert.equal(ui.snapshot().pulse, null);
+  assert.equal(ui.snapshot().stream, null);
 });
 
 for (const exit of ["close", "approve", "reject", "error"]) {
   test(`${exit} tears down the real check exactly once`, async t => {
-    let fail;
+    let fail, emit;
     const stop = t.mock.fn();
-    const ui = await renderer(t, { async start(_, onError) { fail = onError; }, stop });
-    await ui.realStart();
-    if (exit === "close") ui.window.pagehide();
+    const { ui, realStart } = renderer(t, { async start(onSample, onError) { emit = onSample; fail = onError; }, stop });
+    await realStart();
+    if (exit === "close") ui.close();
     else if (exit === "error") fail();
-    else ui.element(exit).click();
+    else {
+      if (exit === "approve") {
+        emit(sample(72));
+        t.mock.timers.tick(2001);
+        emit(sample(72));
+      }
+      ui.answer(response(exit === "approve"));
+    }
     assert.equal(stop.mock.callCount(), 1);
     t.mock.timers.tick(30_000);
     assert.equal(stop.mock.callCount(), 1);
+  });
+}
+
+for (const enabled of [false, true]) {
+  test(`recording with opt-in set to ${enabled}`, async t => {
+    const recording = { id: "test", sample: t.mock.fn(), stop: t.mock.fn() };
+    const record = t.mock.fn(() => recording);
+    const { ui, realStart } = renderer(t, { stop() {}, async start(emit, _, stream) {
+      stream({ getVideoTracks: () => [] });
+      emit(sample(70));
+    } }, record);
+    ui.configure({ realAvailable: true, record: enabled });
+    await realStart();
+    ui.close();
+    for (const fn of [record, recording.sample, recording.stop]) assert.equal(fn.mock.callCount(), Number(enabled));
   });
 }
 

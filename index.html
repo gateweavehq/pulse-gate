@@ -1,57 +1,16 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8" /><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; media-src 'self' blob: mediastream:; frame-src 'none'; object-src 'none';"><title>PulseGate</title>
-<style>
-:root{--bg:#070b09;--card:#0d1511;--line:#1f2d25;--text:#eef8f2;--muted:#a3c4b0;--green:#22ff88;--amber:#ffb224;--red:#ff5c5c}
-*{box-sizing:border-box}html{font-size:16px}
-body{margin:0;font-family:"Segoe UI Variable Text","Segoe UI",Inter,system-ui,sans-serif;background:radial-gradient(1200px 500px at 50% -200px,#0f2a1c 0%,var(--bg) 60%);color:var(--text);padding:28px 28px 40px;line-height:1.45}
-.brand{display:flex;align-items:center;gap:14px}.brand h1{font-size:30px;font-weight:800;margin:0;letter-spacing:-.02em}.brand h1 span{color:var(--green)}
-.tag{display:flex;flex-wrap:wrap;align-items:center;gap:10px;color:var(--muted);font-size:16px;margin:10px 0 22px}
-#mode{display:inline-block;font-size:14px;font-weight:700;color:var(--text);background:#14231b;border:1px solid var(--line);border-radius:999px;padding:4px 12px}
-.card{border:1px solid var(--line);border-radius:18px;padding:22px;background:var(--card);box-shadow:0 10px 30px rgba(0,0,0,.35)}
-.row{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.t{font-weight:800;font-size:22px;letter-spacing:-.01em}.s{color:var(--muted);font-size:16px;margin-top:4px}
-.pill{border-radius:999px;padding:6px 14px;font-size:15px;font-weight:800;white-space:nowrap}
-.wait{background:#3a2a08;color:var(--amber);border:1px solid var(--amber)}.ok{background:#06351c;color:var(--green);border:1px solid var(--green)}.no{background:#3a0d0d;color:var(--red);border:1px solid var(--red)}
-.vitals{display:grid;grid-template-columns:1fr;gap:12px;margin-top:18px}
-.vital{border:1px solid var(--line);border-radius:14px;padding:14px 16px;background:#0a110d}.vital b{display:block;font-size:40px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
-.vital span{color:var(--muted);font-size:14px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}.vital em{font-style:normal;color:var(--muted);font-size:16px;font-weight:600;margin-left:4px}
-canvas{width:100%;height:72px;margin-top:14px}.mono{font-family:"Cascadia Mono","JetBrains Mono",monospace;font-size:13px;color:var(--muted);margin-top:10px}
-button{font:inherit;font-size:17px;font-weight:800;border:0;border-radius:12px;padding:14px 22px;cursor:pointer;flex:1}
-.primary{background:var(--green);color:#04130b}.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
-button:hover:not([disabled]){filter:brightness(1.08)}button:focus-visible,.toggle:focus-within{outline:3px solid #22ff8866;outline-offset:2px}
-button[disabled]{opacity:.35;cursor:default}.actions{display:flex;gap:12px;margin-top:18px}
-.toggle{display:flex;align-items:center;gap:14px;margin-top:18px;padding:14px 16px;border:1px solid var(--line);border-radius:14px;cursor:pointer;font-weight:700;font-size:17px;background:#0a110d}
-.toggle input{width:26px;height:26px;margin:0;accent-color:var(--green);flex:none;cursor:pointer}.toggle small{display:block;font-weight:500;font-size:14px;color:var(--muted);margin-top:2px}
-.toggle:has(input:disabled){opacity:.55;cursor:default}
-.debug{margin-top:18px}.debug h2{font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 12px}
-.frame{position:relative;border-radius:14px;overflow:hidden;background:#000}
-video{width:100%;aspect-ratio:4/3;background:#000;transform:scaleX(-1);display:block}
-.marks{position:absolute;inset:0;width:100%;height:100%;margin:0;transform:scaleX(-1);pointer-events:none}
-.guide{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-.guide .dim{fill:rgba(0,0,0,.35)}.guide .line{fill:none;stroke:#ffb224;stroke-width:3;vector-effect:non-scaling-stroke}
-.guide .dash{stroke-dasharray:8 6}.guide text{fill:#fff;font:600 13px "Segoe UI",system-ui,sans-serif;paint-order:stroke;stroke:#000a;stroke-width:3px}
-.frame.good .guide .line{stroke:#22ff88}.frame.bad .guide .line{stroke:#ff5c5c}.frame.good .guide .dim{fill:rgba(0,0,0,.15)}
-.guide .arrow{font:800 20px "Segoe UI",system-ui,sans-serif;fill:#ff5c5c;stroke:#000c;stroke-width:4px}
-.hint{margin:14px 0;padding:14px 16px;border-radius:12px;font-weight:800;font-size:18px;background:#14201a;color:var(--text)}
-.hint.good{background:#06351c;color:var(--green)}.hint.warn{background:#3a2a08;color:var(--amber)}
-pre{margin:0;white-space:pre-wrap;font-family:"Cascadia Mono","JetBrains Mono",monospace;font-size:14px;color:var(--muted);line-height:1.55}
-.log{margin-top:10px;max-height:170px;overflow:auto;border-top:1px solid var(--line);padding-top:10px;font-size:13px}
-</style></head><body>
-<div class="brand"><svg width="44" height="44" viewBox="0 0 240 240"><rect width="240" height="240" rx="52" fill="#0a0f0d"/><path d="M58 202 V112 a62 62 0 0 1 124 0 V202" fill="none" stroke="#e8f5ee" stroke-width="22" stroke-linecap="round"/><polyline points="26,142 82,142 104,100 130,180 148,142 214,142" fill="none" stroke="#22ff88" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/></svg><h1>Pulse<span>Gate</span></h1></div>
-<p class="tag">Agents propose. A live human approves. <span id="mode">…</span></p>
-<div class="card"><div class="row"><div><div class="t">Agent wants to send €240</div><div class="s" id="prompt">Press Start to simulate a signal</div></div><span class="pill wait" id="pill">● Idle</span></div>
-<div class="vitals"><div class="vital"><span>Pulse</span><b><span id="pv" style="all:unset">—</span><em>bpm</em></b></div><div class="vital" hidden><span>Breathing</span><b><span id="bv" style="all:unset">—</span><em>/min</em></b></div></div>
-<canvas id="wave" width="640" height="144"></canvas><div class="mono" id="metrics">pulse — bpm · breath —/min</div>
-<label class="toggle"><input id="real" type="checkbox" disabled><span>Use real camera measurement<small>Up to 30 seconds · uses one measurement credit</small></span></label>
-<div class="actions"><button class="primary" id="start">Start check</button><button class="primary" id="approve" disabled>Approve</button><button class="ghost" id="reject">Reject</button></div></div>
-<div class="card debug" id="debug" hidden><h2>What the measurement sees</h2><div class="frame" id="frame"><video id="preview" muted autoplay playsinline></video><canvas id="marks" class="marks" width="640" height="480"></canvas>
-<svg class="guide" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
-<path class="dim" fill-rule="evenodd" d="M0 0H400V300H0Z M200 40a62 80 0 1 0 0.01 0Z"/>
-<ellipse class="line" cx="200" cy="120" rx="62" ry="80"/>
-<path class="line dash" d="M90 262 Q200 218 310 262"/>
-<text x="200" y="26" text-anchor="middle">Face inside the oval</text>
-<text id="arrow" class="arrow" x="200" y="150" text-anchor="middle"></text>
-<text x="200" y="290" text-anchor="middle">Shoulders near this line</text></svg></div>
-<div class="hint" id="hint">Start a real check to see the camera.</div><pre id="dbg"></pre><pre class="log" id="log"></pre></div>
-<script src="dist/mockSignal.js"></script>
-<script src="dist/real-signal.js"></script>
-<script src="dist/renderer.js"></script></body></html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; media-src 'self' blob: mediastream:; frame-src 'none'; object-src 'none';">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PulseGate</title>
+  <link rel="stylesheet" href="dist/ui.css">
+</head>
+<body>
+  <div id="root"></div>
+  <script src="dist/mockSignal.js"></script>
+  <script src="dist/real-signal.js"></script>
+  <script src="dist/ui.js"></script>
+</body>
+</html>

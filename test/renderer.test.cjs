@@ -1,31 +1,26 @@
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
-const { pathToFileURL } = require("node:url");
-const { runInContext, createContext } = require("node:vm");
+const { createElement } = require("react");
+const { renderToString } = require("react-dom/server");
+const { App } = require("../dist/ui/App");
+const { Controller } = require("../dist/ui/controller");
 
-test("desktop renderer starts without Node globals", async () => {
-  const root = new URL("../", pathToFileURL(__filename));
-  const page = readFileSync(new URL("index.html", root), "utf8");
-  const mode = {};
-  const controls = [];
-  const button = { addEventListener: (event) => controls.push(event) };
-  const canvas = {
-    width: 160, height: 80,
-    getContext: () => ({ clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {} }),
-  };
-  const elements = { mode, real: {}, wave: canvas, start: button, approve: button, reject: button };
-  const context = createContext({
-    document: { getElementById: (id) => elements[id] },
-    window: { pulsegate: { config: async () => ({ realAvailable: false }) }, addEventListener() {} },
-  });
+const render = controller => renderToString(createElement(App, { controller }));
 
-  for (const [, source] of page.matchAll(/<script src="([^"]+)"><\/script>/g)) {
-    const script = readFileSync(new URL(source, root), "utf8");
-    runInContext(script, context, { filename: source, timeout: 1_000 });
-  }
+test("Approve button is disabled before the pulse lock", () => {
+  const html = render(new Controller({ mock: {} }));
+  const button = html.match(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Approve<\/button>/)?.[0];
+  assert.ok(button);
+  assert.match(button, /\sdisabled=""/);
+});
 
-  await Promise.resolve();
-  assert.equal(mode.textContent, "Mock · real measurement unavailable");
-  assert.deepEqual(controls, ["click", "click", "click"]);
+test("real switch is disabled when real measurement is unavailable", () => {
+  const controller = new Controller({ mock: {}, real() {} });
+  controller.configure({ realAvailable: false });
+  const html = render(controller);
+  assert.match(html, /Real measurement unavailable/);
+  const control = html.match(/<[^>]+role="switch"[^>]*>/)?.[0];
+  assert.ok(control);
+  assert.match(control, /aria-disabled="true"/);
+  assert.match(control, /aria-checked="false"/);
 });

@@ -27,7 +27,7 @@ const page = pathToFileURL(path.join(__dirname, "..", "index.html")).href;
 
 function createWindow(): void {
   const win = new BrowserWindow({
-    width: 560, height: 980, backgroundColor: "#0a0f0d",
+    width: 560, height: 980, minWidth: 480, minHeight: 720, resizable: true, backgroundColor: "#151618",
     webPreferences: {
       preload: path.join(__dirname, "companion-preload.js"),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
