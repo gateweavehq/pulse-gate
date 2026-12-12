@@ -1,22 +1,62 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PulseGate — Agents propose. A live human approves.</title>
-<style>body{background:#0a0f0d;color:#e8f5ee;font-family:Inter,system-ui,sans-serif;margin:0;padding:32px}main{max-width:720px;margin:auto}.card{background:#101713;border:1px solid #1e2b23;border-radius:16px;padding:24px;margin:16px 0}button{background:#22ff88;color:#04120a;border:0;border-radius:10px;padding:12px 20px;font-weight:700;cursor:pointer}.wait{color:#ffb224}.ok{color:#22ff88}code{font-family:"JetBrains Mono",monospace}</style></head>
-<body><main>
-<img src="../logo-wordmark.svg" alt="PulseGate" width="320">
-<h1>Agents propose. A live human approves.</h1>
-<div class="card"><h2>Demo approval</h2>
-<p>Agent wants: <code>payments.send €4,900 to vendor@example.com</code></p>
-<p id="state" class="wait">● Waiting for live human…</p>
-<button id="approve">Approve with passkey + pulse (mock)</button>
-<button id="reject">Reject</button>
-<p id="qr">No camera here? Scan the QR with your phone to validate there, then continue on desktop.</p>
-</div>
-<div class="card"><h2>How it works</h2>
-<p>Passkey = who. Pulse + breathing + challenge = live human here now.
-Ed25519 single-use receipt bound to the action hash = proof.</p></div>
-<script>
-const s=document.getElementById('state');
-document.getElementById('approve').onclick=()=>{s.textContent='✓ Live human — token issued (mock)';s.className='ok'};
-document.getElementById('reject').onclick=()=>{s.textContent='✕ Rejected';s.className='wait'};
-</script></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PulseGate approval demo</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: clamp(16px, 5vw, 48px); background: #0a0f0d; color: #e8f5ee; }
+    main { max-width: 640px; margin: auto; }
+    img { display: block; width: min(230px, 100%); height: auto; }
+    h1 { margin: 24px 0 8px; line-height: 1.15; font-size: clamp(2rem, 6vw, 3rem); }
+    p { margin: 0; line-height: 1.55; }
+    .intro, dt { color: #a7c3b0; }
+    section { background: #101713; border: 1px solid #2d4035; border-radius: 16px; padding: clamp(16px, 4vw, 24px); margin-top: 24px; }
+    h2 { margin: 0; font-size: 1.15rem; }
+    dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 16px; margin: 20px 0; }
+    dt { font-size: .875rem; }
+    dd { margin: 4px 0 0; font-weight: 650; overflow-wrap: anywhere; }
+    .status { padding: 12px; border-radius: 8px; background: #19241d; color: #ffe0a2; }
+    .status[data-state="approved"] { color: #86ffb7; }
+    .status[data-state="rejected"] { color: #ffb8b8; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    button { flex: 1 1 150px; min-height: 44px; padding: 10px 14px; border: 1px solid #689a7b; border-radius: 8px; background: transparent; color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
+    #approve { border-color: #22ff88; background: #22ff88; color: #04120a; }
+    button:focus-visible { outline: 2px solid #e8f5ee; outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="../logo-wordmark.svg" alt="PulseGate" width="230">
+    <h1>Agent approval demo</h1>
+    <p class="intro">Try a simulated decision. This demo sends no payment and uses no camera or passkey.</p>
+    <section aria-labelledby="request-title">
+      <h2 id="request-title">Example payment request</h2>
+      <dl>
+        <div><dt>Amount</dt><dd>€4,900</dd></div>
+        <div><dt>Recipient</dt><dd>vendor@example.com</dd></div>
+      </dl>
+      <p class="status" id="state" role="status">Waiting for a simulated decision.</p>
+      <div class="actions">
+        <button id="approve" type="button">Simulate approval</button>
+        <button id="reject" type="button">Simulate rejection</button>
+      </div>
+    </section>
+  </main>
+  <script>
+    const state = document.getElementById("state");
+
+    document.getElementById("approve").addEventListener("click", () => {
+      state.dataset.state = "approved";
+      state.textContent = "Simulated approval: the agent could proceed.";
+    });
+
+    document.getElementById("reject").addEventListener("click", () => {
+      state.dataset.state = "rejected";
+      state.textContent = "Simulated rejection: the agent would stop.";
+    });
+  </script>
+</body>
+</html>
