@@ -32,11 +32,10 @@ staging access key is supplied only to authorized testers.
 
 ## Agent handoff
 
-Apply all migrations through `0005_staging_proposals.sql` before publishing
+Apply all migrations through `0006_push_subscriptions.sql` before publishing
 the staging Worker and assets. Configure the Worker secret `STAGING_AGENT_KEY`
 and give that value to the demo agent and companion as `PULSEGATE_AGENT_KEY`.
-The browser uses the separate tester access key. All API requests use POST
-with JSON. Browser requests must also supply the matching Origin.
+The browser uses the separate tester access key. The public VAPID key uses GET. Other API requests use POST with JSON. Browser requests must also supply the matching Origin.
 
 The following shell example uses curl and jq. Keep the same local action
 through proposal and redemption. A proposal waits up to five minutes and the
@@ -91,10 +90,12 @@ migration 0005 triggers.
 Add the binding and append the SQLite migration in the external hosted Wrangler config. Preserve earlier migration entries. Include the socket route in the existing Worker-first asset routes.
 
 ```jsonc
-"durable_objects": { "bindings": [{ "name": "ApprovalLive", "class_name": "ApprovalLive" }] },
-"migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalLive"] }],
+"durable_objects": { "bindings": [{ "name": "ApprovalLive", "class_name": "ApprovalLive" }, { "name": "Approver", "class_name": "Approver" }] },
+"migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalLive"] }, { "tag": "v2", "new_sqlite_classes": ["Approver"] }],
 "assets": {
   // Keep the hosted asset directory and any other existing routes.
   "run_worker_first": ["/staging/api/*", "/staging/agents/*"]
 }
 ```
+
+Apply D1 migration `0006_push_subscriptions.sql` to the hosted staging database before deployment. Set `STAGING_VAPID_PRIVATE_JWK` with `wrangler secret put STAGING_VAPID_PRIVATE_JWK` against the hosted staging config. Supply a JSON EC private JWK with `kty` equal to `EC`, `crv` equal to `P-256`, and base64url-encoded 32-byte `x`, `y` and `d` values. Keep this key stable across deploys. Omitting the secret disables push. iOS requires a Home Screen web app on 16.4 or later.

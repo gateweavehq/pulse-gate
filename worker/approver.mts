@@ -1,0 +1,55 @@
+import { Agent, type Connection } from "agents";
+
+import { approverEntry, type ApproverEntry } from "../src/approverEntry.js";
+
+export interface QueueRow { id: string; tool: string; summary: string; expiresAt: number; args_json: string }
+
+export function entryFromRow(row: QueueRow) {
+  try {
+    return approverEntry({ ...row, args: JSON.parse(row.args_json) });
+  } catch { return; }
+}
+
+interface Queue { pending: ApproverEntry[]; updatedAt: number }
+
+export class Approver extends Agent<{ DB: D1Database }, Queue> {
+  initialState: Queue = { pending: [], updatedAt: 0 };
+
+  async onStart() {
+    const now = Date.now();
+    const { results } = await this.env.DB.prepare(`SELECT id, tool, args_json, summary, expires_at AS expiresAt
+      FROM staging_proposals WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at LIMIT 20`)
+      .bind(now).all<QueueRow>();
+    await this.update(results.flatMap(row => entryFromRow(row) ?? []), now);
+  }
+
+  shouldConnectionBeReadonly() { return true; }
+
+  validateStateChange(_next: Queue, source: Connection | "server") {
+    if (source !== "server") throw new Error("Readonly connection");
+  }
+
+  upsert(item: ApproverEntry) {
+    const pending = this.state.pending.filter(p => p.id !== item.id);
+    const entry = approverEntry(item);
+    if (entry) pending.push(entry);
+    return this.update(pending, Date.now());
+  }
+
+  remove(id: string) {
+    return this.update(this.state.pending.filter(p => p.id !== id), Date.now());
+  }
+
+  prune(now = Date.now()) {
+    return this.update(this.state.pending, Math.max(now, Date.now()));
+  }
+
+  private async update(items: ApproverEntry[], now: number) {
+    const pending = items.filter(p => p.expiresAt > now).sort((a, b) => a.expiresAt - b.expiresAt).slice(0, 20);
+    this.setState({ pending, updatedAt: now });
+    if (pending.length) {
+      const expiry = pending[0].expiresAt;
+      await this.schedule(new Date(Math.ceil(expiry / 1000) * 1000), "prune", expiry, { idempotent: true });
+    }
+  }
+}

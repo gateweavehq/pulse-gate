@@ -1,6 +1,7 @@
+import { approverEntry } from "./approverEntry";
 import type { StagingProposal, ProposalStatus } from "./types";
 
-import { openLive, liveStatus } from "../shared/live.cjs";
+import { openLive, liveState, liveStatus } from "../shared/live.cjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const statuses: ProposalStatus[] = ["pending", "approved", "rejected", "redeemed", "expired"];
@@ -46,15 +47,60 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
     if (!response.ok) throw new Error("Staging request unavailable");
     return response.json();
   }
+  let queueSocket: WebSocket | undefined;
+  let synced = false;
+  let generation = 0;
+  let backoff = 1000;
+  let retry: ReturnType<typeof setTimeout>;
+
   async function poll() {
+    const before = generation;
     try {
       const list: unknown = await post("pending", {});
+      if (before !== generation || stopped) return;
       if (!Array.isArray(list)) throw new Error("Invalid pending list");
       cached = list.slice(0, 20).flatMap(item => pendingProposal(origin, item) ?? []);
       failures = 0;
     } catch { failures++; }
-    if (!stopped) timer = setTimeout(poll, failures >= 3 ? 15000 : 3000);
+    if (!stopped && !synced && before === generation) timer = setTimeout(poll, failures >= 3 ? 15000 : 3000);
   }
+  function retryQueue() {
+    retry = setTimeout(connectQueue, backoff);
+    backoff = Math.min(15000, backoff * 2);
+  }
+
+  function connectQueue() {
+    let socket: WebSocket;
+    try { socket = openLive(origin, key, "staging", "approver"); }
+    catch { retryQueue(); return; }
+    queueSocket = socket;
+    socket.onmessage = event => {
+      if (stopped || queueSocket !== socket) return;
+      const list = liveState(event.data)?.pending;
+      if (!Array.isArray(list)) return;
+      cached = list.slice(0, 20).flatMap(item => {
+        const entry = approverEntry(item);
+        if (!entry || !uuid.test(entry.id) || !entry.summary || entry.summary.length > 512 || entry.expiresAt <= Date.now()) return [];
+        return [{ ...entry, approvalUrl: origin + "/staging/#approve=" + entry.id }];
+      }).reverse(); // The renderer selects the oldest item from the end of the list.
+      generation++;
+      synced = true;
+      failures = 0;
+      backoff = 1000;
+      clearTimeout(timer);
+    };
+    socket.onerror = () => socket.close();
+    socket.onclose = () => {
+      if (stopped || queueSocket !== socket) return;
+      queueSocket = undefined;
+      if (synced) {
+        synced = false;
+        void poll();
+      }
+      retryQueue();
+    };
+  }
+
   async function status(id: unknown) {
     if (typeof id !== "string" || !uuid.test(id)) throw new Error("Invalid proposal");
     const { status } = await post("status", { id, observeOnly: true });
@@ -122,6 +168,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       endWatch = () => {};
     };
   }
+  connectQueue();
   void poll();
   return {
     pending: () => cached.filter(p => p.expiresAt > Date.now()),
@@ -131,6 +178,6 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       if (!p || p.expiresAt <= Date.now() || !validApproval(origin, id, p.approvalUrl)) throw new Error("Invalid approval link");
       await open(p.approvalUrl);
     },
-    stop() { stopped = true; endWatch(); clearTimeout(timer); abort.abort(); },
+    stop() { stopped = true; endWatch(); clearTimeout(retry); queueSocket?.close(); clearTimeout(timer); abort.abort(); },
   };
 }

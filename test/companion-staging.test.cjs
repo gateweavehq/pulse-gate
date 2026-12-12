@@ -3,6 +3,7 @@ const test = require("node:test");
 const { stagingOrigin, stagingClient } = require("../dist/staging");
 
 test("openApproval refuses foreign origins, different paths and non-UUID IDs", async t => {
+  t.mock.method(globalThis, "WebSocket", function () { throw Error("offline"); });
   const origin = "https://staging.test";
   const id = crypto.randomUUID();
   const item = { id, tool: "payments.send", args: { currency: "EUR", amountMinor: 100, recipient: "v@example.com" },
@@ -28,6 +29,7 @@ test("staging accepts only HTTPS origins and localhost development ports", () =>
 });
 
 test("main backs off after three failures, resumes normal polling and stops on close", async t => {
+  t.mock.method(globalThis, "WebSocket", function () { throw Error("offline"); });
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let calls = 0;
   t.mock.method(globalThis, "fetch", async () => {
@@ -75,23 +77,83 @@ test("watched status uses socket updates, polls on disconnect and closes on stop
   t.after(client.stop);
   client.watch(id);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(sockets[0].url.href, "wss://staging.test/staging/agents/approval-live/" + id);
-  assert.equal(sockets[0].headers.Authorization, "Bearer private-key");
-  sockets[0].state("approved");
+  assert.equal(sockets[1].url.href, "wss://staging.test/staging/agents/approval-live/" + id);
+  assert.equal(sockets[1].headers.Authorization, "Bearer private-key");
+  sockets[1].state("approved");
   assert.deepEqual(events.at(-1), [id, "approved"]);
   t.mock.timers.tick(2000);
   assert.equal(reads, 1);
-  sockets[0].close();
+  sockets[1].close();
   t.mock.timers.tick(2000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reads, 2);
-  assert.equal(sockets.length, 2);
+  assert.equal(sockets.length, 3);
   client.watch(null);
-  assert.equal(sockets[1].closed, true);
+  assert.equal(sockets[2].closed, true);
   client.watch(id);
   client.stop();
-  assert.equal(sockets[2].closed, true);
+  assert.equal(sockets[3].closed, true);
   t.mock.timers.tick(15000);
-  assert.equal(sockets.length, 3);
+  assert.equal(sockets.length, 4);
   assert.ok(!JSON.stringify(events).includes("private"));
+});
+
+test("approver socket drives pending until disconnect and supersedes in-flight polls", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sockets = [];
+  class Socket {
+    constructor(url, options) { sockets.push(this); this.url = url; this.options = options; }
+    close() { this.onclose?.(); }
+    pending(list) { this.onmessage({ data: JSON.stringify({ type: "cf_agent_state", state: { pending: list } }) }); }
+  }
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = Socket;
+  t.after(() => { globalThis.WebSocket = original; });
+  let polls = 0, resolvePoll;
+  t.mock.method(globalThis, "fetch", async () => {
+    polls++;
+    if (polls === 1) return new Promise(resolve => { resolvePoll = resolve; });
+    return Response.json([]);
+  });
+  const origin = "https://staging.test";
+  const client = stagingClient(origin, "private-key", async () => {});
+  t.after(client.stop);
+  assert.equal(sockets[0].url.href, "wss://staging.test/staging/agents/approver/staging");
+  assert.equal(sockets[0].options.headers.Authorization, "Bearer private-key");
+  const item = { id: crypto.randomUUID(), summary: "review", expiresAt: Date.now() + 300000,
+    tool: "payments.send", args: { currency: "EUR", amountMinor: 1234, recipient: "vendor@example.com" } };
+  sockets[0].pending([{ ...item, args: { ...item.args, extra: "private" }, token: "private" }]);
+  resolvePoll(Response.json([]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(client.pending(), [{ ...item, approvalUrl: origin + "/staging/#approve=" + item.id }]);
+  t.mock.timers.tick(15000);
+  assert.equal(polls, 1);
+  sockets[0].close();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(polls, 2);
+  assert.deepEqual(client.pending(), []);
+  t.mock.timers.tick(1000);
+  assert.equal(sockets.length, 2);
+  sockets[1].pending([item]);
+  t.mock.timers.tick(15000);
+  assert.equal(polls, 2);
+});
+
+test("companion renders the amount and recipient from the approver socket", t => {
+  const { createElement } = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const { StagingConfirmation } = require("../dist/ui/StagingConfirmation");
+  const socket = { close() {} };
+  t.mock.method(globalThis, "WebSocket", function () { return socket; });
+  t.mock.method(globalThis, "fetch", async () => Response.json([]));
+  const client = stagingClient("https://staging.test", "test", async () => {});
+  t.after(client.stop);
+  const entry = { id: crypto.randomUUID(), summary: "Payment request", expiresAt: Date.now() + 60000,
+    tool: "payments.send", args: { currency: "EUR", amountMinor: 490000, recipient: "vendor@example.com" } };
+  socket.onmessage({ data: JSON.stringify({ type: "cf_agent_state", state: { pending: [entry] } }) });
+  const html = renderToStaticMarkup(createElement(StagingConfirmation, {
+    proposal: client.pending()[0], waiting: 0, status: "pending", dismiss() {}, verified: false,
+  }));
+  assert.match(html, /class="request-amount">€4,900\.00</);
+  assert.match(html, /class="request-recipient">.*vendor@example\.com</);
 });

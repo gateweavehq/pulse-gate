@@ -55,7 +55,7 @@ export interface RealSignal {
 
 export type ProposalStatus = "pending" | "approved" | "redeemed" | "expired" | "rejected";
 export interface StagingProposal {
-  id: string; tool: string; summary: string; digest: string; approvalUrl: string; expiresAt: number;
+  id: string; tool: "payments.send"; summary: string; digest?: string; approvalUrl: string; expiresAt: number;
   args: { amountMinor: number; recipient: string; currency: "EUR" };
 }
 

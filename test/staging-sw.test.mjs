@@ -121,3 +121,14 @@ test("static shell files come from the network while online and from the cache o
   assert.equal(await (await load("/staging/app.js", "no-cors")).text(), '<html lang="en">');
   assert.deepEqual(calls.map(([action]) => action), ["fetch", "open", "match"]);
 });
+
+test("empty push shows the generic notice and opens staging", async () => {
+  const { dispatch, calls } = worker();
+  await dispatch("push", { data: null });
+  const [[action, title, options]] = calls;
+  assert.equal(action, "show");
+  assert.equal(title, "A request is waiting for your approval");
+  assert.deepEqual(JSON.parse(JSON.stringify(options)), { data: { id: null } });
+  await dispatch("notificationclick", { notification: { ...options, close() {} } });
+  assert.deepEqual(calls[1], ["openWindow", "/staging/"]);
+});
