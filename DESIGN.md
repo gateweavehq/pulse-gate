@@ -35,6 +35,25 @@ Auto (low) → passkey (medium) → passkey + live presence (irreversible).
 - Sentry metrics from day one: latency, rejection rate, cost per approval.
 - Privacy one-pager + consent text before launch.
 
+## Single-use receipt storage
+
+The receipt table stores the token ID, challenge ID, executor audience, action
+digest, issuance time, expiry and consumption time. Times use UTC epoch
+milliseconds. The issuer must create the receipt in the same transaction that
+changes one pending, unexpired challenge to approved. Each challenge can
+produce one receipt.
+
+Before consuming a receipt, the future redemption handler must verify the
+signature and approval claims and authenticate the executor. The executor
+must recompute the action digest from the instruction it will execute.
+The store accepts the verified receipt ID, authenticated audience, recomputed
+digest and server clock. A single conditional update is the authorization
+gate for consumption. Only one changed row permits the executor to proceed.
+An execution failure after consumption requires a fresh approval.
+
+Earlier draft token rows remain outside this flow. The Worker stays disabled
+until authenticated issuance and redemption are wired and verified.
+
 ## Stripe test-mode demo
 Demo agent creates a Stripe test PaymentIntent; PulseGate approval gates
 confirmation. No live keys, test cards only, amount bound in action hash.
