@@ -35,6 +35,21 @@ Auto (low) → passkey (medium) → passkey + live presence (irreversible).
 - Sentry metrics from day one: latency, rejection rate, cost per approval.
 - Privacy one-pager + consent text before launch.
 
+## Passkey assertion verification
+
+The verifier checks a signed, same-origin WebAuthn assertion with required
+user verification. Its caller must resolve the pending challenge and enrolled
+credential from server state for the authenticated approver. Relying-party ID
+and origin come from server configuration. The request supplies the assertion.
+An invalid assertion yields no verified result.
+
+The verifier returns the new signature counter. Issuance must use current
+credential state and commit the applicable counter update with the challenge
+transition. Authenticators that report zero can do so on every assertion.
+The challenge transition must still be atomic and bound to the reviewed
+action. Passkey verification does not establish a pulse signal or camera
+liveness. Approval policies that require those signals need separate checks.
+
 ## Single-use receipt storage
 
 The receipt table stores the token ID, challenge ID, executor audience, action
