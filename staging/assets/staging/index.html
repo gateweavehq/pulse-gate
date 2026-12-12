@@ -2,49 +2,44 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PulseGate passkey test</title>
-  <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0a0f0d; color: #e8f5ee; }
-    body { margin: 0; padding: clamp(16px, 5vw, 48px); }
-    main { max-width: 640px; margin: auto; }
-    h1 { margin: 20px 0 8px; line-height: 1.15; font-size: clamp(2rem, 6vw, 3rem); }
-    p { line-height: 1.5; }
-    section { border: 1px solid #2d4035; border-radius: 16px; padding: 20px; margin-top: 20px; background: #101713; }
-    label { display: block; font-weight: 650; }
-    input { box-sizing: border-box; width: 100%; min-height: 44px; margin: 8px 0 12px; padding: 8px; font: inherit; }
-    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-    button { min-height: 44px; padding: 8px 14px; border-radius: 8px; border: 1px solid #689a7b; background: #173625; color: inherit; font: inherit; font-weight: 650; cursor: pointer; }
-    button:disabled { opacity: .48; cursor: default; }
-    :focus-visible { outline: 2px solid #9af9be; outline-offset: 3px; }
-    #summary, #details { overflow-wrap: anywhere; white-space: pre-wrap; }
-    #status { padding: 12px; border-radius: 8px; background: #19241d; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Review an approval · PulseGate staging</title>
+  <link rel="icon" href="/logo-light.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/staging/app.js"></script>
 </head>
-<body>
+<body class="staging">
+  <header class="mast"><span class="brand"><img src="/logo-light.svg" width="32" height="32" alt="">PulseGate · Staging</span></header>
   <main>
-    <h1>Test a passkey approval</h1>
-    <p id="intro">Use your device passkey to approve a test action and redeem the approval once. This test sends no payment.</p>
-    <section>
+    <div class="hero">
+      <h1>Review an approval</h1>
+      <p id="intro">Use your passkey to approve a fixed test payment, then run the simulated action.</p>
+    </div>
+    <form class="panel" id="access">
       <label for="access-key">Staging access key</label>
-      <input id="access-key" type="password" autocomplete="off" spellcheck="false">
+      <p id="key-hint">The staging access key from your tester invitation.</p>
+      <div class="field">
+        <input id="access-key" type="password" required autocomplete="off" spellcheck="false" aria-describedby="key-hint">
+        <button id="visibility" type="button" aria-label="Show access key">Show</button>
+      </div>
+      <button id="begin" type="submit">Continue</button>
+    </form>
+    <div id="enrollment" hidden><button id="enroll">Register a passkey for this browser</button></div>
+    <section class="request" id="review" aria-labelledby="summary" hidden>
+      <p class="caption">Payment request</p>
+      <h2 id="summary" tabindex="-1"></h2>
+      <p id="consequences"></p>
+      <p id="expiry" role="timer" aria-label="Time remaining"></p>
+      <details id="arguments"><summary>Request details</summary><pre id="details"></pre></details>
       <div class="actions">
-        <button id="enroll" type="button">Register passkey</button>
-        <button id="begin" type="button" disabled>Review test action</button>
+        <button id="approve" class="approve">Approve with passkey</button>
+        <button id="reject">Reject</button>
+        <button id="redeem" hidden>Run simulated action</button>
       </div>
     </section>
-    <section id="review" hidden>
-      <h2>Test action</h2>
-      <p id="summary"></p>
-      <pre id="details"></pre>
-      <div class="actions">
-        <button id="approve" type="button">Approve with passkey</button>
-        <button id="reject" type="button">Reject</button>
-        <button id="redeem" type="button" disabled>Run test action</button>
-      </div>
-    </section>
-    <p id="status" role="status">Enter your staging access key to begin.</p>
+    <p id="status" role="status" tabindex="-1"></p>
+    <button id="again" hidden>Review another test action</button>
+    <button id="replace" hidden>Register a different passkey</button>
   </main>
-  <script src="/staging/app.js"></script>
 </body>
 </html>

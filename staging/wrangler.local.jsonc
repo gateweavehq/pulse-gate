@@ -5,8 +5,9 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
+  "build": { "command": "npm run build:site" },
   "assets": {
-    "directory": "./assets",
+    "directory": "../site",
     "run_worker_first": ["/staging/api/*"]
   },
   "d1_databases": [
