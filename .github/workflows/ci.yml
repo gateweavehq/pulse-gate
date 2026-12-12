@@ -24,7 +24,7 @@ jobs:
           node-version: '22'
           package-manager-cache: false
       - name: Install test dependencies
-        run: npm install --ignore-scripts --omit=optional --package-lock=false --no-audit --no-fund
+        run: npm ci --ignore-scripts --omit=optional --no-audit --no-fund
       - name: Typecheck
         run: npm run typecheck
       - name: Test

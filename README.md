@@ -4,62 +4,86 @@
 
 **Agents propose. A live human approves.**
 
-PulseGate is being built to prove a live human approved one exact agent action: passkey identity,
-pulse + breathing + a random challenge on camera, bound to the SHA-256 action
-hash, returning a single-use Ed25519 token. Video never leaves the device.
+PulseGate adds a step-up approval for AI agents. A person approves one exact
+action with a passkey that verifies the user. The server records the approval
+atomically and signs a short-lived receipt that the executor can redeem only
+once. Live presence through SmartSpectra pulse and breathing measurements is a
+planned layer. The Electron companion runs in mock mode today.
 
-Positioning: a live-presence step-up approval method for guardrail/policy
-products — not another approval inbox. Passkey = who, pulse/breathing = live
-human here now, signed receipt = proof.
+## Status
+
+The public Worker ([worker/index.ts](worker/index.ts)) still returns HTTP 503
+for challenge, verification, redemption and key discovery.
+
+The staging Worker ([worker/staging.mts](worker/staging.mts)) runs the full
+passkey flow behind an access key. The flow was validated with a real device.
+The test payment is simulated and moves no money.
+[Hosted staging](https://pulse.gateweave.com/staging/)
+
+## How it works
+
+1. The action digest is the lowercase SHA-256 hex of the UTF-8 bytes of the
+   RFC 8785 canonical JSON object containing the tool name and arguments
+   (`tool` and `args`). The executor recomputes it from the validated
+   instruction it will execute. [Action digest code](shared/action.mjs)
+2. After verifying the passkey, the server records the receipt, marks the
+   challenge approved and updates the passkey counter in one D1 operation.
+   [Issuance code](worker/issuance.ts) ·
+   [Migration 0003](migrations/0003_atomic_approval_issuance.sql)
+3. After D1 commits, the server signs an Ed25519 receipt bound to the action
+   digest and executor. The receipt lasts at most 120 seconds.
+   [Approval service](worker/approval.mts)
+4. Redemption checks the signed receipt against the executor and action
+   digest. A conditional database update consumes a matching, unused,
+   unexpired receipt only once. [Redemption code](worker/receipts.ts)
+
+See the [design notes](DESIGN.md) and the proposed
+[shared approval receipt v1 profile](APPROVAL-RECEIPT.md) for PulseGate, Track
+and Guard. Staging still uses the earlier `pulsegate-approval+jwt` profile.
 
 ## Layout
 
-- `src/` — Electron companion (mock-signal mode + SmartSpectra integration)
-- `worker/` — disabled draft Worker entry point
-- `migrations/` — D1 schema: challenges, tokens, audit log
-- `demo-agent.mjs` — offline example of an action proposal
+- `src/` holds the Electron companion.
+- `worker/` holds the public and staging Workers and approval logic.
+- `shared/` holds the action digest code.
+- `migrations/` holds the D1 schema migrations.
+- `staging/` holds the staging UI and local Worker config.
+- `test/` holds the automated tests.
+- [tests/attack-cases.md](tests/attack-cases.md) lists approval abuse cases.
+- `web/` holds the public browser demo.
+- `demo-agent.mjs` prints an example proposal and its digest.
 
-## Run (mock mode, no camera/credits)
+## Develop
 
-```bash
-npm install
+```sh
+npm ci --ignore-scripts --omit=optional --no-audit --no-fund
+npm run typecheck
+npm test
+```
+
+See the [staging guide](staging/README.md) for running the staging Worker locally.
+
+### Run the Electron companion in mock mode
+
+After the install above, rebuild Electron to download its runtime. Mock mode
+uses simulated signals and needs no camera, API key or credits.
+
+```sh
+npm rebuild electron
 npm start
 ```
 
-## Enable real SmartSpectra
+### SmartSpectra
 
-1. Get an API key at https://physiology.presagetech.com (maintainer's account).
-2. Put `SMARTSPECTRA_API_KEY` in local `.env` only — never commit it, never
-   ship it in a build. Distributed builds use bring-your-own-key.
-3. `npm install @smartspectra/node-sdk` (Node ≥20, Electron ≥28).
-   Telemetry is always disabled (`enableTelemetry: false`).
-
-Credit model: 1 credit = 30 s measurement; approvals target 15–20 s.
-Rounding and failed-session cost are measured before pricing is finalised.
-
-## Worker
-
-The draft Worker returns HTTP 503 for approval, redemption and key discovery.
-Use the local mock mode while passkey verification and single-use redemption are
-under development.
-
-## Action identity
-
-`node demo-agent.mjs` prints a local example proposal and its action digest.
-The digest is lowercase SHA-256 hex of the UTF-8 bytes of the RFC 8785
-canonical JSON object `{ "tool": <name>, "args": <object> }`.
-
-The executor must derive both fields from the actual validated instruction
-it will execute, including every property that affects the operation. For a
-future redemption request, it must recompute the digest from that instruction
-and compare it with the approval claim. Audience and token lifetime belong
-to separate claims. Parse and validate inputs before hashing, including
-rejecting duplicate JSON member names at ingress and applying the tool's
-numeric precision rules. Use strings for exact values outside JSON number
-precision.
+The SmartSpectra integration needs more wiring before the companion can use
+real measurements. It sets telemetry off (`enableTelemetry: false`).
+For integration work, bring your own API key and set `SMARTSPECTRA_API_KEY`
+in your local environment or `.env`. Keep the key out of Git and distributed
+builds. [Get a SmartSpectra API key](https://physiology.presagetech.com)
 
 ## Honest limits
 
-Camera liveness alone does not stop virtual-camera injection. PulseGate is a
-presence signal layered with passkey user verification, never a sole gate.
-No raw video, vitals or templates are stored.
+Virtual cameras can spoof camera-based liveness. The planned presence signal
+would supplement passkey user verification and would never be the sole
+approval gate. The current flows store no raw video, vitals or face
+templates.
