@@ -71,6 +71,13 @@ digest and server clock. A single conditional update is the authorization
 gate for consumption. Only one changed row permits the executor to proceed.
 An execution failure after consumption requires a fresh approval.
 
+The approval service verifies the passkey and commits the receipt before it
+signs an Ed25519 JWT. The token carries the issuer, audience, action digest,
+nonce, token ID, issue time and expiry. The redemption service verifies the
+signature and exact executor scope before consuming the receipt. The signed
+token is returned to the caller and only its ID is stored. If signing fails
+after the commit, the tester must start a new approval.
+
 Earlier draft token rows remain outside this flow. The Worker stays disabled
 until authenticated issuance and redemption are wired and verified.
 
