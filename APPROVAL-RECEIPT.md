@@ -42,13 +42,18 @@ from the validated instruction it will execute, with every execution-relevant
 field. Reject duplicate JSON names at ingress and apply the tool's number
 precision rules before canonicalization. [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)
 
-The issuer commits the approval before signing. The executor uses only the
-configured issuer's keys and requires the exact token type, algorithm,
-audience and action digest. It rejects missing claims, future issuance,
-expiry and evidence outside policy. The issuer authenticates the executor and
-atomically consumes the matching unused receipt, checking the approval is
-still eligible, within its lifetime and unrevoked. Only successful consumption
-permits execution. A failure after consumption requires a fresh approval.
+The issuer commits an immutable link from each receipt ID to the source
+approval ID before signing, with at most one receipt per approval decision.
+The executor uses only the configured issuer's keys and requires the exact
+token type, algorithm, audience and action digest. It rejects missing claims,
+future issuance, expiry and evidence outside policy.
+
+The issuer authenticates the executor and atomically consumes the matching
+unused receipt. The same consistency boundary must check that the exact
+source approval, including its pinned revision where applicable, is still
+eligible, unexpired and unrevoked. A replacement approval cannot validate a
+receipt bound to an earlier one. Only successful consumption permits
+execution. A failure after consumption requires a fresh approval.
 
 ## First adapter and compatibility
 
