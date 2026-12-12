@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain } from "electron";
-import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -67,10 +67,10 @@ function createWindow(): void {
     const file = path.join(dir, name);
     try {
       if (name === "video.webm") {
-        // The video arrives as ordered one-second chunks: append, but never through a link.
-        let isLink = false;
-        try { isLink = lstatSync(file).isSymbolicLink(); } catch { /* not there yet */ }
-        if (!isLink) writeFileSync(file, bytes, { flag: "a" });
+        // The video arrives as ordered one-second chunks: append in one open call that refuses
+        // to follow a link where the platform supports it (O_NOFOLLOW is 0 on Windows).
+        const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0));
+        try { writeSync(fd, bytes); } finally { closeSync(fd); }
       } else {
         writeFileSync(file, bytes, { flag: "wx" });
       }

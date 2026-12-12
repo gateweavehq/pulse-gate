@@ -22,6 +22,27 @@ window.createRealSignal = (): RealSignal => {
   let frame: AutoFrame | undefined;
   let tuner: ReturnType<typeof createTuner> | undefined;
   let camera = "default";
+  let fpsApplied = false;
+  let cameraLocked = false;
+  let physical: MediaStreamTrack | undefined;
+  let notify = (_note: string) => {};
+  // The SDK cannot lock exposure, white balance and focus on the framed canvas track,
+  // so lock them on the physical camera once the frame is good, where supported.
+  const lockCamera = () => {
+    if (cameraLocked || !physical?.getCapabilities) return;
+    cameraLocked = true;
+    const caps = physical.getCapabilities() as Record<string, unknown>;
+    const advanced: Record<string, string>[] = [];
+    for (const key of ["exposureMode", "whiteBalanceMode", "focusMode"]) {
+      const modes = caps[key];
+      if (Array.isArray(modes) && modes.includes("manual")) advanced.push({ [key]: "manual" });
+    }
+    if (advanced.length) {
+      void physical.applyConstraints({ advanced } as MediaTrackConstraints)
+        .then(() => notify(`camera locked: ${advanced.map(a => Object.keys(a)[0]).join(", ")}`))
+        .catch(() => {});
+    }
+  };
   return {
     async start(onSample, onError, onStream) {
       const sample: SignalSample = {
@@ -29,6 +50,10 @@ window.createRealSignal = (): RealSignal => {
       };
       const publish = () => {
         if (!stopped) onSample({ ...sample, ts: Date.now() });
+      };
+      notify = note => {
+        sample.note = note;
+        publish();
       };
       sdk.on("error", (code: unknown, message: unknown) => {
         onError(`${code ?? ""} ${typeof message === "string" ? message : ""}`.trim());
@@ -38,8 +63,10 @@ window.createRealSignal = (): RealSignal => {
         sample.validation = name ? `${name} (${code})` : String(code);
         sample.validationCode = code;
         tuner?.observe(code);
+        frame?.setCode(code);
+        if (code === 0) lockCamera();
         if (code === ValidationCode?.kNoFaceFound) sample.landmarks = undefined;
-        frame?.update(sample.landmarks, code);
+
         publish();
       });
       sdk.on("processingStatus", (status: number) => {
@@ -52,7 +79,8 @@ window.createRealSignal = (): RealSignal => {
           const hadPulse = sample.pulseBpm !== null;
           sample.pulseBpm = metrics.cardio?.pulseRate?.at(-1)?.value ?? sample.pulseBpm;
           if (!hadPulse && sample.pulseBpm !== null && tuner) {
-            saveTuning(camera, tuner.tuning); // Remember what worked for this camera.
+            // Remember what worked for this camera; a frame-rate floor only if the camera accepted it.
+            saveTuning(camera, { ...tuner.tuning, minFps: fpsApplied ? tuner.tuning.minFps : 0 });
             sample.note = `pulse found: saved settings for this camera (gain ${tuner.tuning.gain}, min fps ${tuner.tuning.minFps || "any"})`;
           }
           sample.breathRate = metrics.breathing?.rate?.at(-1)?.value ?? sample.breathRate;
@@ -62,7 +90,7 @@ window.createRealSignal = (): RealSignal => {
               .map((p: { x?: number | null; y?: number | null }) => [p.x, p.y])
               .filter((p: unknown[]): p is [number, number] => p.every(v => typeof v === "number" && Number.isFinite(v)));
             sample.landmarks = points.length ? points : undefined;
-            frame?.update(sample.landmarks, sample.validationCode ?? null);
+            frame?.update(sample.landmarks);
           }
           publish();
         } catch {
@@ -81,13 +109,18 @@ window.createRealSignal = (): RealSignal => {
       // The SDK and the preview see the auto-framed crop when the browser supports it.
       frame = typeof createAutoFrame === "function" ? createAutoFrame(stream) : undefined;
       const track = stream.getVideoTracks?.()[0];
+      physical = track;
       camera = (track?.label || "default").replace(/[^\w .()-]/g, "").slice(0, 80);
       if (typeof createTuner === "function") {
         const applyTuning = (tuning: { gain: number; minFps: number }, note: string) => {
           frame?.setGain(tuning.gain);
-          if (tuning.minFps) void track?.applyConstraints?.({ frameRate: { min: tuning.minFps, ideal: 30 } }).catch(() => {});
           sample.note = note;
           publish();
+          if (tuning.minFps && !fpsApplied) {
+            void track?.applyConstraints?.({ frameRate: { min: tuning.minFps, ideal: 30 } })
+              .then(() => { fpsApplied = true; })
+              .catch(() => { sample.note = "camera refused a 24 fps floor"; publish(); });
+          }
         };
         const start = loadTuning(camera);
         tuner = createTuner(start, applyTuning);

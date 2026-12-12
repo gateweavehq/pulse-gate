@@ -7,8 +7,10 @@
 export interface AutoFrame {
   /** The framed stream to give the SDK and the preview. */
   stream: MediaStream;
-  /** Landmarks in framed-stream pixels and the current validation code. */
-  update(points: [number, number][] | undefined, code: number | null): void;
+  /** The current validation code: a good frame freezes the crop where it is. */
+  setCode(code: number | null): void;
+  /** Fresh landmarks in framed-stream pixels (call only when a new landmark packet arrives). */
+  update(points: [number, number][] | undefined): void;
   /** Digital brightness gain applied to the framed image (1 = unchanged). */
   setGain(gain: number): void;
   stop(): void;
@@ -89,18 +91,26 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
   draw();
 
   const stream = canvas.captureStream(30);
+  let lostFace = false;
   return {
     stream,
-    update(points, code) {
+    setCode(code) {
+      // Hold the frame exactly where it is while the SDK is happy (stop easing too);
+      // re-frame only for position problems or a lost face.
+      if (code === 0 && !locked) {
+        locked = true;
+        if (crop) target = { ...crop };
+      } else if (code !== null && (POSITION_CODES.has(code) || code === 1)) {
+        locked = false;
+      }
+      lostFace = code === 1;
+    },
+    update(points) {
       const sw = video.videoWidth;
       const sh = video.videoHeight;
-      if (!sw || !sh || !crop) return;
-      // Hold the frame while the SDK is happy; re-frame only for position problems or a lost face.
-      if (code === 0) locked = true;
-      else if (code !== null && (POSITION_CODES.has(code) || code === 1)) locked = false;
-      if (locked) return;
+      if (!sw || !sh || !crop || locked) return;
       let face: { x0: number; y0: number; x1: number; y1: number } | undefined;
-      if (points?.length && code !== 1) {
+      if (points?.length && !lostFace) {
         // Landmarks are in framed pixels: map back through the current crop.
         // Accept normalised (0..1) or pixel coordinates.
         const normalised = points.every(([x, y]) => x <= 1.5 && y <= 1.5);

@@ -102,7 +102,8 @@ function startRecording(stream: MediaStream, video: HTMLVideoElement): void {
     session.recorder.ondataavailable = event => {
       if (!event.data.size) return;
       const chunk = event.data;
-      session.queue = session.queue.then(() => chunk.arrayBuffer()).then(buffer => save(session.id, "video.webm", buffer));
+      session.queue = session.queue.then(() => chunk.arrayBuffer()).then(buffer => save(session.id, "video.webm", buffer))
+        .catch(() => {}); // One failed chunk must not drop the rest.
     };
     session.recorder.start(1000);
   } catch {
