@@ -51,8 +51,8 @@ async function setup(t, assertion = fixture.withVerification) {
   const approve = () => approveWithPasskey(db, assertion.response, { challenge, credential }, {
     ...tokenConfig, origin: fixture.origin, rpID: fixture.rpID, privateKey: keys.privateKey,
   }, clock);
-  const redeem = (token, expected, time = nowMs + 1, config = {}) => redeemSignedApproval(
-    db, token, expected, { ...tokenConfig, publicKey: keys.publicKey, ...config }, time,
+  const redeem = (token, expected, redemptionClock = () => nowMs + 1, config = {}) => redeemSignedApproval(
+    db, token, expected, { ...tokenConfig, publicKey: keys.publicKey, ...config }, redemptionClock,
   );
   return { approve, redeem, sqlite };
 }
@@ -67,10 +67,10 @@ test("a verified passkey issues a signed approval for one exact action and execu
   const wrongAction = await actionHash(action.tool, { ...action.args, amount: 490001 });
   assert.equal(await redeem(token, { ...expected, actionHash: wrongAction }), false);
   assert.equal(await redeem(token, { ...expected, audience: "other-executor" }), false);
-  assert.equal(await redeem(token, expected, nowMs + 1, { issuer: "https://other.test" }), false);
-  assert.equal(await redeem(token, expected, nowMs + 1, { keyId: "other-key" }), false);
+  assert.equal(await redeem(token, expected, () => nowMs + 1, { issuer: "https://other.test" }), false);
+  assert.equal(await redeem(token, expected, () => nowMs + 1, { keyId: "other-key" }), false);
   const wrongKeys = await generateKeyPair("Ed25519");
-  assert.equal(await redeem(token, expected, nowMs + 1, { publicKey: wrongKeys.publicKey }), false);
+  assert.equal(await redeem(token, expected, () => nowMs + 1, { publicKey: wrongKeys.publicKey }), false);
   assert.equal(await redeem(token, expected), true);
   assert.equal(await redeem(token, expected), false);
 });
@@ -80,7 +80,11 @@ test("an expired approval is refused and leaves the receipt unconsumed", async t
   const token = await approve();
   assert.ok(token);
   const expected = { audience, actionHash: await actionHash(action.tool, action.args) };
-  assert.equal(await redeem(token, expected, 220_000), false);
+  assert.equal(await redeem(token, expected, () => 220_000), false);
+  let clockReads = 0;
+  const crossesExpiry = () => clockReads++ === 0 ? 219_999 : 220_000;
+  assert.equal(await redeem(token, expected, crossesExpiry), false);
+  assert.equal(clockReads, 2);
   assert.equal(sqlite.prepare("SELECT consumed_at FROM approval_receipts").get().consumed_at, null);
 });
 

@@ -54,9 +54,10 @@ export async function redeemSignedApproval(
   token: string,
   expected: { audience: string; actionHash: string },
   config: ApprovalTokenConfig & { publicKey: CryptoKey },
-  nowMs = Date.now(),
+  clock = Date.now,
 ): Promise<boolean> {
   let jti: string;
+  let expiresAt: number;
   try {
     const { payload, protectedHeader } = await jwtVerify(token, config.publicKey, {
       issuer: config.issuer,
@@ -64,18 +65,21 @@ export async function redeemSignedApproval(
       algorithms: [algorithm],
       typ: tokenType,
       maxTokenAge: approvalReceiptLifetimeMs / 1000,
-      currentDate: new Date(nowMs),
+      currentDate: new Date(clock()),
       requiredClaims: ["act", "nonce", "jti", "exp"],
     });
     if (
       protectedHeader.kid !== config.keyId || payload.aud !== expected.audience
       || payload.act !== expected.actionHash || typeof payload.nonce !== "string" || !payload.nonce
-      || typeof payload.jti !== "string" || !payload.jti
+      || typeof payload.jti !== "string" || !payload.jti || typeof payload.exp !== "number"
     ) return false;
     jti = payload.jti;
+    expiresAt = payload.exp * 1000;
   } catch {
     return false;
   }
 
+  const nowMs = clock();
+  if (nowMs >= expiresAt) return false;
   return consumeApprovalReceipt(db, { ...expected, jti }, nowMs);
 }
