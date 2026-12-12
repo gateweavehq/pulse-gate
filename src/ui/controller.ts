@@ -18,14 +18,17 @@ interface Sources {
 
 const initial = () => ({
   phase: "idle" as GateState, real: false, available: false, unavailable: true,
-  notice: "", error: false, starting: false, elapsed: 0, pulse: null as number | null,
+  remaining: 0, budget: 0, notice: "", error: false, starting: false, elapsed: 0, pulse: null as number | null,
   stream: null as MediaStream | null, code: null as number | null, status: "",
   resolution: "", fps: null as number | null, lastData: null as number | null,
   breath: null as number | null, landmarks: undefined as SignalSample["landmarks"],
   wave: Array<number>(160).fill(0), log: [] as string[], wasReal: false,
 });
 export type Snapshot = ReturnType<typeof initial>;
-export const running = (s: Snapshot) => s.phase === "waiting" || s.phase === "challenge";
+export const running = (s: Snapshot) => s.phase === "waiting";
+
+export const measurementDeadline = (started: number, firstGood: number) =>
+  Math.min(started + 45_000, firstGood + 30_000);
 
 export class Controller {
   private state = initial();
@@ -33,7 +36,9 @@ export class Controller {
   private active?: RealSignal;
   private session?: symbol;
   private started = 0;
-  private locked?: number;
+  private firstGood?: number;
+  private endsAt = 0;
+  private lockTimer?: ReturnType<typeof setTimeout>;
   private deadline?: ReturnType<typeof setTimeout>;
   private clock?: ReturnType<typeof setInterval>;
   private lastNote?: string;
@@ -61,7 +66,7 @@ export class Controller {
     this.update({ real: this.state.real && available, available, unavailable: !available });
   }
   selectReal(real: boolean) {
-    if (!running(this.state)) this.update({ real: real && this.state.available, error: false, notice: "" });
+    if (!running(this.state) && this.state.phase !== "verified") this.update({ real: real && this.state.available, error: false, notice: "" });
   }
   attachPreview(video: HTMLVideoElement, stream: MediaStream) {
     if (stream !== this.state.stream) return;
@@ -72,6 +77,7 @@ export class Controller {
     let frames = 0;
     let since = performance.now();
     const tick = (now: number) => {
+      if (!this.session) return;
       frames++;
       if (now - since >= 1000) {
         this.update({ fps: Math.round(1000 * frames / (now - since)) });
@@ -90,9 +96,42 @@ export class Controller {
     frame = video.requestVideoFrameCallback?.(tick);
     return detach;
   }
+  private expireMeasurement = () => {
+    const notice = this.firstGood === undefined ? "Couldn't get a clear view. Start a new check."
+      : "The measurement window ended. Start a new check.";
+    this.finish(notice);
+    this.update({ phase: "idle", real: false, pulse: null, remaining: 0, notice });
+  };
+  private expireDecision = () => {
+    clearInterval(this.clock);
+    clearTimeout(this.deadline);
+    this.releasePreview();
+    this.update({ phase: "idle", real: false, pulse: null, remaining: 0,
+      notice: "Presence check expired. Start a new check." });
+  };
+  releasePreview = () => {
+    this.detachPreview?.();
+    if (this.state.stream) this.update({ stream: null });
+  };
+  private verify = () => {
+    if (Date.now() >= this.endsAt) return this.expireMeasurement();
+    this.finish("Pulse verified", true);
+    this.endsAt = Date.now() + 60_000;
+    this.deadline = setTimeout(this.expireDecision, 60_000);
+    this.clock = setInterval(() => this.update({ remaining: Math.max(0, this.endsAt - Date.now()) }), 250);
+    this.update({ phase: "verified", remaining: 60_000 });
+  };
   private onSample(s: SignalSample) {
     const now = Date.now();
     const code = s.validationCode ?? null;
+    if (now >= this.endsAt) return this.expireMeasurement();
+    if (this.firstGood === undefined && code === 0) {
+      this.firstGood = now;
+      this.endsAt = measurementDeadline(this.started, now);
+      clearTimeout(this.deadline);
+      this.deadline = setTimeout(this.expireMeasurement, this.endsAt - now);
+      this.update({ budget: this.endsAt - now, remaining: this.endsAt - now });
+    }
     if (s.note && s.note !== this.lastNote) {
       this.lastNote = s.note;
       this.log(`auto: ${s.note}`);
@@ -102,38 +141,42 @@ export class Controller {
     if (this.state.pulse === null && s.pulseBpm !== null) this.log(`First pulse ${Math.round(s.pulseBpm)} bpm`);
     if (this.state.breath === null && s.breathRate !== null) this.log(`First breathing ${s.breathRate.toFixed(1)} /min`);
     this.recording?.sample(s);
-    if (s.pulseBpm === null) this.locked = undefined;
-    else this.locked ??= now;
-    const ready = this.locked !== undefined && now - this.locked > 2000;
-    this.update({ phase: ready ? "challenge" : this.state.phase, pulse: s.pulseBpm,
+    if (s.pulseBpm === null) {
+      clearTimeout(this.lockTimer);
+      this.lockTimer = undefined;
+    } else if (this.firstGood !== undefined && this.lockTimer === undefined) {
+      this.lockTimer = setTimeout(this.verify, 2000);
+    }
+    this.update({ pulse: s.pulseBpm,
       breath: s.breathRate, wave: [...this.state.wave.slice(1), s.waveform], code,
       status: s.status ?? this.state.status, landmarks: s.landmarks, lastData: now - this.started });
   }
   async start() {
-    if (running(this.state)) return;
+    if (running(this.state) || this.state.phase === "verified") return;
     const { available, unavailable, real } = this.state;
     const session = this.session = Symbol();
     this.started = Date.now();
     this.lastNote = undefined;
-    this.locked = undefined;
-    this.update({ ...initial(), phase: "waiting", available, unavailable, real, wasReal: real, starting: real });
+    this.firstGood = undefined;
+    this.endsAt = this.started + 15_000;
+    this.deadline = setTimeout(this.expireMeasurement, 15_000);
+    this.update({ ...initial(), phase: "waiting", budget: 15_000, remaining: 15_000, available, unavailable, real, wasReal: real, starting: real });
     this.log(real ? "Real check started" : "Mock check started");
-    this.clock = setInterval(() => this.update({ elapsed: Date.now() - this.started }), 250);
+    this.clock = setInterval(() => this.update({ elapsed: Date.now() - this.started, remaining: Math.max(0, this.endsAt - Date.now()) }), 250);
     const sample = (s: SignalSample) => { if (this.session === session) this.onSample(s); };
     if (!real) {
       this.sources.mock.start(sample);
       return;
     }
-    const end = (failed: boolean, detail?: string) => {
+    const fail = (detail?: string) => {
       if (this.session !== session) return;
-      this.finish(detail || (failed ? "Measurement unavailable" : "30-second window ended"));
-      this.update({ phase: "idle", real: false, unavailable: failed, pulse: null, error: failed,
-        notice: failed ? "Real measurement unavailable. Start a new check to simulate." : "The 30-second measurement window ended." });
+      this.finish(detail || "Measurement unavailable");
+      this.update({ phase: "idle", real: false, unavailable: true, pulse: null, error: true,
+        notice: "Real measurement unavailable. Start a new check to simulate." });
     };
-    this.deadline = setTimeout(() => end(false), 30_000);
     try {
       this.active = this.sources.real!();
-      await this.active.start(sample, detail => end(true, detail), stream => {
+      await this.active.start(sample, fail, stream => {
         if (this.session !== session) return;
         const settings = stream.getVideoTracks()[0]?.getSettings();
         const resolution = settings ? `${settings.width ?? "?"} × ${settings.height ?? "?"} @ ${settings.frameRate?.toFixed(0) ?? "?"} fps requested` : "";
@@ -145,13 +188,15 @@ export class Controller {
         }
       });
       if (this.session === session) this.update({ starting: false });
-    } catch { end(true); }
+    } catch { fail(); }
   }
-  private finish(reason: string) {
+  private finish(reason: string, keepPreview = false) {
     if (!this.session) return;
     this.session = undefined;
     clearTimeout(this.deadline);
     clearInterval(this.clock);
+    clearTimeout(this.lockTimer);
+    this.lockTimer = undefined;
     this.log(reason);
     try {
       this.recording?.stop(this.state.log, this.state.resolution, this.state.fps);
@@ -159,20 +204,29 @@ export class Controller {
       this.log("Recording could not be finalized");
     }
     this.recording = undefined;
-    this.detachPreview?.();
+    if (!keepPreview) this.releasePreview();
     this.active?.stop();
     this.active = undefined;
     this.sources.mock.stop();
-    this.update({ stream: null, starting: false, elapsed: Date.now() - this.started });
+    this.update({ starting: false, elapsed: Date.now() - this.started });
   }
   answer = (response: ApprovalResponse) => {
-    if (response.id !== request.approval.id || (response.approved && this.state.phase !== "challenge")) return;
+    if (this.state.phase === "verified" && Date.now() >= this.endsAt) this.expireDecision();
+    if (response.id !== request.approval.id || (response.approved && this.state.phase !== "verified")) return;
     if (this.state.phase === "approved" || this.state.phase === "rejected") return;
+    this.clearDecision();
     this.finish(response.approved ? "Approved" : "Rejected");
     this.update({ phase: response.approved ? "approved" : "rejected", real: false, error: false, notice: "" });
   };
+  private clearDecision() {
+    if (this.state.phase !== "verified") return;
+    clearTimeout(this.deadline);
+    clearInterval(this.clock);
+    this.releasePreview();
+  }
   close = () => {
-    if (!this.session) return;
+    if (!this.session && this.state.phase !== "verified") return;
+    this.clearDecision();
     this.finish("Window closed");
     this.update({ phase: "idle", real: false, pulse: null });
   };

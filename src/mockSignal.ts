@@ -18,6 +18,7 @@ class MockSignal {
         pulseBpm: locked ? 72 + Math.round(Math.sin(t / 5) * 2) : null,
         breathRate: locked ? 14 : null,
         waveform,
+        validationCode: locked ? 0 : null,
         validation: locked ? "kOk" : "kStabilizing",
         ts: Date.now(),
       });

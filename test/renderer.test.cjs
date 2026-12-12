@@ -24,3 +24,20 @@ test("real switch is disabled when real measurement is unavailable", () => {
   assert.match(control, /aria-disabled="true"/);
   assert.match(control, /aria-checked="false"/);
 });
+
+test("verified shows the camera-off status, countdown and enabled Approve in the motion-aware view", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  const controller = new Controller({ mock: {
+    start(emit) { emit({ pulseBpm: 72, validationCode: 0, breathRate: null, waveform: 0 }); }, stop() {},
+  } });
+  await controller.start();
+  t.mock.timers.tick(2000);
+  const html = render(controller);
+  assert.match(html, /Camera off · pulse verified/);
+  assert.match(html, /Approval expires in/);
+  assert.match(html, /class="presence-motion" data-phase="verified"/);
+  const approve = html.match(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Approve<\/button>/)?.[0];
+  assert.ok(approve);
+  assert.doesNotMatch(approve, /\sdisabled=/);
+  controller.close();
+});

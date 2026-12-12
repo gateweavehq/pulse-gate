@@ -1,4 +1,4 @@
-export type GateState = "idle" | "waiting" | "challenge" | "approved" | "rejected";
+export type GateState = "idle" | "waiting" | "verified" | "approved" | "rejected";
 
 export interface SignalSample {
   /** beats per minute, null until locked */

@@ -25,40 +25,44 @@ function Diagnostics({ state: s }: { state: Snapshot }) {
 export function App({ controller }: { controller: Controller }) {
   const s = useSyncExternalStore(controller.subscribe, controller.snapshot, controller.snapshot);
   const active = running(s);
-  const status = s.phase === "waiting" ? "Measuring" : s.phase === "challenge" ? "Pulse confirmed" :
+  const status = s.phase === "waiting" ? "Measuring" : s.phase === "verified" ? "Pulse confirmed" :
     s.phase === "idle" ? "Awaiting check" : "Check ended";
-  const live = active && s.pulse !== null;
-  const seconds = Math.min(30, Math.floor(s.elapsed / 1000));
+  const verified = s.phase === "verified";
+  const points = s.wave.map((v, i) => `${i * 480 / 159},${34 - 29 * v}`).join(" ");
+  const seconds = Math.ceil(s.remaining / 1000);
   let mode = "Mock mode";
-  if (s.real) mode = s.starting ? "Starting real measurement" : "Real measurement";
+  if (verified && s.wasReal) mode = "Real measurement ended";
+  else if (s.real) mode = s.starting ? "Starting real measurement" : "Real measurement";
   else if (s.wasReal && (s.phase === "approved" || s.phase === "rejected")) mode = "Real measurement ended";
-  return <main>
+  const platform = typeof navigator === "undefined" ? "" : navigator.platform || "";
+  return <main className="presence-motion" data-phase={s.phase} data-platform={platform.startsWith("Win") ? "windows" : platform.startsWith("Mac") ? "mac" : undefined}>
     <header><div className="brand"><img src="logo.svg" alt="" width="38" height="38" /><h1>PulseGate</h1></div>
-      <span className="mode">{mode}{!s.real && s.unavailable && <small>Real measurement unavailable</small>}</span>
       <p>Agents propose. A live human approves.</p>
+      <span className="mode">{mode}{!s.real && s.unavailable && <small>Real measurement unavailable</small>}</span>
     </header>
     <Confirmation part={request} phase={s.phase} simulated={!s.wasReal} answer={controller.answer} />
     <section className="presence" aria-labelledby="presence-title">
       <div className="section-head"><h2 id="presence-title">Presence check</h2>
-        <Button onClick={() => void controller.start()} disabled={active} className="start"><Play />Start check</Button></div>
+        <Button onClick={() => void controller.start()} disabled={active || verified} className="start"><Play />Start check</Button></div>
       <div className="camera-option"><div><label id="camera-label" htmlFor="real">Use real camera measurement</label>
-        <p id="camera-cost">Up to 30 seconds · uses one measurement credit</p></div>
+        <p id="camera-cost">Up to 45 seconds · uses one measurement credit</p></div>
         <Switch id="real" aria-labelledby="camera-label" aria-describedby="camera-cost" checked={s.real}
-          disabled={!s.available || active} onCheckedChange={value => controller.selectReal(value)} /></div>
+          disabled={!s.available || active || verified} onCheckedChange={value => controller.selectReal(value)} /></div>
       {s.error ? <Alert variant="destructive"><CircleAlert /><AlertDescription>{s.notice}</AlertDescription></Alert>
         : s.notice && <p role="status">{s.notice}</p>}
-      <div className={`instrument ${live ? "live" : ""}`}>
+      {(active || verified) && <Camera state={s} controller={controller} />}
+      <div className="instrument">
         <div className="instrument-head"><span><Activity />Pulse signal</span><span role="status">{status}</span></div>
         <div className="readout" aria-label="Pulse"><strong>{s.pulse === null ? "—" : Math.round(s.pulse)}</strong><span>bpm</span></div>
         {!(s.real || s.wasReal) && <svg className="trace" viewBox="0 0 480 68" preserveAspectRatio="none" aria-hidden="true">
           <defs><pattern id="grid" width="24" height="17" patternUnits="userSpaceOnUse"><path d="M0 17V0H24" /></pattern></defs>
           <rect width="480" height="68" fill="url(#grid)" />
-          <polyline points={s.wave.map((v, i) => `${i * 480 / 159},${34 - 29 * v}`).join(" ")} />
+          <polyline points={points} />
+          {verified && <polyline points={points} className="verified-trace" />}
         </svg>}
-        <div className="window-time"><span>Measurement window</span><span>{seconds} / 30 s</span></div>
-        <Progress aria-label="Measurement window" value={seconds} max={30} />
+        {(active || verified) && <div className="window-time"><span>{verified ? "Approval expires in" : "Time remaining"}</span><span>{seconds} s</span></div>}
+        {active && <Progress aria-label="Measurement time remaining" value={s.remaining} max={s.budget} />}
       </div>
-      {s.real && active && <Camera state={s} controller={controller} />}
     </section>
     <Diagnostics state={s} />
   </main>;

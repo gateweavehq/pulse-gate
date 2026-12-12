@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { ArrowUpRight, Check, LockKeyhole, X } from "lucide-react";
 import type { GateState } from "../types";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "../components/ui/item";
@@ -12,7 +13,11 @@ interface ConfirmationProps {
 }
 
 export function Confirmation({ part, phase, simulated, answer }: ConfirmationProps) {
-  const ready = phase === "challenge";
+  const ready = phase === "verified";
+  const approve = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (ready) approve.current?.focus({ preventScroll: true });
+  }, [ready]);
   const approved = phase === "approved";
   const done = approved || phase === "rejected";
   const Icon = done ? (approved ? Check : X) : ArrowUpRight;
@@ -31,7 +36,7 @@ export function Confirmation({ part, phase, simulated, answer }: ConfirmationPro
     </ItemContent>
     {!done && <ItemActions>
       <Button variant="outline" onClick={() => respond(false)}>Reject</Button>
-      <Button disabled={!ready} aria-describedby="request-help" onClick={() => respond(true)}>{ready ? <Check /> : <LockKeyhole />}Approve</Button>
+      <Button ref={approve} className="approve-button" disabled={!ready} aria-describedby="request-help" onClick={() => respond(true)}>{ready ? <Check /> : <LockKeyhole />}Approve</Button>
     </ItemActions>}
   </Item>;
 }

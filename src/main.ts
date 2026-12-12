@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, Menu, ipcMain } from "electron";
 import { closeSync, constants, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -31,15 +31,31 @@ if (process.platform === "win32") app.setAppUserModelId?.("com.gateweave.pulsega
 const icon = path.join(__dirname, "..", "assets", process.platform === "win32" ? "icon.ico" : "icon.png");
 
 function createWindow(): void {
+  Menu.setApplicationMenu(null);
   const win = new BrowserWindow({
     title: "PulseGate", icon,
     width: 560, height: 980, minWidth: 480, minHeight: 720, resizable: true, backgroundColor: "#151618",
+    ...(process.platform === "win32" ? {
+      titleBarStyle: "hidden" as const,
+      titleBarOverlay: { color: "#151618", symbolColor: "#f2f0ec", height: 40 },
+    } : process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : {}),
     webPreferences: {
-      preload: path.join(__dirname, "companion-preload.js"),
+      devTools: false, preload: path.join(__dirname, "companion-preload.js"),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
     },
   });
   const wc = win.webContents;
+  wc.on("before-input-event", (event, input) => {
+    const command = process.platform === "darwin" ? input.meta : input.control;
+    if (input.type !== "keyDown" || !command || input.alt || input.shift) return;
+    if (input.key.toLowerCase() === "w") {
+      event.preventDefault();
+      win.close();
+    } else if (process.platform === "darwin" && input.key.toLowerCase() === "q") {
+      event.preventDefault();
+      app.quit();
+    }
+  });
   const available = prepareRealMeasurement(key, () => {
     // Loading /main loads koffi and the actual platform library.
     const { bindSmartSpectraIpc } = require("@smartspectra/node-sdk/main");
