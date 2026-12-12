@@ -56,7 +56,12 @@ The receipt table stores the token ID, challenge ID, executor audience, action
 digest, issuance time, expiry and consumption time. Times use UTC epoch
 milliseconds. The issuer must create the receipt in the same transaction that
 changes one pending, unexpired challenge to approved. Each challenge can
-produce one receipt.
+produce one receipt. A guarded insert checks the same challenge and enrolled
+credential snapshot the verifier used. Each passkey-bound challenge has a
+unique nonce. A database trigger advances the
+challenge and credential counter in that statement. Receipts expire 120
+seconds after issuance. The future handler must authenticate the approver,
+supply a server-generated receipt ID and clock, and sign only after commit.
 
 Before consuming a receipt, the future redemption handler must verify the
 signature and approval claims and authenticate the executor. The executor
