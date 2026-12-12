@@ -10,12 +10,13 @@ const nameOf = (table: Record<string, number> | undefined, code: number) =>
 const { decodeMetrics } = require("@smartspectra/node-sdk/messages");
 
 window.createRealSignal = (): RealSignal => {
+  const supportsBlinking = typeof MetricType.BLINKING === "number";
   const sdk = new SmartSpectraSDK({
     enableTelemetry: false,
     // Pulse is measured from the face. Breathing needs the chest in view and is
     // not needed to tell a live person is present, so it is not requested.
     // Face landmarks drive the live guide around the face in the debug view.
-    requestedMetrics: [MetricType.PULSE_RATE, MetricType.FACE_LANDMARKS],
+    requestedMetrics: [MetricType.PULSE_RATE, MetricType.FACE_LANDMARKS, ...(supportsBlinking ? [MetricType.BLINKING] : [])],
   });
   let stopped = false;
   let stream: MediaStream | undefined;
@@ -55,6 +56,8 @@ window.createRealSignal = (): RealSignal => {
     if (advanced.length) constrain({ advanced }, `camera locked: ${advanced.map(a => Object.keys(a)[0]).join(", ")}`);
   };
   return {
+    supportsBlinking,
+    holdCrop(held) { frame?.holdCrop(held); },
     async start(onSample, onError, onStream) {
       if (stopped) return;
       const sample: SignalSample = {
@@ -112,7 +115,10 @@ window.createRealSignal = (): RealSignal => {
             sample.landmarks = points.length ? points : undefined;
             frame?.update(sample.landmarks);
           }
+          sample.blinking = metrics.face?.blinking?.map((b: { detected: boolean; timestamp: number | { toString(): string } }) =>
+            ({ detected: b.detected, timestamp: Number(b.timestamp?.toString()) }));
           publish(freshPulse);
+          sample.blinking = undefined;
         } catch {
           onError();
         }
@@ -146,6 +152,7 @@ window.createRealSignal = (): RealSignal => {
       }
       if (stopped) return;
       const measured = frame?.stream ?? stream;
+      sample.frameWidth = frame ? 640 : track?.getSettings?.().width;
       onStream?.(measured);
       if (stopped) return;
       sdk.useMediaStream(measured);

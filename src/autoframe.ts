@@ -9,6 +9,8 @@ export interface AutoFrame {
   stream: MediaStream;
   /** The current validation code: a good frame freezes the crop where it is. */
   setCode(code: number | null): void;
+  /** Keep the measured coordinate system fixed for the duration of a turn. */
+  holdCrop(held: boolean): void;
   /** Fresh landmarks in framed-stream pixels (call only when a new landmark packet arrives). */
   update(points: [number, number][] | undefined): void;
   /** Digital brightness gain applied to the framed image (1 = unchanged). */
@@ -96,6 +98,7 @@ export function createAutoFrame(source: MediaStream, now = () => performance.now
   let target: Crop | undefined;
   let locked = false;
   let stopped = false;
+  let held = false;
   let handle = 0;
   let gain = 1;
 
@@ -111,7 +114,7 @@ export function createAutoFrame(source: MediaStream, now = () => performance.now
         target = targetCrop(sw, sh, undefined);
         locked = false;
       }
-      crop = stepCrop(crop, target);
+      if (!held) crop = stepCrop(crop, target);
       ctx.filter = gain === 1 ? "none" : `brightness(${gain})`;
       drawCrop(ctx, video, crop, sw, sh);
     }
@@ -127,6 +130,7 @@ export function createAutoFrame(source: MediaStream, now = () => performance.now
     Math.abs(a.w - b.w) > 0.2 * b.w || Math.abs(a.x - b.x) > 0.15 * b.w || Math.abs(a.y - b.y) > 0.15 * b.w;
   return {
     stream,
+    holdCrop(value) { held = value; },
     setCode(code) {
       // Hold the frame exactly where it is while the SDK is happy (stop easing too);
       // re-frame only for position problems or a lost face.

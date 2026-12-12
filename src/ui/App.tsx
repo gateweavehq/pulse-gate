@@ -6,6 +6,7 @@ import { Progress } from "../components/ui/progress";
 import { Switch } from "../components/ui/switch";
 import { Confirmation } from "./Confirmation";
 import { StagingConfirmation, useStagingQueue } from "./StagingConfirmation";
+import { instructions } from "../liveness";
 import { Camera } from "./Camera";
 import { Controller, request, running, type Snapshot } from "./controller";
 
@@ -14,6 +15,9 @@ function Diagnostics({ state: s }: { state: Snapshot }) {
     ["Elapsed time", `${(s.elapsed / 1000).toFixed(1)} s`], ["Camera resolution", s.resolution],
     ["Measured frame rate", s.fps !== null && `${s.fps} fps`], ["SDK status", s.status], ["Validation code", s.code],
     ["Pulse", s.pulse !== null && `${Math.round(s.pulse)} bpm`], ["Breathing", s.breath !== null && `${s.breath.toFixed(1)} /min`],
+    ["Challenge", s.challenge && instructions[s.challenge]], ["Steps completed", `${s.completed.length} of 2`],
+    ...s.completed.map(({ action, duration }, i) => [`Step ${i + 1}`, `${instructions[action]} · ${(duration / 1000).toFixed(1)} s`]),
+    ["Prompt appeared", s.challenge && `${(s.promptedAt / 1000).toFixed(1)} s${s.retry ? " (retry)" : ""}`],
     ["Last data", s.lastData !== null && `${(Math.max(0, s.elapsed - s.lastData) / 1000).toFixed(1)} s ago`],
   ];
   return <details><summary><SlidersHorizontal />Diagnostics<ChevronDown className="chevron" /></summary>
@@ -52,6 +56,10 @@ export function App({ controller, staging = false }: { controller: Controller; s
           disabled={!s.available || active || verified} onCheckedChange={value => controller.selectReal(value)} /></div>
       {s.error ? <Alert variant="destructive"><CircleAlert /><AlertDescription>{s.notice}</AlertDescription></Alert>
         : s.notice && <p role="status">{s.notice}</p>}
+      {(active || verified) && <div className="challenge" role="status" aria-live="polite">
+        {s.completed.map(({ action }, i) => <small key={i}>✓ {instructions[action]}</small>)}
+        {s.challenge && <strong>{instructions[s.challenge]} · {s.completed.length + 1} of 2</strong>}
+      </div>}
       {(active || verified) && <Camera state={s} controller={controller} />}
       <div className="instrument">
         <div className="instrument-head"><span><Activity />Pulse signal</span><span role="status">{status}</span></div>

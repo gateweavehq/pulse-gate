@@ -49,6 +49,13 @@ test("draw loop eases to full frame after 1.5 seconds without landmark packets",
   frame.setCode(0);
   const zoomed = width;
   assert.ok(zoomed < 640);
+  frame.holdCrop(true);
+  frame.setCode(3);
+  frame.update([[90, 210], [130, 255]]);
+  for (let i = 0; i < 30; i++) draw();
+  assert.equal(width, zoomed, "a turn keeps the measured crop fixed");
+  frame.setCode(0);
+  frame.holdCrop(false);
   frame.setCode(1);
   now = 1499;
   draw();

@@ -19,6 +19,8 @@ export interface SignalSample {
   note?: string;
   /** latest face landmark points in input-frame pixels */
   landmarks?: [number, number][];
+  frameWidth?: number;
+  blinking?: { detected: boolean; timestamp: number }[];
   ts: number;
 }
 
@@ -41,6 +43,8 @@ export interface VerifyResult {
 }
 
 export interface RealSignal {
+  supportsBlinking?: boolean;
+  holdCrop?(held: boolean): void;
   start(
     onSample: (sample: SignalSample) => void,
     onError: (detail?: string) => void,
