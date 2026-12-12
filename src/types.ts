@@ -29,3 +29,15 @@ export interface VerifyResult {
   token: string;
   decision: "approved" | "rejected";
 }
+
+export interface RealSignal {
+  start(onSample: (sample: SignalSample) => void, onError: () => void): Promise<void>;
+  stop(): void;
+}
+
+declare global {
+  interface Window {
+    pulsegate: { config(): Promise<{ realAvailable: boolean }> };
+    createRealSignal?: () => RealSignal;
+  }
+}

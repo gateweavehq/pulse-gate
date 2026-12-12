@@ -1,45 +1,58 @@
-// Electron main process. API key lives here only; renderer never sees it.
-// Electron types are not a dependency of the skeleton build, so require loosely.
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { app, BrowserWindow, ipcMain } = require("electron");
-import * as path from "path";
-import * as fs from "fs";
+import { app, BrowserWindow, ipcMain } from "electron";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { prepareRealMeasurement, protectMeasurementPort } from "./measurement";
 
 function loadEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  const file = path.join(__dirname, "..", ".env");
-  if (fs.existsSync(file)) {
-    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
-      const m = line.match(/^([A-Z_]+)=(.*)$/);
-      if (m) env[m[1]] = m[2].trim();
-    }
+  try {
+    const lines = readFileSync(path.join(__dirname, "..", ".env"), "utf8").split(/\r?\n/);
+    return Object.fromEntries(lines.flatMap(line => {
+      const match = line.match(/^([A-Z_]+)=(.*)$/);
+      return match ? [[match[1], match[2].trim()]] : [];
+    }));
+  } catch {
+    return {};
   }
-  return env;
 }
 
 const env = loadEnv();
-const apiKey = process.env.SMARTSPECTRA_API_KEY || env.SMARTSPECTRA_API_KEY || "";
+const key = process.env.SMARTSPECTRA_API_KEY || env.SMARTSPECTRA_API_KEY || "";
+delete process.env.SMARTSPECTRA_API_KEY; // Do not pass an inherited credential to child processes.
+const page = pathToFileURL(path.join(__dirname, "..", "index.html")).href;
 
 function createWindow(): void {
   const win = new BrowserWindow({
-    width: 520,
-    height: 720,
-    backgroundColor: "#0a0f0d",
+    width: 520, height: 720, backgroundColor: "#0a0f0d",
     webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
+      preload: path.join(__dirname, "companion-preload.js"),
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
     },
   });
-  void win.loadFile(path.join(__dirname, "..", "index.html"));
+  const wc = win.webContents;
+  const available = prepareRealMeasurement(key, () => {
+    // Loading /main loads koffi and the actual platform library.
+    const { bindSmartSpectraIpc } = require("@smartspectra/node-sdk/main");
+    const protect = protectMeasurementPort(win, key, page);
+    ipcMain.on("smartspectra:attach", protect);
+    win.once("closed", () => ipcMain.removeListener("smartspectra:attach", protect));
+    bindSmartSpectraIpc(win, { logger: () => {} });
+  });
+  wc.ipc.handle("pulsegate:config", () => ({
+    realAvailable: available, hasApiKey: Boolean(key.trim()),
+    apiUrl: process.env.PULSEGATE_API_URL || env.PULSEGATE_API_URL || "http://localhost:8787",
+  }));
+  wc.on("will-frame-navigate", event => event.preventDefault());
+  wc.setWindowOpenHandler(() => ({ action: "deny" }));
+  wc.session.setPermissionCheckHandler((contents, permission, _origin, details) =>
+    available && contents === wc && permission === "media" && details.mediaType === "video"
+      && details.requestingUrl === page);
+  wc.session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const types = "mediaTypes" in details ? details.mediaTypes : undefined;
+    callback(available && contents === wc && permission === "media" && details.isMainFrame
+      && details.requestingUrl === page && types?.length === 1 && types[0] === "video");
+  });
+  void win.loadURL(page);
 }
-
-ipcMain.handle("pulsegate:config", () => ({
-  // Never send the key itself to the renderer.
-  hasApiKey: Boolean(apiKey),
-  apiUrl: process.env.PULSEGATE_API_URL || env.PULSEGATE_API_URL || "http://localhost:8787",
-}));
-
 app.whenReady().then(createWindow);
 app.on("window-all-closed", () => app.quit());

@@ -1,7 +1,6 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8" /><title>PulseGate</title>
+<html lang="en"><head><meta charset="utf-8" /><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-src 'none'; object-src 'none';"><title>PulseGate</title>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;800&family=JetBrains+Mono:wght@400;700&display=swap');
 *{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,sans-serif;background:#0a0f0d;color:#e8f5ee;padding:24px}
 .brand{display:flex;align-items:center;gap:12px}.brand h1{font-size:26px;font-weight:800;margin:0;letter-spacing:-.02em}.brand h1 span{color:#22ff88}
 .tag{color:#9fc3ab;font-size:14px;margin:6px 0 20px}.card{border:1px solid #1e2b23;border-radius:14px;padding:18px;background:#0e1511}
@@ -17,6 +16,8 @@ button[disabled]{opacity:.4;cursor:default}.actions{display:flex;gap:10px;margin
 <p class="tag">Agents propose. A live human approves. · <span id="mode">…</span></p>
 <div class="card"><div class="row"><div><div class="t">Agent wants to send €240</div><div class="s" id="prompt">Press Start to simulate a signal</div></div><span class="pill wait" id="pill">● Idle</span></div>
 <canvas id="wave" width="640" height="144"></canvas><div class="mono" id="metrics">pulse — bpm · breath —/min</div>
+<label><input id="real" type="checkbox" disabled> Use real measurement (up to 30 s)</label>
 <div class="actions"><button class="primary" id="start">Start check</button><button class="primary" id="approve" disabled>Approve</button><button class="ghost" id="reject">Reject</button></div></div>
 <script src="dist/mockSignal.js"></script>
+<script src="dist/real-signal.js"></script>
 <script src="dist/renderer.js"></script></body></html>
