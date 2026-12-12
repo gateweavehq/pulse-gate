@@ -36,6 +36,8 @@ export class Controller {
   private locked?: number;
   private deadline?: ReturnType<typeof setTimeout>;
   private clock?: ReturnType<typeof setInterval>;
+  private lastNote?: string;
+  private detachPreview?: () => void;
   private recordEnabled = false;
   private recording?: Recording;
 
@@ -61,12 +63,40 @@ export class Controller {
   selectReal(real: boolean) {
     if (!running(this.state)) this.update({ real: real && this.state.available, error: false, notice: "" });
   }
-  setFps(stream: MediaStream, fps: number) {
-    if (this.state.stream === stream) this.update({ fps });
+  attachPreview(video: HTMLVideoElement, stream: MediaStream) {
+    if (stream !== this.state.stream) return;
+    this.detachPreview?.();
+    video.srcObject = stream;
+    void video.play().catch(() => {});
+    let frame: number | undefined;
+    let frames = 0;
+    let since = performance.now();
+    const tick = (now: number) => {
+      frames++;
+      if (now - since >= 1000) {
+        this.update({ fps: Math.round(1000 * frames / (now - since)) });
+        frames = 0;
+        since = now;
+      }
+      if (this.detachPreview === detach) frame = video.requestVideoFrameCallback(tick);
+    };
+    const detach = () => {
+      if (this.detachPreview !== detach) return;
+      this.detachPreview = undefined;
+      if (frame !== undefined) video.cancelVideoFrameCallback(frame);
+      video.srcObject = null;
+    };
+    this.detachPreview = detach;
+    frame = video.requestVideoFrameCallback?.(tick);
+    return detach;
   }
   private onSample(s: SignalSample) {
     const now = Date.now();
     const code = s.validationCode ?? null;
+    if (s.note && s.note !== this.lastNote) {
+      this.lastNote = s.note;
+      this.log(`auto: ${s.note}`);
+    }
     if (s.status && this.state.status !== s.status) this.log(`SDK ${s.status}`);
     if (code !== null && code !== this.state.code) this.log(`${s.validation}: ${HINTS[code] ?? code}`);
     if (this.state.pulse === null && s.pulseBpm !== null) this.log(`First pulse ${Math.round(s.pulseBpm)} bpm`);
@@ -84,6 +114,7 @@ export class Controller {
     const { available, unavailable, real } = this.state;
     const session = this.session = Symbol();
     this.started = Date.now();
+    this.lastNote = undefined;
     this.locked = undefined;
     this.update({ ...initial(), phase: "waiting", available, unavailable, real, wasReal: real, starting: real });
     this.log(real ? "Real check started" : "Mock check started");
@@ -128,6 +159,7 @@ export class Controller {
       this.log("Recording could not be finalized");
     }
     this.recording = undefined;
+    this.detachPreview?.();
     this.active?.stop();
     this.active = undefined;
     this.sources.mock.stop();
