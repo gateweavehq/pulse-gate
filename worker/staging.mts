@@ -27,8 +27,8 @@ interface Env {
 const userID = new TextEncoder().encode("pulsegate-staging-tester");
 const userHandle = base64url.encode(userID);
 const audience = "pulsegate-staging-executor";
-const action = { tool: "payments.send", args: { currency: "EUR", amountMinor: 490000, recipient: "vendor@example.com" } };
-const summary = "Send €4,900.00 to vendor@example.com (test only)";
+const action = { tool: "payments.send", args: { currency: "EUR", amountMinor: 490000, recipient: "vendor@gateweave.com" } };
+const summary = "Send €4,900.00 to vendor@gateweave.com (test only)";
 const lifetimeMs = 120_000;
 
 type Credential = { id: string; userHandle: string; publicKey: string; counter: number };

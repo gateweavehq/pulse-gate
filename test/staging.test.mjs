@@ -12,9 +12,9 @@ const fixture = JSON.parse(readFileSync(new URL("./fixtures/passkey.json", impor
 const { origin, rpID, credential } = fixture;
 const userHandle = Buffer.from("pulsegate-staging-tester").toString("base64url");
 const audience = "pulsegate-staging-executor";
-const summary = "Send €4,900.00 to vendor@example.com (test only)";
+const summary = "Send €4,900.00 to vendor@gateweave.com (test only)";
 const digest = await actionHash("payments.send", {
-  currency: "EUR", amountMinor: 490000, recipient: "vendor@example.com",
+  currency: "EUR", amountMinor: 490000, recipient: "vendor@gateweave.com",
 });
 const api = "/staging/api/";
 const routes = ["enroll/start", "enroll/finish", "approval/start", "approval/finish", "approval/reject", "redeem"];
@@ -248,7 +248,7 @@ test("internal errors keep secrets and stack traces out of the response", async 
   await refused(await request("approval/start"), 503, "staging_unavailable");
 });
 
-const payment = { tool: "payments.send", args: { amountMinor: 1234, recipient: "vendor@example.com", currency: "EUR" } };
+const payment = { tool: "payments.send", args: { amountMinor: 1234, recipient: "vendor@gateweave.com", currency: "EUR" } };
 
 test("agent key is independent of tester key and Origin", async t => {
   const { env, request, agent } = await setup(t);
@@ -273,7 +273,7 @@ test("allowlist validates exact payment arguments and constructs the summary", a
     await refused(await agent("propose", body), 400, "action_not_allowed");
   }
   const result = await ok(await agent("propose", { ...payment, summary: "wrong" }));
-  assert.equal(result.summary, "Send €12.34 to vendor@example.com (test only)");
+  assert.equal(result.summary, "Send €12.34 to vendor@gateweave.com (test only)");
   assert.equal(result.approvalUrl, origin + "/staging/#approve=" + result.id);
   const [pending] = await ok(await agent("pending"));
   assert.deepEqual(pending, { ...payment, ...result, expiresAt: pending.expiresAt });

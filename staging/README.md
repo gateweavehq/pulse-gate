@@ -50,7 +50,7 @@ agent() {
     -H "Authorization: Bearer $agent_key" -H 'Content-Type: application/json' \
     --data-binary @-
 }
-action='{"tool":"payments.send","args":{"amountMinor":1234,"recipient":"vendor@example.com","currency":"EUR"}}'
+action='{"tool":"payments.send","args":{"amountMinor":1234,"recipient":"vendor@gateweave.com","currency":"EUR"}}'
 proposal=$(printf '%s' "$action" | agent propose)
 printf '%s' "$proposal" | jq '{summary,approvalUrl}'
 id=$(printf '%s' "$proposal" | jq -r .id)
