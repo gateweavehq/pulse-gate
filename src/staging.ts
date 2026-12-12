@@ -89,7 +89,8 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       backoff = 1000;
       clearTimeout(timer);
     };
-    socket.onerror = () => socket.close();
+    // Closing can report another error; detach first so the two never recurse.
+    socket.onerror = () => { socket.onerror = null; socket.close(); };
     socket.onclose = () => {
       if (stopped || queueSocket !== socket) return;
       queueSocket = undefined;
@@ -152,7 +153,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
         backoff = 1000;
         notify(proposalId, value);
       };
-      ws.onerror = () => ws.close();
+      ws.onerror = () => { ws.onerror = null; ws.close(); };
       ws.onclose = () => {
         if (active && ws === socket) reconnect();
       };
