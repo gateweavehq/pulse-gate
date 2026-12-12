@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PulseGate — Agents propose. A live human approves.</title>
+<style>body{background:#0a0f0d;color:#e8f5ee;font-family:Inter,system-ui,sans-serif;margin:0;padding:32px}main{max-width:720px;margin:auto}.card{background:#101713;border:1px solid #1e2b23;border-radius:16px;padding:24px;margin:16px 0}button{background:#22ff88;color:#04120a;border:0;border-radius:10px;padding:12px 20px;font-weight:700;cursor:pointer}.wait{color:#ffb224}.ok{color:#22ff88}code{font-family:"JetBrains Mono",monospace}</style></head>
+<body><main>
+<img src="../logo-wordmark.svg" alt="PulseGate" width="320">
+<h1>Agents propose. A live human approves.</h1>
+<div class="card"><h2>Demo approval</h2>
+<p>Agent wants: <code>payments.send €4,900 to vendor@example.com</code></p>
+<p id="state" class="wait">● Waiting for live human…</p>
+<button id="approve">Approve with passkey + pulse (mock)</button>
+<button id="reject">Reject</button>
+<p id="qr">No camera here? Scan the QR with your phone to validate there, then continue on desktop.</p>
+</div>
+<div class="card"><h2>How it works</h2>
+<p>Passkey = who. Pulse + breathing + challenge = live human here now.
+Ed25519 single-use receipt bound to the action hash = proof.</p></div>
+<script>
+const s=document.getElementById('state');
+document.getElementById('approve').onclick=()=>{s.textContent='✓ Live human — token issued (mock)';s.className='ok'};
+document.getElementById('reject').onclick=()=>{s.textContent='✕ Rejected';s.className='wait'};
+</script></main></body></html>
