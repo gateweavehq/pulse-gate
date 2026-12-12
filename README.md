@@ -1,4 +1,6 @@
-# PulseGate — companion + Worker skeleton
+<p align="center"><img src="logo-wordmark.svg" alt="PulseGate" width="360"></p>
+
+# PulseGate — companion + demo
 
 **Agents propose. A live human approves.**
 PulseGate proves a live human approved one exact agent action: pulse + breathing +

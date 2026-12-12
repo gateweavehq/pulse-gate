@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 240">
+  <rect width="720" height="240" rx="52" fill="#0a0f0d"/>
+  <path d="M58 202 V112 a62 62 0 0 1 124 0 V202" fill="none" stroke="#e8f5ee" stroke-width="22" stroke-linecap="round"/>
+  <polyline points="26,142 82,142 104,100 130,180 148,142 214,142" fill="none" stroke="#22ff88" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="248" y="148" font-family="Inter, Helvetica, Arial, sans-serif" font-size="72" font-weight="700" fill="#e8f5ee">Pulse<tspan fill="#22ff88">Gate</tspan></text>
+</svg>
