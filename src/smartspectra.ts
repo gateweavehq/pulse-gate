@@ -1,33 +1,47 @@
 import type { SignalSample } from "./types";
 
 /**
- * SmartSpectra integration stub.
- *
- * TODO (needs Yiğit's API key from physiology.presagetech.com):
- *   npm install @smartspectra/node-sdk   (Node >=20, Electron >=28)
- *   const { SmartSpectraSDK, MetricType, ValidationCode } =
- *     require("@smartspectra/node-sdk/renderer");
- *   const sdk = new SmartSpectraSDK({
- *     apiKey,                      // from env, main process only
- *     enableTelemetry: false,      // docs: telemetry ON by default — always off
- *     requestedMetrics: [pulse, breathing, face/blink bundle],
- *   });
- *   sdk.on("metrics", ...)          -> map to SignalSample
- *   sdk.on("validationStatus", ...) -> map to SignalSample.validation
- *
- * Credit model: 1 credit = 30 s measurement. Keep sessions <=30 s so one
- * approval costs 1 credit. Verify rounding on the dashboard after first runs.
- * Camera: >=25 fps, face + upper chest visible, front light.
+ * SmartSpectra integration (renderer). Requires preload bridge:
+ * webPreferences.preload = require.resolve("@smartspectra/node-sdk/preload")
+ * and bindSmartSpectraIpc(window) in main. Telemetry always off.
+ * Credit model: 1 credit = 30 s; keep sessions <=30 s.
  */
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { SmartSpectraSDK } = require("@smartspectra/node-sdk/renderer");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { breathingMetrics, cardioMetrics, decodeMetrics } = require("@smartspectra/node-sdk");
+
 export class SmartSpectraSignal {
+  private sdk: unknown = null;
   constructor(private readonly apiKey: string) {}
 
-  start(_onSample: (s: SignalSample) => void): void {
+  async start(onSample: (s: SignalSample) => void): Promise<void> {
     if (!this.apiKey) throw new Error("SMARTSPECTRA_API_KEY not set");
-    throw new Error("SmartSpectra integration not implemented yet — see TODO");
+    const sdk = new SmartSpectraSDK({
+      apiKey: this.apiKey,
+      enableTelemetry: false,
+      requestedMetrics: [...breathingMetrics, ...cardioMetrics],
+    });
+    this.sdk = sdk;
+    sdk.on("validationStatus", (code: unknown) => {
+      onSample({ pulseBpm: null, breathRate: null, waveform: 0, validation: String(code), ts: Date.now() });
+    });
+    sdk.on("metrics", (buf: Buffer) => {
+      const m = decodeMetrics(buf) as Record<string, { value?: number } | undefined>;
+      onSample({
+        pulseBpm: m.pulseRate?.value ?? null,
+        breathRate: m.breathingRate?.value ?? null,
+        waveform: 0,
+        validation: "kOk",
+        ts: Date.now(),
+      });
+    });
+    await sdk.start();
   }
 
-  stop(): void {
-    /* TODO: sdk.stop() */
+  async stop(): Promise<void> {
+    const sdk = this.sdk as { stop?: () => Promise<void> } | null;
+    if (sdk?.stop) await sdk.stop();
+    this.sdk = null;
   }
 }
