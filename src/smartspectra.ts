@@ -26,14 +26,15 @@ window.createRealSignal = (): RealSignal => {
   let cameraLocked = false;
   let physical: MediaStreamTrack | undefined;
   let notify = (_note: string) => {};
-  // The SDK cannot lock exposure, white balance and focus on the framed canvas track,
-  // so lock them on the physical camera once the frame is good, where supported.
+  // The SDK cannot lock exposure and white balance on the framed canvas track, so lock them on
+  // the physical camera once the frame is good, where supported. Focus stays automatic: the
+  // person may lean in or out, and a fixed focus would blur the face.
   const lockCamera = () => {
     if (cameraLocked || !physical?.getCapabilities) return;
     cameraLocked = true;
     const caps = physical.getCapabilities() as Record<string, unknown>;
     const advanced: Record<string, string>[] = [];
-    for (const key of ["exposureMode", "whiteBalanceMode", "focusMode"]) {
+    for (const key of ["exposureMode", "whiteBalanceMode"]) {
       const modes = caps[key];
       if (Array.isArray(modes) && modes.includes("manual")) advanced.push({ [key]: "manual" });
     }

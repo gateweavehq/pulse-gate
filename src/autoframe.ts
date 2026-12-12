@@ -21,10 +21,13 @@ interface Crop { x: number; y: number; w: number }
 const OUT_W = 640;
 const OUT_H = 480;
 const ASPECT = OUT_H / OUT_W;
-// The face box takes about this share of the crop width: head plus shoulders.
-const FACE_SHARE = 1 / 3.2;
+// The face box takes about this share of the crop width: head, shoulders and upper chest.
+const FACE_SHARE = 1 / 4.2;
 // Face centre sits this far down the crop, leaving room for the chest below.
-const FACE_Y = 0.36;
+const FACE_Y = 0.33;
+// The crop may extend past the camera image by this share of its size (filled black), so a
+// face at the very edge of the camera image can still be centred.
+const OVERFLOW = 0.3;
 // Fraction of the remaining distance covered per frame (about one second to settle).
 const EASE = 0.05;
 // Changes smaller than this share of the crop width are ignored.
@@ -48,7 +51,21 @@ export function targetCrop(
 function clampCrop(c: Crop, srcW: number, srcH: number): Crop {
   const w = Math.min(c.w, srcW, srcH / ASPECT);
   const h = w * ASPECT;
-  return { w, x: Math.min(Math.max(0, c.x), srcW - w), y: Math.min(Math.max(0, c.y), srcH - h) };
+  const ox = OVERFLOW * w;
+  const oy = OVERFLOW * h;
+  return { w, x: Math.min(Math.max(-ox, c.x), srcW - w + ox), y: Math.min(Math.max(-oy, c.y), srcH - h + oy) };
+}
+
+/** Draw the part of the crop that lies inside the camera image; the rest stays black. */
+function drawCrop(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, c: Crop, srcW: number, srcH: number): void {
+  const h = c.w * ASPECT;
+  const sx = Math.max(0, c.x), sy = Math.max(0, c.y);
+  const ex = Math.min(srcW, c.x + c.w), ey = Math.min(srcH, c.y + h);
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, OUT_W, OUT_H);
+  if (ex <= sx || ey <= sy) return;
+  const k = OUT_W / c.w;
+  ctx.drawImage(video, sx, sy, ex - sx, ey - sy, (sx - c.x) * k, (sy - c.y) * k, (ex - sx) * k, (ey - sy) * k);
 }
 
 export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
@@ -78,11 +95,15 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
     if (sw && sh) {
       target ??= targetCrop(sw, sh, undefined);
       crop ??= { ...target };
-      crop.x += (target.x - crop.x) * EASE;
-      crop.y += (target.y - crop.y) * EASE;
-      crop.w += (target.w - crop.w) * EASE;
+      // Ease slowly for small corrections, faster when the person moved a lot (leaned in or out).
+      const far = Math.abs(target.w - crop.w) / crop.w > 0.25 || Math.abs(target.x - crop.x) / crop.w > 0.25
+        || Math.abs(target.y - crop.y) / crop.w > 0.25;
+      const ease = far ? EASE * 3 : EASE;
+      crop.x += (target.x - crop.x) * ease;
+      crop.y += (target.y - crop.y) * ease;
+      crop.w += (target.w - crop.w) * ease;
       ctx.filter = gain === 1 ? "none" : `brightness(${gain})`;
-      ctx.drawImage(video, crop.x, crop.y, crop.w, crop.w * ASPECT, 0, 0, OUT_W, OUT_H);
+      drawCrop(ctx, video, crop, sw, sh);
     }
     handle = typeof video.requestVideoFrameCallback === "function"
       ? video.requestVideoFrameCallback(draw)
@@ -92,6 +113,9 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
 
   const stream = canvas.captureStream(30);
   let lostFace = false;
+  let lastFaceAt = 0;
+  const bigMove = (a: Crop, b: Crop) =>
+    Math.abs(a.w - b.w) > 0.2 * b.w || Math.abs(a.x - b.x) > 0.15 * b.w || Math.abs(a.y - b.y) > 0.15 * b.w;
   return {
     stream,
     setCode(code) {
@@ -108,7 +132,7 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
     update(points) {
       const sw = video.videoWidth;
       const sh = video.videoHeight;
-      if (!sw || !sh || !crop || locked) return;
+      if (!sw || !sh || !crop) return;
       let face: { x0: number; y0: number; x1: number; y1: number } | undefined;
       if (points?.length && !lostFace) {
         // Landmarks are in framed pixels: map back through the current crop.
@@ -120,8 +144,16 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
         const xs = points.map(p => crop!.x + p[0] * px * scale);
         const ys = points.map(p => crop!.y + p[1] * py * scale);
         face = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+        lastFaceAt = Date.now();
       }
       const next = targetCrop(sw, sh, face);
+      if (locked) {
+        // A held frame lets go when the person clearly moved (leaned in or out, shifted), or when
+        // the face has been missing for 1.5 s, so the crop never stays stuck zoomed in.
+        const missing = !face && Date.now() - lastFaceAt > 1500;
+        if (!(face && target && bigMove(next, target)) && !missing) return;
+        locked = false;
+      }
       if (!target || Math.abs(next.x - target.x) > DEADBAND * target.w || Math.abs(next.y - target.y) > DEADBAND * target.w
         || Math.abs(next.w - target.w) > DEADBAND * target.w) target = next;
     },
