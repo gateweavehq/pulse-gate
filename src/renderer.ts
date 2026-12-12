@@ -1,9 +1,6 @@
-import { MockSignal } from "./mockSignal";
-import type { GateState, SignalSample } from "./types";
-
-declare const window: Window & {
-  pulsegate?: { config(): Promise<{ hasApiKey: boolean; apiUrl: string }> };
-};
+// The sandboxed file:// page loads this and mockSignal as browser scripts.
+type GateState = import("./types").GateState;
+type SignalSample = import("./types").SignalSample;
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
 const points: number[] = new Array(160).fill(0);
@@ -48,27 +45,24 @@ function onSample(s: SignalSample): void {
     if (!lockedSince) lockedSince = Date.now();
     if (Date.now() - lockedSince > 2000) {
       setState("challenge", "● Challenge");
-      $("prompt").textContent = "Blink twice to approve";
+      $("prompt").textContent = "Simulated challenge. Choose Approve or Reject.";
     }
   }
 }
 
-async function boot(): Promise<void> {
-  const cfg = (await window.pulsegate?.config()) ?? { hasApiKey: false, apiUrl: "" };
-  $("mode").textContent = cfg.hasApiKey ? "SmartSpectra key present" : "Mock signal mode (no API key)";
-  // SmartSpectraSignal needs the key in the renderer (SDK design); deliver it
-  // via a short-lived session token from the private service, never embed it.
+function boot(): void {
+  $("mode").textContent = "Mock signal mode";
   const signal = new MockSignal();
   $("start").addEventListener("click", () => {
     lockedSince = 0;
     setState("waiting", "● Waiting");
-    $("prompt").textContent = "Look at the camera…";
+    $("prompt").textContent = "Waiting for simulated signals…";
     signal.start(onSample);
   });
   $("approve").addEventListener("click", () => {
     signal.stop();
-    setState("approved", "✓ Live human");
-    $("prompt").textContent = "Approved — token bound to action hash (mock)";
+    setState("approved", "✓ Mock approved");
+    $("prompt").textContent = "Simulated approval recorded.";
   });
   $("reject").addEventListener("click", () => {
     signal.stop();
@@ -78,4 +72,4 @@ async function boot(): Promise<void> {
   drawWave();
 }
 
-void boot();
+boot();
