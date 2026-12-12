@@ -33,8 +33,7 @@ export async function verifyApprovalPasskey(
     const { userHandle } = response.response;
     if (userHandle != null && userHandle !== context.userHandle) return null;
 
-    const { crossOrigin, topOrigin } = decodeClientDataJSON(response.response.clientDataJSON);
-    if ((crossOrigin !== undefined && crossOrigin !== false) || topOrigin !== undefined) return null;
+    if (!isTopLevelPasskeyResponse(response.response.clientDataJSON)) return null;
 
     const result = await verifyAuthenticationResponse({
       response,
