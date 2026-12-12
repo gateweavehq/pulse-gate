@@ -15,8 +15,9 @@ for (const decision of ["approve", "reject"]) {
       return nodes.get(key);
     };
     const context = {
+      window: { addEventListener() {} },
       setInterval: () => 1, clearInterval() {},
-      location: { hash: "#approve=" + id }, document: { getElementById: node },
+      location: { hash: "#approve=" + id }, document: { getElementById: node, documentElement: { hasAttribute: () => false } },
       localStorage: { getItem: () => "registered" }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
       navigator: { credentials: { get: async () => ({ toJSON: () => ({}) }) } },
       async fetch(path, init) {
@@ -65,7 +66,7 @@ for (const expired of [false, true]) {
     const credential = async () => ({ toJSON: () => ({}) });
     const PublicKeyCredential = { parseCreationOptionsFromJSON: x => x, parseRequestOptionsFromJSON: x => x };
     const context = {
-      location: { hash: "" }, document: { getElementById: node }, window: { PublicKeyCredential }, PublicKeyCredential,
+      setInterval: () => 1, location: { hash: "" }, document: { getElementById: node, documentElement: { hasAttribute: () => false } }, window: { PublicKeyCredential, addEventListener() {} }, PublicKeyCredential,
       navigator: { credentials: { create: credential, get: credential } },
       localStorage: { getItem() {}, setItem(...entry) { stored.push(entry); } },
       async fetch(path, init) {
@@ -101,3 +102,99 @@ for (const expired of [false, true]) {
     assert.deepEqual(routes, ["enroll/start", "enroll/finish", "approval/start", "approval/finish", "redeem"]);
   });
 }
+
+test("offline shell blocks approvals and the install hint is dismissible in iOS Safari", async () => {
+  for (const [ios, safari, standalone, secure, fallback] of [
+    [true, true, false, true, true], [true, true, true, true, false],
+    [true, false, false, true, false], [false, true, false, false, false],
+  ]) {
+    const nodes = new Map();
+    const node = id => {
+      if (!nodes.has(id)) nodes.set(id, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+      return nodes.get(id);
+    };
+    const registrations = [];
+    const context = {
+      document: { documentElement: { hasAttribute: name => name === "data-offline" && fallback }, getElementById: node },
+      location: { hash: "#approve=opaque_123" },
+      window: { isSecureContext: secure, matchMedia: () => ({ matches: standalone }), addEventListener() {} },
+      navigator: {
+        onLine: fallback, userAgent: (ios ? "iPhone " : "") + (safari ? "Version/17.0 " : "CriOS/120 ") + "Safari/605",
+        serviceWorker: { async register(url) { registrations.push(url); } },
+      },
+      fetch: assert.fail, setInterval: () => 1,
+    };
+    vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
+    assert.deepEqual(registrations, secure ? ["/staging/sw.js"] : []);
+    assert.equal(node("offline").hidden, false);
+    assert.equal(node("approve").disabled, true);
+    await node("access").submit({ preventDefault() {} });
+    assert.equal(node("status").textContent, undefined);
+    assert.equal(node("install-hint").hidden, !(ios && safari && !standalone));
+    if (!node("install-hint").hidden) {
+      node("dismiss-hint").click();
+      assert.equal(node("install-hint").hidden, true);
+    }
+  }
+});
+
+test("an offline shell reloads once the live page answers, and a new fragment reloads the page", async () => {
+  const listeners = {};
+  let tick;
+  let reloads = 0;
+  let reachable = false;
+  const requests = [];
+  const node = (() => { const nodes = new Map(); return id => {
+    if (!nodes.has(id)) nodes.set(id, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+    return nodes.get(id);
+  }; })();
+  const context = {
+    document: { documentElement: { hasAttribute: name => name === "data-offline" }, getElementById: node },
+    location: { hash: "#approve=opaque_123", reload() { reloads += 1; } },
+    window: { isSecureContext: false, matchMedia: () => ({ matches: false }), addEventListener(type, fn) { listeners[type] = fn; } },
+    navigator: { onLine: true, userAgent: "Test" },
+    setInterval(fn, ms) { assert.equal(ms, 5000); tick = fn; return 1; },
+    async fetch(path, init) {
+      requests.push([path, init.method, init.cache]);
+      if (!reachable) throw new TypeError("offline");
+      return new Response(null, { status: 200 });
+    },
+  };
+  vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
+  await tick();
+  assert.equal(reloads, 0);
+  reachable = true;
+  await listeners.focus();
+  assert.equal(reloads, 1);
+  assert.deepEqual(requests, [["/staging/", "HEAD", "no-store"], ["/staging/", "HEAD", "no-store"]]);
+  node("review").hidden = false;
+  listeners.hashchange();
+  assert.equal(reloads, 2);
+  assert.equal(node("review").hidden, true);
+  for (const id of ["approve", "reject"]) {
+    assert.equal(node(id).hidden, true);
+    assert.equal(node(id).disabled, true);
+  }
+});
+
+test("a fragment change disables every action before the reload", () => {
+  const listeners = {};
+  const nodes = new Map();
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, { hidden: false, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+    return nodes.get(id);
+  };
+  const context = {
+    document: { documentElement: { hasAttribute: () => false }, getElementById: node },
+    location: { hash: "", reload() {} },
+    window: { isSecureContext: false, matchMedia: () => ({ matches: false }), addEventListener(type, fn) { listeners[type] = fn; } },
+    navigator: { onLine: true, userAgent: "Test" },
+    setInterval: () => 1,
+    fetch: assert.fail,
+  };
+  vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
+  for (const id of ["begin", "enroll"]) node(id).disabled = false;
+  listeners.hashchange();
+  for (const id of ["begin", "enroll", "approve", "reject"]) assert.equal(node(id).disabled, true, id);
+  assert.equal(context.document.documentElement.hidden, true);
+});

@@ -10,13 +10,72 @@ const messages = {
   passkey_refused: "The device passkey could not be registered.",
   passkey_or_approval_refused: "The device could not verify this approval.",
 };
-const proposalId = location.hash.match(/^#approve=([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i)?.[1];
+const proposalId = location.hash.match(/^#approve=([A-Za-z0-9_-]{8,64})$/)?.[1];
 let reviewed;
 let credentialId = readCredential();
 let proposal;
 let token;
 let countdown;
 let busy = false;
+let leaving = false;
+let offline = navigator.onLine === false || document.documentElement.hasAttribute("data-offline");
+
+function updateConnection() {
+  byId("offline").hidden = !offline;
+  updateControls();
+}
+
+window.addEventListener("offline", () => {
+  offline = true;
+  updateConnection();
+});
+window.addEventListener("online", () => {
+  if (offline) location.reload();
+});
+
+// The online event does not fire when the device stayed connected and only PulseGate was unreachable, so an
+// offline shell checks the network itself and reloads as soon as the live page answers.
+async function retryLive() {
+  if (!offline) return;
+  try {
+    const response = await fetch("/staging/", { method: "HEAD", cache: "no-store" });
+    if (response.ok) location.reload();
+  } catch {
+    // Still offline.
+  }
+}
+setInterval(retryLive, 5000);
+window.addEventListener("focus", retryLive);
+window.addEventListener("pageshow", retryLive);
+
+// A notification can reuse this window and change only the fragment. Never keep showing the previous request:
+// load the new one from scratch.
+window.addEventListener("hashchange", () => {
+  leaving = true;
+  // Hide the whole page: a review or begin call still in flight may write the old request back into it.
+  document.documentElement.hidden = true;
+  byId("review").hidden = true;
+  updateControls();
+  location.reload();
+});
+
+if (window.isSecureContext && navigator.serviceWorker) {
+  navigator.serviceWorker.register("/staging/sw.js").catch(() => {
+    // Online approval is still available if the shell cannot be installed.
+  });
+}
+
+const ua = navigator.userAgent;
+const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+if (ios && /Version\/[\d.]+.*Safari\//.test(ua) && !/(CriOS|FxiOS|EdgiOS|OPiOS)/.test(ua) &&
+    !navigator.standalone && !window.matchMedia("(display-mode: standalone)").matches) {
+  const hint = byId("install-hint");
+  hint.hidden = false;
+  byId("dismiss-hint").addEventListener("click", () => {
+    hint.hidden = true;
+    byId("access-key").focus();
+  });
+}
 
 function announce(message) {
   const status = byId("status");
@@ -44,6 +103,7 @@ function rememberCredential(id) {
 }
 
 async function api(endpoint, body) {
+  if (offline) throw new Error("Offline, cannot approve.");
   let response, result;
   try {
     response = await fetch("/staging/api/" + endpoint, {
@@ -55,6 +115,7 @@ async function api(endpoint, body) {
   } catch {
     throw new Error("Could not reach staging. Check your connection and try again.");
   }
+  if (offline) throw new Error("Offline, cannot approve.");
   if (!response.ok) {
     if (result.error === "approval_unavailable") proposal = undefined;
     if (result.error === "receipt_refused") token = undefined;
@@ -78,10 +139,10 @@ async function api(endpoint, body) {
 
 function updateControls() {
   const pending = proposalId ? reviewed?.status === "pending" : Boolean(proposal);
-  buttons.forEach(button => { button.disabled = busy; });
+  buttons.forEach(button => { button.disabled = busy || offline || leaving; });
   for (const id of ["approve", "reject"]) {
-    byId(id).hidden = !pending;
-    byId(id).disabled = busy || !credentialId || !pending;
+    byId(id).hidden = !pending || leaving;
+    byId(id).disabled = busy || offline || leaving || !credentialId || !pending;
   }
   byId("redeem").hidden = Boolean(proposalId) || !token;
   byId("again").hidden = Boolean(proposalId) || byId("review").hidden || pending || Boolean(token);
@@ -91,7 +152,7 @@ function updateControls() {
 function handle(id, callback, eventName = "click") {
   byId(id).addEventListener(eventName, async event => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || offline) return;
     busy = true;
     updateControls();
     try {
@@ -228,7 +289,7 @@ handle("redeem", async () => {
 if (credentialId) {
   byId("status").textContent = "Passkey remembered on this browser. Enter your staging access key to continue.";
 }
-updateControls();
+updateConnection();
 
 async function startLinked() {
   if (!proposal || proposal.expiresAt <= Date.now()) {

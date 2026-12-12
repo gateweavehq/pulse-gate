@@ -5,10 +5,7 @@ const root = path.resolve(__dirname, "..");
 const site = path.join(root, "site");
 fs.rmSync(site, { recursive: true, force: true });
 fs.mkdirSync(path.join(site, "fonts"), { recursive: true });
-fs.mkdirSync(path.join(site, "staging"), { recursive: true });
-for (const file of ["_headers", "staging/index.html", "staging/app.js"]) {
-  fs.copyFileSync(path.join(root, "staging/assets", file), path.join(site, file));
-}
+fs.cpSync(path.join(root, "staging/assets"), site, { recursive: true });
 
 for (const file of ["index.html", "styles.css", "example.js"]) {
   fs.copyFileSync(path.join(root, "web", file), path.join(site, file));

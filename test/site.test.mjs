@@ -28,15 +28,49 @@ test("site contains the pages, scripts, local fonts, licences and brand assets",
   }
 });
 
-test("both asset routes enforce the site security headers", () => {
-  const policy = [
-    "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-    "Referrer-Policy: no-referrer",
-    "X-Content-Type-Options: nosniff",
-    "Permissions-Policy: camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)",
-  ];
-  const blocks = read("_headers").trim().split(/\n\s*\n/).map(block => block.split("\n").map(line => line.trim()));
-  assert.deepEqual(blocks, [["/*", ...policy], ["/staging/*", ...policy]]);
+test("each matching path serves a single copy of each expected header", () => {
+  const base = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+  for (const path of ["/", "/styles.css", "/staging/", "/staging/app.js", "/staging/sw.js"]) {
+    const headers = {};
+    let matches = false;
+    for (const line of read("_headers").split("\n")) {
+      if (!line.trim() || line.trimStart().startsWith("#")) continue;
+      if (line.startsWith("/")) {
+        matches = line.endsWith("*") ? path.startsWith(line.slice(0, -1)) : path === line;
+      } else if (matches) {
+        const directive = line.trim();
+        if (directive.startsWith("! ")) {
+          delete headers[directive.slice(2).toLowerCase()];
+        } else {
+          const [key, value] = directive.split(/: (.*)/);
+          (headers[key.toLowerCase()] ??= []).push(value);
+        }
+      }
+    }
+    assert.deepEqual(headers, {
+      "content-security-policy": [base + (path.startsWith("/staging/") ? "; worker-src 'self'; manifest-src 'self'" : "")],
+      "permissions-policy": ["camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)"],
+      "referrer-policy": ["no-referrer"],
+      "x-content-type-options": ["nosniff"],
+      ...(path === "/staging/sw.js" && { "cache-control": ["no-cache"] }),
+    }, path);
+  }
+});
+
+test("approval manifest points to installable PNG icons in the built site", () => {
+  const { icons, ...settings } = JSON.parse(read("staging/manifest.webmanifest"));
+  assert.deepEqual(settings, {
+    name: "PulseGate Approvals", short_name: "PulseGate", start_url: "/staging/", scope: "/staging/",
+    display: "standalone", theme_color: "#0b7a45", background_color: "#f7f5f1",
+  });
+  assert.deepEqual(icons.map(icon => [icon.sizes, icon.purpose ?? "any"]).sort(),
+    [["192x192", "any"], ["512x512", "any"], ["512x512", "maskable"]]);
+  for (const icon of icons) {
+    assert.equal(icon.type, "image/png");
+    const png = readFileSync(new URL(icon.src, new URL("staging/", site)));
+    assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    assert.equal(png.readUInt32BE(16) + "x" + png.readUInt32BE(20), icon.sizes);
+  }
 });
 
 test("homepage example switches between both decisions", () => {

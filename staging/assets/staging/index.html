@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Review an approval · PulseGate staging</title>
+  <meta name="theme-color" content="#0b7a45">
+  <link rel="manifest" href="/staging/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/staging/icon-192.png">
   <link rel="icon" href="/logo-light.svg">
   <link rel="stylesheet" href="/styles.css">
   <script defer src="/staging/app.js"></script>
@@ -15,6 +18,10 @@
       <h1>Review an approval</h1>
       <p id="intro">Use your passkey to approve a fixed test payment, then run the simulated action.</p>
     </div>
+    <p id="install-hint" hidden>To get approval alerts later, add this page to your Home Screen.
+      <button id="dismiss-hint" type="button" aria-label="Dismiss install hint">Dismiss</button>
+    </p>
+    <p id="offline" role="status" hidden>Offline, cannot approve.</p>
     <form class="panel" id="access">
       <label for="access-key">Staging access key</label>
       <p id="key-hint">The staging access key from your tester invitation.</p>
