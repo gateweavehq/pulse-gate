@@ -86,7 +86,7 @@ the phone, or `http://localhost:8787` for same-computer development.
 ```sh
 export PULSEGATE_STAGING_URL='https://<staging-host>'
 export PULSEGATE_AGENT_KEY='<staging-agent-key>'
-node demo-agent.mjs --staging --amount 12.34 --to vendor@example.com
+node demo-agent.mjs --staging --amount 12.34 --to vendor@gateweave.com
 ```
 
 Launch `npm start` in a second terminal with the same settings. The agent

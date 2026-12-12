@@ -4,7 +4,7 @@ import { actionHash } from "./shared/action.mjs";
 
 export function parseAction(argv) {
   let amount = "12.34";
-  let recipient = "vendor@example.com";
+  let recipient = "vendor@gateweave.com";
   for (let i = 0; i < argv.length; i += 2) {
     if (argv[i] === "--amount") amount = argv[i + 1];
     else if (argv[i] === "--to") recipient = argv[i + 1];
@@ -64,7 +64,7 @@ async function main() {
   }
   const action = {
     tool: "payments.send",
-    args: { to: "vendor@example.com", amount: 4900, currency: "EUR" },
+    args: { to: "vendor@gateweave.com", amount: 4900, currency: "EUR" },
   };
 
   console.log("Example proposal:", action);

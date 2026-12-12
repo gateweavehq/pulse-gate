@@ -7,7 +7,7 @@ import { actionHash } from "../shared/action.mjs";
 import { approveWithPasskey, redeemSignedApproval } from "../dist/worker/approval.mjs";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/passkey.json", import.meta.url), "utf8"));
-const action = { tool: "payments.send", args: { amount: 490000, recipient: "vendor@example.com" } };
+const action = { tool: "payments.send", args: { amount: 490000, recipient: "vendor@gateweave.com" } };
 const audience = "fixture-executor";
 const nowMs = 100_100;
 const clock = () => nowMs;

@@ -23,8 +23,8 @@ for (const decision of ["approve", "reject"]) {
         routes.push(route);
         if (route === "proposal") {
           assert.deepEqual(body, { id });
-          return Response.json({ status, tool: "payments.send", summary: "Send €12.34 to vendor@example.com (test only)",
-            args: { amountMinor: 1234, recipient: "vendor@example.com", currency: "EUR" }, expiresAt: Date.now() + 60000 });
+          return Response.json({ status, tool: "payments.send", summary: "Send €12.34 to vendor@gateweave.com (test only)",
+            args: { amountMinor: 1234, recipient: "vendor@gateweave.com", currency: "EUR" }, expiresAt: Date.now() + 60000 });
         }
         if (route === "approval/start") {
           assert.deepEqual(body, { credentialId: "registered", proposalId: id });
