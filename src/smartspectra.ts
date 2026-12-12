@@ -1,28 +1,41 @@
 import type { RealSignal, SignalSample } from "./types";
 
 // These entry points are browser-safe. The package root imports native FFI.
-const { SmartSpectraSDK, MetricType, ValidationCode } = require("@smartspectra/node-sdk/renderer");
+const { SmartSpectraSDK, MetricType, ValidationCode, ProcessingStatus } = require("@smartspectra/node-sdk/renderer");
+
+const nameOf = (table: Record<string, number> | undefined, code: number) =>
+  table ? Object.keys(table).find(k => table[k] === code) : undefined;
 const { decodeMetrics } = require("@smartspectra/node-sdk/messages");
 
 window.createRealSignal = (): RealSignal => {
   const sdk = new SmartSpectraSDK({
     enableTelemetry: false,
-    requestedMetrics: [MetricType.PULSE_RATE, MetricType.BREATHING_RATE],
+    // Pulse is measured from the face. Breathing needs the chest in view and is
+    // not needed to tell a live person is present, so it is not requested.
+    // Face landmarks drive the live guide around the face in the debug view.
+    requestedMetrics: [MetricType.PULSE_RATE, MetricType.FACE_LANDMARKS],
   });
   let stopped = false;
   let stream: MediaStream | undefined;
   return {
-    async start(onSample, onError) {
+    async start(onSample, onError, onStream) {
       const sample: SignalSample = {
         pulseBpm: null, breathRate: null, waveform: 0, validation: "pending", ts: 0,
       };
       const publish = () => {
         if (!stopped) onSample({ ...sample, ts: Date.now() });
       };
-      sdk.on("error", onError);
+      sdk.on("error", (code: unknown, message: unknown) => {
+        onError(`${code ?? ""} ${typeof message === "string" ? message : ""}`.trim());
+      });
       sdk.on("validationStatus", (code: number) => {
-        const name = Object.keys(ValidationCode).find(k => ValidationCode[k] === code);
+        const name = nameOf(ValidationCode, code);
         sample.validation = name ? `${name} (${code})` : String(code);
+        sample.validationCode = code;
+        publish();
+      });
+      sdk.on("processingStatus", (status: number) => {
+        sample.status = nameOf(ProcessingStatus, status) ?? String(status);
         publish();
       });
       sdk.on("metrics", (bytes: Uint8Array) => {
@@ -30,6 +43,8 @@ window.createRealSignal = (): RealSignal => {
           const metrics = decodeMetrics(bytes);
           sample.pulseBpm = metrics.cardio?.pulseRate?.at(-1)?.value ?? sample.pulseBpm;
           sample.breathRate = metrics.breathing?.rate?.at(-1)?.value ?? sample.breathRate;
+          const points = metrics.face?.landmarks?.at(-1)?.value;
+          if (points?.length) sample.landmarks = points.map((p: { x?: number; y?: number }) => [p.x ?? 0, p.y ?? 0]);
           publish();
         } catch {
           onError();
@@ -38,12 +53,13 @@ window.createRealSignal = (): RealSignal => {
       // Own the tracks so a permission prompt that outlives the check cannot
       // start a late session. useMediaStream is the SDK's host-stream API.
       stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
-        facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 },
+        facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 },
       } });
       if (stopped) {
         stream.getTracks().forEach(track => track.stop());
         return;
       }
+      onStream?.(stream);
       sdk.useMediaStream(stream);
       await sdk.start();
     },
