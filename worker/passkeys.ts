@@ -13,6 +13,16 @@ interface ApprovalPasskeyContext {
   credential: WebAuthnCredential;
 }
 
+/** Only accept WebAuthn ceremonies performed in the relying party's own context. */
+export function isTopLevelPasskeyResponse(clientDataJSON: string): boolean {
+  try {
+    const { crossOrigin, topOrigin } = decodeClientDataJSON(clientDataJSON);
+    return (crossOrigin === undefined || crossOrigin === false) && topOrigin === undefined;
+  } catch {
+    return false;
+  }
+}
+
 /** Verify an assertion against the challenge and credential selected by the server. */
 export async function verifyApprovalPasskey(
   response: AuthenticationResponseJSON,

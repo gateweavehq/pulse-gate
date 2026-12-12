@@ -5,6 +5,7 @@ import {
 } from "@simplewebauthn/server";
 import { base64url, importJWK, type JWK } from "jose";
 import { approveWithPasskey, redeemSignedApproval } from "./approval.mjs";
+import { isTopLevelPasskeyResponse } from "./passkeys.js";
 import { actionHash } from "../shared/action.mjs";
 
 interface Statement {
@@ -50,6 +51,31 @@ function changed(result: WriteResult): boolean {
   return result.success && result.meta.changes === 1;
 }
 
+async function readBody(request: Request): Promise<Record<string, unknown> | Response> {
+  const reader = request.body?.getReader();
+  if (!reader) return json({ error: "invalid_request" }, 400);
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = "";
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      total += chunk.value.byteLength;
+      if (total > 16_384) {
+        await reader.cancel();
+        return json({ error: "request_too_large" }, 413);
+      }
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = JSON.parse(text + decoder.decode()) as Record<string, unknown> | null;
+  return body && !Array.isArray(body) && typeof body === "object"
+    ? body : json({ error: "invalid_request" }, 400);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -62,10 +88,8 @@ export default {
     }
 
     try {
-      const text = await request.text();
-      if (text.length > 16_384) return json({ error: "request_too_large" }, 413);
-      const body = JSON.parse(text) as Record<string, unknown> | null;
-      if (!body || Array.isArray(body) || typeof body !== "object") return json({ error: "invalid_request" }, 400);
+      const body = await readBody(request);
+      if (body instanceof Response) return body;
 
       const rpID = url.hostname;
       const origin = env.STAGING_ORIGIN;
@@ -90,8 +114,12 @@ export default {
           const pending = await db.prepare("SELECT challenge FROM staging_enrollments WHERE id = ? AND expires_at > ?")
             .bind(id, Date.now()).first<{ challenge: string }>();
           if (!pending) return json({ error: "enrollment_expired" }, 409);
+          const response = body.response as RegistrationResponseJSON | undefined;
+          if (!response || !isTopLevelPasskeyResponse(response.response?.clientDataJSON)) {
+            return json({ error: "passkey_refused" }, 403);
+          }
           const result = await verifyRegistrationResponse({
-            response: body.response as RegistrationResponseJSON,
+            response,
             expectedChallenge: pending.challenge, expectedOrigin: origin, expectedRPID: rpID,
             requireUserVerification: true,
           }).catch(() => null);
