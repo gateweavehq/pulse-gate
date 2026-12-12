@@ -56,7 +56,9 @@ function onSample(s: SignalSample): void {
 async function boot(): Promise<void> {
   const cfg = (await window.pulsegate?.config()) ?? { hasApiKey: false, apiUrl: "" };
   $("mode").textContent = cfg.hasApiKey ? "SmartSpectra key present" : "Mock signal mode (no API key)";
-  const signal = new MockSignal(); // TODO: SmartSpectraSignal when key + SDK ready
+  // SmartSpectraSignal needs the key in the renderer (SDK design); deliver it
+  // via a short-lived session token from the private service, never embed it.
+  const signal = new MockSignal();
   $("start").addEventListener("click", () => {
     lockedSince = 0;
     setState("waiting", "● Waiting");
