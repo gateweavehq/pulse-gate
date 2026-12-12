@@ -103,7 +103,7 @@ button:disabled, [data-disabled] { cursor: default; }
 }
 .request [data-slot=item-media] svg { width: 21px; height: 21px; }
 .request [data-slot=item-content] { grid-row: 2; grid-column: 1 / -1; gap: 4px; }
-.request [data-slot=item-title] { display: block; text-wrap: balance; font: 620 clamp(28px, 6.4vw, 36px)/1.12 "Fraunces", Georgia, serif; font-variation-settings: "opsz" 72, "SOFT" 30; letter-spacing: -.02em; }
+.request [data-slot=item-title] { display: block; -webkit-line-clamp: unset; line-clamp: none; overflow: visible; padding-bottom: .06em; text-wrap: balance; font: 620 clamp(28px, 6.4vw, 36px)/1.2 "Fraunces", Georgia, serif; font-variation-settings: "opsz" 72, "SOFT" 30; letter-spacing: -.02em; }
 .request [data-slot=item-description] { color: #534a3d; display: block; }
 .request [data-slot=item-actions] { grid-row: 3; grid-column: 1 / -1; padding-top: 3px; }
 .request button { color: #f9f5ed; background: #302d27; }
