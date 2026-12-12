@@ -23,10 +23,11 @@ function readCredential() {
 }
 
 function rememberCredential(id) {
+  const priorId = credentialId;
   credentialId = id;
   try {
     if (id) localStorage.setItem(credentialStorageKey, id);
-    else localStorage.removeItem(credentialStorageKey);
+    else if (localStorage.getItem(credentialStorageKey) === priorId) localStorage.removeItem(credentialStorageKey);
   } catch {
     // Registration still works for the current page when browser storage is unavailable.
   }
