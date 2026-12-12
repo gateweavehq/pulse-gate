@@ -1,5 +1,7 @@
-import { app, BrowserWindow, ipcMain } from "electron";
-import { readFileSync } from "node:fs";
+import { app, BrowserWindow, Menu, ipcMain } from "electron";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createVideoWriter } from "./videoWriter";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { prepareRealMeasurement, protectMeasurementPort } from "./measurement";
@@ -19,17 +21,42 @@ function loadEnv(): Record<string, string> {
 const env = loadEnv();
 const key = process.env.SMARTSPECTRA_API_KEY || env.SMARTSPECTRA_API_KEY || "";
 delete process.env.SMARTSPECTRA_API_KEY; // Do not pass an inherited credential to child processes.
+// Debug recording is opt-in and local only: PULSEGATE_RECORD=1.
+const record = (process.env.PULSEGATE_RECORD || env.PULSEGATE_RECORD) === "1";
+const recordRoot = path.join(os.homedir(), ".gateweave-scratch", "pulsegate-recordings");
 const page = pathToFileURL(path.join(__dirname, "..", "index.html")).href;
 
+// Windows groups the taskbar button and takes its icon by this id.
+app.setName?.("PulseGate");
+if (process.platform === "win32") app.setAppUserModelId?.("com.gateweave.pulsegate");
+const icon = path.join(__dirname, "..", "assets", process.platform === "win32" ? "icon.ico" : "icon.png");
+
 function createWindow(): void {
+  Menu.setApplicationMenu(null);
   const win = new BrowserWindow({
-    width: 520, height: 720, backgroundColor: "#0a0f0d",
+    title: "PulseGate", icon,
+    width: 560, height: 980, minWidth: 480, minHeight: 720, resizable: true, backgroundColor: "#f7f5f1",
+    ...(process.platform === "win32" ? {
+      titleBarStyle: "hidden" as const,
+      titleBarOverlay: { color: "#f7f5f1", symbolColor: "#1d1b18", height: 40 },
+    } : process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : {}),
     webPreferences: {
-      preload: path.join(__dirname, "companion-preload.js"),
+      devTools: false, preload: path.join(__dirname, "companion-preload.js"),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
     },
   });
   const wc = win.webContents;
+  wc.on("before-input-event", (event, input) => {
+    const command = process.platform === "darwin" ? input.meta : input.control;
+    if (input.type !== "keyDown" || !command || input.alt || input.shift) return;
+    if (input.key.toLowerCase() === "w") {
+      event.preventDefault();
+      win.close();
+    } else if (process.platform === "darwin" && input.key.toLowerCase() === "q") {
+      event.preventDefault();
+      app.quit();
+    }
+  });
   const available = prepareRealMeasurement(key, () => {
     // Loading /main loads koffi and the actual platform library.
     const { bindSmartSpectraIpc } = require("@smartspectra/node-sdk/main");
@@ -41,7 +68,31 @@ function createWindow(): void {
   wc.ipc.handle("pulsegate:config", () => ({
     realAvailable: available, hasApiKey: Boolean(key.trim()),
     apiUrl: process.env.PULSEGATE_API_URL || env.PULSEGATE_API_URL || "http://localhost:8787",
+    record,
   }));
+  const writeVideo = createVideoWriter();
+  wc.ipc.handle("pulsegate:save-recording", (event, session: unknown, name: unknown, bytes: unknown) => {
+    if (!record || event.senderFrame !== wc.mainFrame || event.senderFrame?.url !== page) return;
+    if (typeof session !== "string" || !/^[0-9t-]{10,40}z?$/.test(session)) return;
+    if (typeof name !== "string" || !/^[a-z0-9-]{1,60}\.(webm|jpg|json)$/.test(name)) return;
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength > 200 * 1024 * 1024) return;
+    mkdirSync(path.join(recordRoot, session), { recursive: true });
+    // Resolve links so a pre-existing junction or symlink cannot move the write elsewhere,
+    // and never overwrite: "wx" fails if the file (or a link with its name) exists.
+    const root = realpathSync(recordRoot);
+    const dir = realpathSync(path.join(recordRoot, session));
+    if (path.dirname(dir) !== root) return;
+    const file = path.join(dir, name);
+    try {
+      if (name === "video.webm") {
+        writeVideo(dir, bytes);
+      } else {
+        writeFileSync(file, bytes, { flag: "wx" });
+      }
+    } catch {
+      // Existing file: keep the first write.
+    }
+  });
   wc.on("will-frame-navigate", event => event.preventDefault());
   wc.setWindowOpenHandler(() => ({ action: "deny" }));
   wc.session.setPermissionCheckHandler((contents, permission, _origin, details) =>

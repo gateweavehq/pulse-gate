@@ -15,9 +15,11 @@ class MockSignal {
       const beat = Math.sin(t * 2 * Math.PI * 1.2); // 72 bpm = 1.2 Hz
       const waveform = Math.sign(beat) * Math.pow(Math.abs(beat), 3);
       onSample({
+        freshPulse: locked,
         pulseBpm: locked ? 72 + Math.round(Math.sin(t / 5) * 2) : null,
         breathRate: locked ? 14 : null,
         waveform,
+        validationCode: locked ? 0 : null,
         validation: locked ? "kOk" : "kStabilizing",
         ts: Date.now(),
       });

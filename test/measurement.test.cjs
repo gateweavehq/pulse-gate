@@ -16,79 +16,201 @@ test("missing SDK or native library leaves real unavailable", () => {
   assert.equal(measurement.prepareRealMeasurement(randomUUID(), () => { throw Error(); }), false);
 });
 
-async function renderer(t, signal) {
-  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const elements = {};
-  const element = id => elements[id] ??= {
-    disabled: false, checked: false,
-    toggleAttribute(name, value) { this[name] = value; },
-    addEventListener(event, fn) { this[event] = fn; },
-    getContext: () => ({ clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {} }),
-  };
-  const window = {
-    addEventListener(event, fn) { this[event] = fn; },
-    createRealSignal: () => signal,
-    pulsegate: { config: async () => ({ realAvailable: true }) },
-  };
-  const context = vm.createContext({ window, document: { getElementById: element },
-    setTimeout, clearTimeout, setInterval, clearInterval });
-  for (const name of ["mockSignal", "renderer"]) {
-    vm.runInContext(readFileSync(require.resolve(`../dist/${name}.js`), "utf8"), context);
+const { Controller, request, measurementDeadline } = require("../dist/ui/controller.js");
+const response = approved => ({ id: request.approval.id, approved });
+const sample = pulseBpm => ({ pulseBpm, freshPulse: pulseBpm !== null, breathRate: null, ts: Date.now(), validation: "kOk", validationCode: 0, waveform: 0 });
+
+function continuousPulse(t, emit) {
+  emit(sample(72));
+  for (let i = 0; i < 7; i++) {
+    t.mock.timers.tick(300);
+    emit(sample(72));
   }
-  await new Promise(resolve => setImmediate(resolve));
-  return { element, window, realStart() {
-    element("real").checked = true;
-    return element("start").click();
-  } };
+}
+
+function renderer(t, signal, record) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 100 });
+  const mock = { start: t.mock.fn(), stop: t.mock.fn() };
+  const ui = new Controller({ mock, real: () => signal, record });
+  ui.configure({ realAvailable: true });
+  return { mock, ui, realStart() { ui.selectReal(true); return ui.start(); } };
 }
 
 test("mock is the default even when real is available", async t => {
   const start = t.mock.fn();
-  const ui = await renderer(t, { start });
-  await ui.element("start").click();
+  const { ui, mock } = renderer(t, { start });
+  await ui.start();
   assert.equal(start.mock.callCount(), 0);
-  assert.match(ui.element("mode").textContent, /Mock/);
+  assert.equal(mock.start.mock.callCount(), 1);
+  assert.equal(ui.snapshot().real, false);
+  ui.close();
+});
+
+test("mock unlocks and stops after two continuous seconds of pulse", async t => {
+  const { ui, mock } = renderer(t, {});
+  await ui.start();
+  const emit = mock.start.mock.calls[0].arguments[0];
+  emit(sample(72));
+  t.mock.timers.tick(1800);
+  emit(sample(null));
+  emit(sample(73));
+  t.mock.timers.tick(1000);
+  emit(sample(73));
+  t.mock.timers.tick(999);
+  emit(sample(73));
+  ui.answer(response(true));
+  assert.equal(ui.snapshot().phase, "waiting");
+  t.mock.timers.tick(1);
+  emit(sample(73));
+  assert.equal(ui.snapshot().phase, "verified");
+  assert.equal(mock.stop.mock.callCount(), 1);
+  ui.answer(response(true));
+  assert.equal(ui.snapshot().phase, "approved");
+});
+
+test("the measurement window ends 30 seconds after the first good frame at 10 seconds", async t => {
+  const signal = { start: t.mock.fn(), stop: t.mock.fn() };
+  const { ui, realStart } = renderer(t, signal);
+  await realStart();
+  const emit = signal.start.mock.calls[0].arguments[0];
+  t.mock.timers.tick(10_000);
+  emit(sample(null));
+  t.mock.timers.tick(20_000);
+  emit(sample(null));
+  assert.equal(ui.snapshot().phase, "waiting");
+  assert.equal(ui.snapshot().remaining, 10_000);
+  t.mock.timers.tick(9999);
+  assert.equal(signal.stop.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(ui.snapshot().phase, "idle");
+  assert.equal(signal.stop.mock.callCount(), 1);
+});
+
+test("a hypothetical first good frame at 20 seconds is capped at 45 seconds", () => {
+  const started = 5000;
+  assert.equal(measurementDeadline(started, started + 20_000), started + 45_000);
+});
+
+test("verification releases the camera and recording once and ignores late SDK samples", async t => {
+  const track = { stop: t.mock.fn() };
+  const stream = { getVideoTracks: () => [Object.assign(track, { getSettings: () => ({}) })] };
+  const recording = { id: "local", sample: t.mock.fn(), stop: t.mock.fn() };
+  const signal = { start: t.mock.fn((_, __, opened) => opened(stream)), stop: t.mock.fn(() => track.stop()) };
+  const { ui, realStart } = renderer(t, signal, () => recording);
+  ui.configure({ realAvailable: true, record: true });
+  await realStart();
+  const emit = signal.start.mock.calls[0].arguments[0];
+  const video = { play: async () => {} };
+  ui.attachPreview(video, stream);
+  continuousPulse(t, emit);
+  assert.equal(ui.snapshot().phase, "verified");
+  for (const stop of [track.stop, recording.stop, signal.stop]) assert.equal(stop.mock.callCount(), 1);
+  assert.equal(video.srcObject, stream);
+  ui.releasePreview();
+  assert.equal(video.srcObject, null);
+  const before = ui.snapshot();
+  emit(sample(98));
+  assert.equal(ui.snapshot(), before);
+  assert.equal(recording.sample.mock.callCount(), 8);
+  ui.answer(response(true));
+  assert.equal(ui.snapshot().phase, "approved");
+  assert.equal(signal.stop.mock.callCount(), 1);
+});
+
+test("Approve expires after 60 seconds in verified", async t => {
+  const { ui, mock } = renderer(t, {});
+  await ui.start();
+  continuousPulse(t, mock.start.mock.calls[0].arguments[0]);
+  t.mock.timers.tick(59_999);
+  assert.equal(ui.snapshot().phase, "verified");
+  t.mock.timers.tick(1);
+  ui.answer(response(true));
+  assert.equal(ui.snapshot().phase, "idle");
+  assert.equal(ui.snapshot().notice, "Presence check expired. Start a new check.");
+  ui.answer(response(false));
+  assert.equal(ui.snapshot().phase, "rejected");
 });
 
 test("real startup failure stops SDK and returns to explicit mock mode", async t => {
   const stop = t.mock.fn();
-  const ui = await renderer(t, { async start() { throw Error(); }, stop });
-  await ui.realStart();
+  const { ui, realStart } = renderer(t, { async start() { throw Error(); }, stop });
+  await realStart();
   assert.equal(stop.mock.callCount(), 1);
-  assert.equal(ui.element("real").checked, false);
-  assert.match(ui.element("mode").textContent, /Mock · real measurement unavailable/);
+  assert.equal(ui.snapshot().real, false);
+  assert.equal(ui.snapshot().unavailable, true);
+  assert.equal(ui.snapshot().error, true);
 });
 
-test("30 second cap stops even a pending SDK start", async t => {
-  let complete;
+test("no good frame by 15 seconds ends pending startup and ignores a frame at 20 seconds", async t => {
+  let complete, emit;
   const stop = t.mock.fn();
-  const ui = await renderer(t, { start: () => new Promise(resolve => { complete = resolve; }), stop });
-  const pending = ui.realStart();
-  t.mock.timers.tick(29_999);
+  const { ui, realStart } = renderer(t, { start: onSample => new Promise(resolve => { complete = resolve; emit = onSample; }), stop });
+  const pending = realStart();
+  t.mock.timers.tick(14_999);
   assert.equal(stop.mock.callCount(), 0);
   t.mock.timers.tick(1);
   assert.equal(stop.mock.callCount(), 1);
+  assert.match(ui.snapshot().notice, /clear view/);
+  t.mock.timers.tick(5000);
+  emit(sample(77));
   complete();
   await pending;
-  assert.match(ui.element("mode").textContent, /Mock/);
+  assert.equal(ui.snapshot().real, false);
+  assert.equal(ui.snapshot().phase, "idle");
+});
+
+test("reject during startup ignores a late stream, error and sample", async t => {
+  let late;
+  const stop = t.mock.fn();
+  const { ui, realStart } = renderer(t, { stop, start(emit, fail, stream) {
+    return new Promise(resolve => { late = () => { stream({}); emit(sample(90)); fail(); resolve(); }; });
+  } });
+  const pending = realStart();
+  ui.answer(response(false));
+  late();
+  await pending;
+  assert.equal(stop.mock.callCount(), 1);
+  assert.equal(ui.snapshot().phase, "rejected");
+  assert.equal(ui.snapshot().pulse, null);
+  assert.equal(ui.snapshot().stream, null);
 });
 
 for (const exit of ["close", "approve", "reject", "error"]) {
   test(`${exit} tears down the real check exactly once`, async t => {
-    let fail;
+    let fail, emit;
     const stop = t.mock.fn();
-    const ui = await renderer(t, { async start(_, onError) { fail = onError; }, stop });
-    await ui.realStart();
-    if (exit === "close") ui.window.pagehide();
+    const { ui, realStart } = renderer(t, { async start(onSample, onError) { emit = onSample; fail = onError; }, stop });
+    await realStart();
+    if (exit === "close") ui.close();
     else if (exit === "error") fail();
-    else ui.element(exit).click();
+    else {
+      if (exit === "approve") {
+        continuousPulse(t, emit);
+      }
+      ui.answer(response(exit === "approve"));
+    }
     assert.equal(stop.mock.callCount(), 1);
     t.mock.timers.tick(30_000);
     assert.equal(stop.mock.callCount(), 1);
   });
 }
 
-test("main config and renderer-bound messages exclude the credential", async t => {
+for (const enabled of [false, true]) {
+  test(`recording with opt-in set to ${enabled}`, async t => {
+    const recording = { id: "test", sample: t.mock.fn(), stop: t.mock.fn() };
+    const record = t.mock.fn(() => recording);
+    const { ui, realStart } = renderer(t, { stop() {}, async start(emit, _, stream) {
+      stream({ getVideoTracks: () => [] });
+      emit(sample(70));
+    } }, record);
+    ui.configure({ realAvailable: true, record: enabled });
+    await realStart();
+    ui.close();
+    for (const fn of [record, recording.sample, recording.stop]) assert.equal(fn.mock.callCount(), Number(enabled));
+  });
+}
+
+test("Windows chrome removes the menu, main keeps the key private and enforces a 45-second backstop", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const sentinel = randomUUID();
   const ipcMain = new EventEmitter();
@@ -101,8 +223,10 @@ test("main config and renderer-bound messages exclude the credential", async t =
   });
   const win = Object.assign(new EventEmitter(), { webContents: contents,
     loadURL(url) { contents.mainFrame.url = url; }, destroy: t.mock.fn() });
-  const electron = { app: { whenReady: () => Promise.resolve(), on() {} },
-    BrowserWindow: class { constructor() { return win; } }, ipcMain };
+  const menu = t.mock.fn();
+  let windowOptions;
+  const electron = { Menu: { setApplicationMenu: menu }, app: { whenReady: () => Promise.resolve(), on() {} },
+    BrowserWindow: class { constructor(options) { assert.equal(menu.mock.callCount(), 1); assert.equal(menu.mock.calls[0].arguments[0], null); windowOptions = options; return win; } }, ipcMain };
   let nativeOptions;
   const binding = { bindSmartSpectraIpc() {
     ipcMain.on("smartspectra:attach", ({ ports: [port] }) => {
@@ -112,13 +236,16 @@ test("main config and renderer-bound messages exclude the credential", async t =
       });
     });
   } };
-  const modules = { electron, "./measurement": measurement, "@smartspectra/node-sdk/main": binding,
+  const modules = { electron, "./measurement": measurement, "./videoWriter": require("../dist/videoWriter.js"), "@smartspectra/node-sdk/main": binding,
     "node:fs": { readFileSync() { throw Error(); } } };
   vm.runInNewContext(readFileSync(require.resolve("../dist/main.js"), "utf8"), {
     require: name => modules[name] ?? require(name), exports: {}, __dirname,
-    process: { env: { SMARTSPECTRA_API_KEY: sentinel } },
+    process: { platform: "win32", env: { SMARTSPECTRA_API_KEY: sentinel } },
   });
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(windowOptions.titleBarStyle, "hidden");
+  assert.deepEqual({ ...windowOptions.titleBarOverlay }, { color: "#f7f5f1", symbolColor: "#1d1b18", height: 40 });
+  assert.equal(windowOptions.webPreferences.devTools, false);
   for (const fn of config.values()) messages.push(await fn());
   assert.equal(messages[0].realAvailable, true);
   const port = Object.assign(new EventEmitter(), { postMessage: msg => messages.push(msg) });
@@ -128,7 +255,9 @@ test("main config and renderer-bound messages exclude the credential", async t =
   assert.equal(nativeOptions.apiKey === sentinel, true);
   assert.equal(nativeOptions.enableTelemetry, false);
   assert.equal(JSON.stringify(messages).includes(sentinel), false);
-  t.mock.timers.tick(30_000);
+  t.mock.timers.tick(44_999);
+  assert.equal(win.destroy.mock.callCount(), 0);
+  t.mock.timers.tick(1);
   assert.equal(win.destroy.mock.callCount(), 1);
 });
 
@@ -154,4 +283,322 @@ test("camera permission granted after teardown releases tracks without starting 
   assert.equal(release.mock.callCount(), 1);
   assert.equal(destroy.mock.callCount(), 1);
   assert.equal(start.mock.callCount(), 0);
+});
+
+test("verified destroys the SDK and stops its input track before preview detach", async t => {
+  const track = { getSettings: () => ({}), stop: t.mock.fn() };
+  const stream = { getVideoTracks: () => [track], getTracks: () => [track] };
+  const events = new EventEmitter();
+  const sdk = {
+    on: events.on.bind(events), useMediaStream: t.mock.fn(), start: t.mock.fn(), destroy: t.mock.fn(),
+  };
+  const window = {};
+  vm.runInNewContext(readFileSync(require.resolve("../dist/smartspectra.js"), "utf8"), {
+    window, exports: {}, navigator: { mediaDevices: { getUserMedia: async () => stream } },
+    require: name => {
+      if (name.endsWith("/renderer")) return { SmartSpectraSDK: class { constructor() { return sdk; } },
+        MetricType: { PULSE_RATE: 15, FACE_LANDMARKS: 1 }, ValidationCode: { kOk: 0 } };
+      if (name.endsWith("/messages")) { let ts = 0; return { decodeMetrics: () => ({ cardio: { pulseRate: [{ value: 72, timestamp: ts += 300_000 }] } }) }; }
+      return {};
+    },
+  });
+  const { ui, realStart } = renderer(t, window.createRealSignal());
+  await realStart();
+  const video = { play: async () => {} };
+  ui.attachPreview(video, stream);
+  events.emit("validationStatus", 0);
+  continuousPulse(t, () => events.emit("metrics", new Uint8Array()));
+  assert.equal(ui.snapshot().phase, "verified");
+  assert.equal(track.stop.mock.callCount(), 1);
+  assert.equal(sdk.destroy.mock.callCount(), 1);
+  assert.equal(video.srcObject, stream);
+  const verified = ui.snapshot();
+  events.emit("metrics", new Uint8Array());
+  assert.equal(ui.snapshot(), verified);
+  ui.answer(response(false));
+  assert.equal(video.srcObject, null);
+  for (const method of [sdk.start, sdk.useMediaStream, sdk.destroy]) assert.equal(method.mock.callCount(), 1);
+});
+
+test("self-tuning notes appear once per change with the auto prefix", async t => {
+  const signal = { start: t.mock.fn(), stop() {} };
+  const { ui, realStart } = renderer(t, signal);
+  await realStart();
+  const emit = signal.start.mock.calls[0].arguments[0];
+  for (const note of ["Raising gain", "Raising gain", "Holding gain"]) emit({ ...sample(null), note });
+  assert.deepEqual(ui.snapshot().log.filter(line => line.includes("auto: ")), [
+    "0.0s  auto: Holding gain", "0.0s  auto: Raising gain",
+  ]);
+  ui.close();
+});
+
+test("stopping a real check cancels the latest video frame callback", async t => {
+  const stream = { getVideoTracks: () => [] };
+  const { ui, realStart } = renderer(t, { start: (_, __, opened) => opened(stream), stop() {} });
+  await realStart();
+  let handle = 0;
+  const video = {
+    play: async () => {},
+    requestVideoFrameCallback: t.mock.fn(() => ++handle),
+    cancelVideoFrameCallback: t.mock.fn(),
+  };
+  const detach = ui.attachPreview(video, stream);
+  video.requestVideoFrameCallback.mock.calls[0].arguments[0](performance.now() + 1010);
+  assert.equal(handle, 2);
+  ui.close();
+  assert.deepEqual(video.cancelVideoFrameCallback.mock.calls.map(call => call.arguments), [[2]]);
+  assert.equal(video.srcObject, null);
+  detach();
+  assert.equal(video.cancelVideoFrameCallback.mock.callCount(), 1);
+});
+
+test("mock start clears the previous real check's diagnostics", async t => {
+  const { ui, realStart } = renderer(t, { start(emit, _, opened) {
+    opened({ getVideoTracks: () => [{ getSettings: () => ({ width: 640, height: 480 }) }] });
+    emit({ ...sample(71), status: "kRunning", validationCode: 0, landmarks: [[10, 20]] });
+  }, stop() {} });
+  await realStart();
+  assert.equal(ui.snapshot().status, "kRunning");
+  ui.answer(response(false));
+  await ui.start();
+  const s = ui.snapshot();
+  assert.equal(s.wasReal, false);
+  assert.equal(s.stream, null);
+  assert.equal(s.status, "");
+  assert.equal(s.code, null);
+  assert.equal(s.pulse, null);
+  assert.equal(s.lastData, null);
+  assert.equal(s.landmarks, undefined);
+  assert.equal(s.resolution, "");
+  assert.deepEqual(s.log, ["0.0s  Mock check started"]);
+  ui.close();
+});
+
+test("recording appends chunks in order and continues after a rejected chunk", async t => {
+  const { recordStream } = require("../dist/ui/recording.js");
+  const recordings = [];
+  const writes = [];
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  class Recorder {
+    constructor() { recordings.push(this); }
+    start(slice) { this.slice = slice; this.state = "recording"; }
+    emit(value) { this.ondataavailable({ data: new Blob([value]) }); }
+    stop() { this.state = "inactive"; this.emit("final"); }
+  }
+  const globals = {
+    MediaRecorder: Recorder,
+    document: { createElement: tag => tag === "video" ? { play: async () => {} } : { getContext: () => null } },
+    window: { pulsegate: { async saveRecording(id, name, bytes) {
+      const data = new TextDecoder().decode(bytes);
+      writes.push({ id, name, data });
+      if (data === "first") await pending;
+      if (data === "rejected") throw Error("disk write failed");
+    } } },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    globalThis[key] = value;
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  const { ui, realStart } = renderer(t, {
+    start: (_, __, opened) => opened({ getVideoTracks: () => [] }), stop() {},
+  }, recordStream);
+  ui.configure({ realAvailable: true, record: true });
+  await realStart();
+  const first = recordings[0];
+  assert.equal(first.slice, 1000);
+  for (const data of ["first", "rejected", "third"]) first.emit(data);
+  await flush();
+  assert.deepEqual(writes.map(w => w.data), ["first"]);
+  ui.close();
+  assert.equal(first.state, "inactive");
+  assert.equal(writes[1].name, "log.json");
+  const id = writes[0].id;
+  assert.equal(JSON.parse(writes[1].data).id, id);
+  await realStart();
+  recordings[1].emit("new session");
+  await flush();
+  assert.equal(writes[2].data, "new session");
+  assert.notEqual(writes[2].id, id);
+  release();
+  await flush();
+  assert.deepEqual(writes.filter(w => w.id === id && w.name === "video.webm").map(w => w.data),
+    ["first", "rejected", "third", "final"]);
+  ui.close();
+  await flush();
+});
+
+function cameraSession(t, { saved, useStream, track = {} } = {}) {
+  const events = new EventEmitter();
+  const calls = [];
+  const physical = { getSettings: () => ({}), stop: () => calls.push("camera.stop"), ...track };
+  const stream = { getTracks: () => [physical], getVideoTracks: () => [physical] };
+  const canvas = { stream, setGain() {}, setCode() {}, stop: () => calls.push("canvas.stop") };
+  let grant;
+  const sdk = { on: events.on.bind(events), start: () => calls.push("start"), destroy: () => calls.push("destroy"),
+    useMediaStream() { calls.push("useMediaStream"); useStream?.(); } };
+  const modules = {
+    "@smartspectra/node-sdk/renderer": { SmartSpectraSDK: class { constructor() { return sdk; } },
+      MetricType: {}, ValidationCode: { kOk: 0, kNoFaceFound: 1 } },
+    "@smartspectra/node-sdk/messages": { decodeMetrics: packet => packet },
+    "./adaptive": { ...require("../dist/adaptive"), loadTuning: () => saved ?? { gain: 1, minFps: 0 } },
+    "./autoframe": { createAutoFrame: () => canvas },
+  };
+  const window = {};
+  vm.runInNewContext(readFileSync(require.resolve("../dist/smartspectra.js"), "utf8"), {
+    window, exports: {}, require: name => modules[name],
+    navigator: { mediaDevices: { getUserMedia: () => new Promise(resolve => { grant = resolve; }) } },
+  });
+  const { ui, realStart } = renderer(t, window.createRealSignal());
+  const pending = realStart();
+  const open = () => { grant(stream); return pending; };
+  let pulseTs = 0;
+  const pulse = (timestamp = (pulseTs += 300_000)) => events.emit("metrics", { cardio: { pulseRate: [{ value: 72, timestamp }] } });
+  const code = value => events.emit("validationStatus", value);
+  return { calls, events, open, pulse, code, ui };
+}
+
+test("one pulse followed by validation and status for three seconds cannot verify", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  s.pulse();
+  for (let i = 0; i < 10; i++) {
+    t.mock.timers.tick(300);
+    s.code(0);
+    s.events.emit("processingStatus", 0);
+    s.events.emit("metrics", {});
+  }
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  s.ui.close();
+});
+
+test("the same pulse measurement repeated in later packets cannot verify", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  s.pulse(1_000_000);
+  for (let i = 0; i < 10; i++) { t.mock.timers.tick(300); s.code(0); s.pulse(1_000_000); }
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  s.ui.close();
+});
+
+test("a pulse measurement without a timestamp is not counted as fresh", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  for (let i = 0; i < 10; i++) { s.events.emit("metrics", { cardio: { pulseRate: [{ value: 72 }] } }); t.mock.timers.tick(300); s.code(0); }
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  s.ui.close();
+});
+
+test("losing the face restarts the two seconds of fresh pulse", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  s.pulse();
+  for (let i = 0; i < 5; i++) { t.mock.timers.tick(300); s.pulse(); }
+  s.code(1);
+  t.mock.timers.tick(500);
+  s.pulse();
+  s.code(0);
+  s.pulse();
+  for (let i = 0; i < 6; i++) { t.mock.timers.tick(300); s.pulse(); }
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  t.mock.timers.tick(300);
+  s.pulse();
+  assert.equal(s.ui.snapshot().phase, "verified");
+  s.ui.close();
+});
+
+test("two seconds without pulse resets the lock despite good validation", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  s.pulse();
+  t.mock.timers.tick(1000);
+  s.pulse();
+  t.mock.timers.tick(2000);
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  s.pulse();
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  s.ui.close();
+});
+
+test("saved settings after an overdue grant tear down before preview or SDK startup", async t => {
+  const s = cameraSession(t, { saved: { gain: 1.2, minFps: 24 } });
+  // The grant runs after the deadline but before the timeout callback has a turn.
+  t.mock.timers.setTime(Date.now() + 15001);
+  await s.open();
+  assert.equal(s.ui.snapshot().phase, "idle");
+  assert.deepEqual(s.calls, ["canvas.stop", "camera.stop", "destroy"]);
+  assert.ok(!s.ui.snapshot().log.some(entry => entry.includes("Camera opened")));
+});
+
+test("synchronous teardown in useMediaStream prevents SDK start", async t => {
+  const s = cameraSession(t, { useStream: () => s.ui.close() });
+  await s.open();
+  assert.deepEqual(s.calls, ["useMediaStream", "canvas.stop", "camera.stop", "destroy"]);
+});
+
+for (const fpsFirst of [false, true]) {
+  test(`physical camera merges the fps floor and manual modes (fps first: ${fpsFirst})`, async t => {
+    const applied = [];
+    const track = {
+      applyConstraints: async set => { applied.push(structuredClone(set)); },
+      getCapabilities: () => ({ exposureMode: ["manual"], whiteBalanceMode: ["manual"] }),
+    };
+    const s = cameraSession(t, { saved: fpsFirst ? { gain: 1, minFps: 24 } : undefined, track });
+    await s.open();
+    s.code(0);
+    if (!fpsFirst) {
+      s.code(11);
+      t.mock.timers.tick(1500);
+      s.code(11);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    const frameRate = { min: 24, ideal: 30 };
+    const advanced = [{ exposureMode: "manual" }, { whiteBalanceMode: "manual" }];
+    assert.deepEqual(applied, [fpsFirst ? { frameRate } : { advanced }, { advanced, frameRate }]);
+    s.ui.close();
+  });
+}
+
+function videoDirectory(t) {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pulsegate-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = fs.realpathSync(fs.mkdirSync(path.join(root, "session"), { recursive: true }));
+  const write = require("../dist/videoWriter").createVideoWriter(0);
+  return { fs, root, dir, file: path.join(dir, "video.webm"), write: data => write(dir, Buffer.from(data)) };
+}
+
+test("video chunks use exclusive creation then append without recreating a missing file", t => {
+  const { fs, file, write } = videoDirectory(t);
+  fs.writeFileSync(file, "existing");
+  assert.throws(() => write("first"), { code: "EEXIST" });
+  assert.equal(fs.readFileSync(file, "utf8"), "existing");
+  fs.unlinkSync(file);
+  write("first");
+  write("second");
+  assert.equal(fs.readFileSync(file, "utf8"), "firstsecond");
+  fs.unlinkSync(file);
+  assert.throws(() => write("third"), { code: "ENOENT" });
+});
+
+test("video append without O_NOFOLLOW refuses a substituted symlink", t => {
+  const { fs, root, file, write } = videoDirectory(t);
+  write("first");
+  fs.unlinkSync(file);
+  const outside = require("node:path").join(root, "outside");
+  fs.writeFileSync(outside, "original");
+  try { fs.symlinkSync(outside, file, "file"); } catch (err) {
+    if (["EPERM", "EACCES", "ENOTSUP"].includes(err.code)) return t.skip(err.code);
+    throw err;
+  }
+  write("second");
+  assert.equal(fs.readFileSync(outside, "utf8"), "original");
 });

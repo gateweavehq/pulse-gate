@@ -1,23 +1,16 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8" /><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-src 'none'; object-src 'none';"><title>PulseGate</title>
-<style>
-*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,sans-serif;background:#0a0f0d;color:#e8f5ee;padding:24px}
-.brand{display:flex;align-items:center;gap:12px}.brand h1{font-size:26px;font-weight:800;margin:0;letter-spacing:-.02em}.brand h1 span{color:#22ff88}
-.tag{color:#9fc3ab;font-size:14px;margin:6px 0 20px}.card{border:1px solid #1e2b23;border-radius:14px;padding:18px;background:#0e1511}
-.row{display:flex;justify-content:space-between;align-items:center;gap:10px}.t{font-weight:700;font-size:17px}.s{color:#9fc3ab;font-size:13px;margin-top:2px}
-.pill{border-radius:999px;padding:5px 12px;font-size:13px;font-weight:700;white-space:nowrap}
-.wait{background:#3a2a08;color:#ffb224;border:1px solid #ffb224}.ok{background:#06351c;color:#22ff88;border:1px solid #22ff88}.no{background:#3a0d0d;color:#ff5c5c;border:1px solid #ff5c5c}
-canvas{width:100%;height:72px;margin-top:14px}.mono{font-family:'JetBrains Mono',monospace;font-size:13px;color:#9fc3ab}
-button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:11px 18px;cursor:pointer}
-.primary{background:#22ff88;color:#0a0f0d}.ghost{background:transparent;color:#e8f5ee;border:1px solid #1e2b23}
-button[disabled]{opacity:.4;cursor:default}.actions{display:flex;gap:10px;margin-top:16px}
-</style></head><body>
-<div class="brand"><svg width="44" height="44" viewBox="0 0 240 240"><rect width="240" height="240" rx="52" fill="#0a0f0d"/><path d="M58 202 V112 a62 62 0 0 1 124 0 V202" fill="none" stroke="#e8f5ee" stroke-width="22" stroke-linecap="round"/><polyline points="26,142 82,142 104,100 130,180 148,142 214,142" fill="none" stroke="#22ff88" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/></svg><h1>Pulse<span>Gate</span></h1></div>
-<p class="tag">Agents propose. A live human approves. · <span id="mode">…</span></p>
-<div class="card"><div class="row"><div><div class="t">Agent wants to send €240</div><div class="s" id="prompt">Press Start to simulate a signal</div></div><span class="pill wait" id="pill">● Idle</span></div>
-<canvas id="wave" width="640" height="144"></canvas><div class="mono" id="metrics">pulse — bpm · breath —/min</div>
-<label><input id="real" type="checkbox" disabled> Use real measurement (up to 30 s)</label>
-<div class="actions"><button class="primary" id="start">Start check</button><button class="primary" id="approve" disabled>Approve</button><button class="ghost" id="reject">Reject</button></div></div>
-<script src="dist/mockSignal.js"></script>
-<script src="dist/real-signal.js"></script>
-<script src="dist/renderer.js"></script></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; media-src 'self' blob: mediastream:; frame-src 'none'; object-src 'none';">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PulseGate</title>
+  <link rel="stylesheet" href="dist/ui.css">
+</head>
+<body>
+  <div id="root"></div>
+  <script src="dist/mockSignal.js"></script>
+  <script src="dist/real-signal.js"></script>
+  <script src="dist/ui.js"></script>
+</body>
+</html>
