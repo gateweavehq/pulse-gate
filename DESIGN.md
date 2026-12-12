@@ -52,6 +52,8 @@ liveness. Approval policies that require those signals need separate checks.
 
 ## Single-use receipt storage
 
+See the proposed [shared approval receipt profile](APPROVAL-RECEIPT.md).
+
 The receipt table stores the token ID, challenge ID, executor audience, action
 digest, issuance time, expiry and consumption time. Times use UTC epoch
 milliseconds. The issuer must create the receipt in the same transaction that
