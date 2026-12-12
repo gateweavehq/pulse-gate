@@ -56,7 +56,7 @@ and Guard. Staging still uses the earlier `pulsegate-approval+jwt` profile.
 ## Develop
 
 ```sh
-npm ci --ignore-scripts --omit=optional --no-audit --no-fund
+npm ci --ignore-scripts --no-audit --no-fund
 npm run typecheck
 npm test
 ```

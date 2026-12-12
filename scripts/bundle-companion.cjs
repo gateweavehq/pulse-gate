@@ -1,5 +1,5 @@
 // Electron's sandbox can require "electron", but cannot resolve npm modules.
-const { buildSync } = require("esbuild-wasm");
+const { buildSync } = require("esbuild");
 const fs = require("node:fs");
 
 let installed = true;
