@@ -4,7 +4,7 @@
 
 **Agents propose. A live human approves.**
 
-PulseGate proves a live human approved one exact agent action: passkey identity,
+PulseGate is being built to prove a live human approved one exact agent action: passkey identity,
 pulse + breathing + a random challenge on camera, bound to the SHA-256 action
 hash, returning a single-use Ed25519 token. Video never leaves the device.
 
@@ -15,9 +15,9 @@ human here now, signed receipt = proof.
 ## Layout
 
 - `src/` — Electron companion (mock-signal mode + SmartSpectra integration)
-- `worker/` — Cloudflare Worker API (`/challenge`, `/verify`, JWKS)
+- `worker/` — disabled draft Worker entry point
 - `migrations/` — D1 schema: challenges, tokens, audit log
-- `demo-agent.mjs` — demo agent proposing an irreversible action
+- `demo-agent.mjs` — offline example of an action proposal
 
 ## Run (mock mode, no camera/credits)
 
@@ -39,9 +39,9 @@ Rounding and failed-session cost are measured before pricing is finalised.
 
 ## Worker
 
-Secrets live in Wrangler (`PULSEGATE_ED25519_PRIVATE_JWK`), never in git.
-Tokens are Ed25519 JWS: `act` (action hash), `nonce`, `jti`, 120 s expiry,
-verifiable at `/.well-known/jwks.json`.
+The draft Worker returns HTTP 503 for approval, redemption and key discovery.
+Use the local mock mode while passkey verification and single-use redemption are
+under development.
 
 ## Honest limits
 
