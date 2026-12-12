@@ -298,7 +298,7 @@ test("verified destroys the SDK and stops its input track before preview detach"
     require: name => {
       if (name.endsWith("/renderer")) return { SmartSpectraSDK: class { constructor() { return sdk; } },
         MetricType: { PULSE_RATE: 15, FACE_LANDMARKS: 1 }, ValidationCode: { kOk: 0 } };
-      if (name.endsWith("/messages")) return { decodeMetrics: () => ({ cardio: { pulseRate: [{ value: 72 }] } }) };
+      if (name.endsWith("/messages")) { let ts = 0; return { decodeMetrics: () => ({ cardio: { pulseRate: [{ value: 72, timestamp: ts += 300_000 }] } }) }; }
       return {};
     },
   });
@@ -454,7 +454,8 @@ function cameraSession(t, { saved, useStream, track = {} } = {}) {
   const { ui, realStart } = renderer(t, window.createRealSignal());
   const pending = realStart();
   const open = () => { grant(stream); return pending; };
-  const pulse = () => events.emit("metrics", { cardio: { pulseRate: [{ value: 72 }] } });
+  let pulseTs = 0;
+  const pulse = (timestamp = (pulseTs += 300_000)) => events.emit("metrics", { cardio: { pulseRate: [{ value: 72, timestamp }] } });
   const code = value => events.emit("validationStatus", value);
   return { calls, events, open, pulse, code, ui };
 }
@@ -470,6 +471,25 @@ test("one pulse followed by validation and status for three seconds cannot verif
     s.events.emit("processingStatus", 0);
     s.events.emit("metrics", {});
   }
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  s.ui.close();
+});
+
+test("the same pulse measurement repeated in later packets cannot verify", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  s.pulse(1_000_000);
+  for (let i = 0; i < 10; i++) { t.mock.timers.tick(300); s.code(0); s.pulse(1_000_000); }
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  s.ui.close();
+});
+
+test("a pulse measurement without a timestamp is not counted as fresh", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  for (let i = 0; i < 10; i++) { s.events.emit("metrics", { cardio: { pulseRate: [{ value: 72 }] } }); t.mock.timers.tick(300); s.code(0); }
   assert.equal(s.ui.snapshot().phase, "waiting");
   s.ui.close();
 });

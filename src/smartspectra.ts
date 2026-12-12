@@ -23,6 +23,8 @@ window.createRealSignal = (): RealSignal => {
   let tuner: ReturnType<typeof createTuner> | undefined;
   let camera = "default";
   let applied: MediaTrackConstraints = {};
+  // Timestamp (microseconds) of the newest pulse measurement already counted.
+  let lastPulseTs = 0;
   let constraints = Promise.resolve();
   let physical: MediaStreamTrack | undefined;
   let notify = (_note: string) => {};
@@ -88,8 +90,13 @@ window.createRealSignal = (): RealSignal => {
         try {
           const metrics = decodeMetrics(bytes);
           const hadPulse = sample.pulseBpm !== null;
-          const pulse = metrics.cardio?.pulseRate?.at(-1)?.value;
-          const freshPulse = typeof pulse === "number" && Number.isFinite(pulse) && pulse > 0;
+          const reading = metrics.cardio?.pulseRate?.at(-1);
+          const pulse = reading?.value;
+          // A measurement counts once: the same reading repeated in later packets is not fresh.
+          const pulseTs = Number(reading?.timestamp?.toString?.() ?? reading?.timestamp ?? 0);
+          const freshPulse = typeof pulse === "number" && Number.isFinite(pulse) && pulse > 0
+            && Number.isFinite(pulseTs) && pulseTs > lastPulseTs;
+          if (freshPulse) lastPulseTs = pulseTs;
           if (freshPulse) sample.pulseBpm = pulse;
           if (!hadPulse && sample.pulseBpm !== null && tuner) {
             // Remember what worked for this camera; a frame-rate floor only if the camera accepted it.
