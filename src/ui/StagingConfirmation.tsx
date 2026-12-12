@@ -70,6 +70,8 @@ function Handoff({ proposal }: { proposal: StagingProposal }) {
   </div>;
 }
 
+const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+
 export function StagingConfirmation({ proposal, waiting, status, dismiss, verified }: ReturnType<typeof useStagingQueue> & { verified: boolean }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -83,8 +85,12 @@ export function StagingConfirmation({ proposal, waiting, status, dismiss, verifi
   const seconds = Math.max(0, Math.ceil((proposal.expiresAt - now) / 1000));
   return <Item variant="outline" className={`request ${status !== "pending" ? "answered" : ""} ${approved ? "approved" : ""}`}>
     <ItemMedia variant="icon"><Icon /></ItemMedia>
-    <ItemContent className="min-w-0 wrap-anywhere"><ItemTitle role="heading" aria-level={2}>{proposal.summary}</ItemTitle>
-      <ItemDescription>€{(proposal.args.amountMinor / 100).toFixed(2)} · {proposal.args.recipient}</ItemDescription>
+    <ItemContent className="min-w-0 wrap-anywhere"><p className="request-kind">Payment request</p>
+      <ItemTitle role="heading" aria-level={2} aria-label={proposal.summary} className="payment-title">
+        <span className="request-amount">{euro.format(proposal.args.amountMinor / 100)}</span>
+        <span className="request-recipient"><span className="request-to">to</span> {proposal.args.recipient}</span>
+      </ItemTitle>
+      <ItemDescription className="request-summary">Agent request: {proposal.summary}</ItemDescription>
       <ItemDescription role="status">{approved ? "Approved · receipt issued to the agent" : status === "rejected" ? "Rejected"
         : status === "expired" ? "Expired" : `Expires in ${seconds} s`}</ItemDescription>
       {waiting > 0 && <p>{waiting} more waiting</p>}
