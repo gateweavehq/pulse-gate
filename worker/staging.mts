@@ -9,8 +9,10 @@ import { ApprovalLive, type LiveState } from "./live.mjs";
 import { approveWithPasskey, redeemSignedApproval } from "./approval.mjs";
 import { isTopLevelPasskeyResponse } from "./passkeys.js";
 import { actionHash, canonicalJSON } from "../shared/action.mjs";
+import { Approver, entryFromRow, type QueueRow } from "./approver.mjs";
+import { publicKey, sendEmptyPush, validEndpoint } from "./push.mjs";
 
-export { ApprovalLive };
+export { ApprovalLive, Approver };
 
 interface Statement {
   bind(...values: (string | number)[]): Statement;
@@ -20,6 +22,7 @@ interface Statement {
 }
 interface WriteResult { success: boolean; meta: { changes: number } }
 interface Env {
+  Approver: DurableObjectNamespace<Approver>;
   ApprovalLive: DurableObjectNamespace<ApprovalLive>;
   DB: { prepare(sql: string): Statement; batch(statements: Statement[]): Promise<WriteResult[]> };
   STAGING_ENABLED?: string;
@@ -27,6 +30,7 @@ interface Env {
   STAGING_AGENT_KEY?: string;
   STAGING_ACCESS_KEY?: string;
   STAGING_SIGNING_JWK: string;
+  STAGING_VAPID_PRIVATE_JWK?: string;
 }
 
 const userID = new TextEncoder().encode("pulsegate-staging-tester");
@@ -101,12 +105,20 @@ async function readBody(request: Request): Promise<Record<string, unknown> | Res
 async function publish(env: Env, status: LiveState["status"], id: string, byChallenge = false) {
   try {
     const column = byChallenge ? "challenge_id" : "id";
-    const row = await env.DB.prepare(`SELECT id, summary, expires_at FROM staging_proposals WHERE ${column} = ?`)
-      .bind(id).first<Pick<Proposal, "id" | "summary" | "expires_at">>();
+    const row = await env.DB.prepare(`SELECT id, tool, args_json, summary, expires_at AS expiresAt FROM staging_proposals WHERE ${column} = ?`)
+      .bind(id).first<QueueRow>();
     if (!row) return;
-    const live = await getAgentByName(env.ApprovalLive, row.id);
-    await live.publish({ status, summary: row.summary, expiresAt: row.expires_at, updatedAt: Date.now() });
-    if (status === "pending") await live.expireAt(row.expires_at);
+    const results = await Promise.allSettled([
+      getAgentByName(env.ApprovalLive, row.id).then(async live => {
+        await live.publish({ status, summary: row.summary, expiresAt: row.expiresAt, updatedAt: Date.now() });
+        if (status === "pending") await live.expireAt(row.expiresAt);
+      }),
+      getAgentByName(env.Approver, "staging").then(queue => {
+        const entry = status === "pending" && entryFromRow(row);
+        return entry ? queue.upsert(entry) : queue.remove(row.id);
+      }),
+    ]);
+    if (results.some(result => result.status === "rejected")) console.count("staging live publish failure");
   } catch {
     console.count("staging live publish failure");
   }
@@ -120,28 +132,46 @@ async function routeLive(request: Request, env: Env, url: URL) {
     prefix: "staging/agents",
     onBeforeRequest: missing,
     async onBeforeConnect(_request, route) {
-      if (route.className !== "ApprovalLive" || request.method !== "GET"
-        || url.pathname !== "/staging/agents/approval-live/" + route.name) return missing();
+      const queue = route.className === "Approver" && route.name === "staging"
+        && url.pathname === "/staging/agents/approver/staging";
+      const proposal = route.className === "ApprovalLive" && url.pathname === "/staging/agents/approval-live/" + route.name;
+      if (request.method !== "GET" || (!queue && !proposal)) return missing();
       const offered = request.headers.get("authorization") ?? "";
       const hash = (value: string) => createHash("sha256").update(value).digest();
       const key = env.STAGING_AGENT_KEY;
       if (url.origin !== env.STAGING_ORIGIN || !key || key.length < 32 || !timingSafeEqual(hash(offered), hash(`Bearer ${key}`))) {
         return json({ error: "unauthorized" }, 401);
       }
-      if (!await env.DB.prepare("SELECT id FROM staging_proposals WHERE id = ?").bind(route.name).first()) return missing();
+      if (proposal && !await env.DB.prepare("SELECT id FROM staging_proposals WHERE id = ?").bind(route.name).first()) return missing();
     },
   });
   return !response || response.status === 400 ? missing() : response;
 }
 
+async function notifySubscribers(db: Env["DB"], secret: string) {
+  const jwk = JSON.parse(secret);
+  const { results } = await db.prepare("SELECT endpoint FROM staging_push_subscriptions").all<{ endpoint: string }>();
+  await Promise.allSettled(results.map(async ({ endpoint }) => {
+    const response = await sendEmptyPush(endpoint, jwk);
+    if (response.status === 404 || response.status === 410) {
+      await db.prepare("DELETE FROM staging_push_subscriptions WHERE endpoint = ?").bind(endpoint).run();
+    }
+  }));
+}
+
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (env.STAGING_ENABLED === "true" && url.pathname.startsWith("/staging/agents/")) {
       return routeLive(request, env, url);
     }
     if (env.STAGING_ENABLED !== "true" || !url.pathname.startsWith("/staging/api/")) {
       return json({ error: "not_found" }, 404);
+    }
+    if (request.method === "GET" && url.pathname === "/staging/api/push/key" && url.origin === env.STAGING_ORIGIN) {
+      try {
+        return json({ publicKey: await publicKey(JSON.parse(env.STAGING_VAPID_PRIVATE_JWK ?? "")) });
+      } catch { return json({ error: "push_unavailable" }, 503); }
     }
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
     if (url.origin !== env.STAGING_ORIGIN || !authorized(request, env, url.pathname.startsWith("/staging/api/agent/"))) {
@@ -164,6 +194,23 @@ export default {
       const keyConfig = { issuer: origin, keyId: "pulsegate-staging-1" };
 
       switch (url.pathname) {
+        case "/staging/api/push/subscribe":
+        case "/staging/api/push/unsubscribe": {
+          const { endpoint } = body;
+          const subscribe = url.pathname.endsWith("/subscribe");
+          if (subscribe && !env.STAGING_VAPID_PRIVATE_JWK) return json({ error: "push_unavailable" }, 503);
+          if (!validEndpoint(endpoint)) return json({ error: "invalid_endpoint" }, 400);
+          if (subscribe) {
+            await db.batch([
+              db.prepare("INSERT OR IGNORE INTO staging_push_subscriptions(endpoint, created_at) VALUES (?, ?)").bind(endpoint, Date.now()),
+              db.prepare(`DELETE FROM staging_push_subscriptions WHERE endpoint IN
+                (SELECT endpoint FROM staging_push_subscriptions ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 10)`),
+            ]);
+          } else {
+            await db.prepare("DELETE FROM staging_push_subscriptions WHERE endpoint = ?").bind(endpoint).run();
+          }
+          return json({ ok: true });
+        }
         case "/staging/api/agent/propose": {
           const { tool, args } = body;
           if (!allowed(tool, args)) return json({ error: "action_not_allowed" }, 400);
@@ -177,6 +224,9 @@ export default {
             (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 20`)
             .bind(id, "payments.send", canonicalJSON(args), digest, summary, now, now + 300_000, now).run();
           if (!changed(result)) return json({ error: "too_many_pending" }, 409);
+          if (env.STAGING_VAPID_PRIVATE_JWK) {
+            ctx.waitUntil(notifySubscribers(db, env.STAGING_VAPID_PRIVATE_JWK).catch(() => console.count("staging push failure")));
+          }
           await publish(env, "pending", id);
           return json({ id, digest, summary, approvalUrl: approvalUrl(id) });
         }
@@ -191,6 +241,11 @@ export default {
         case "/staging/api/agent/status": {
           const p = await lookup(body.id);
           if (!p) return unavailable();
+          if (p.status === "expired") {
+            const expired = await db.prepare(`UPDATE staging_proposals SET status = 'expired'
+              WHERE id = ? AND status = 'pending' AND expires_at <= ?`).bind(p.id, Date.now()).run();
+            if (changed(expired)) await publish(env, "expired", p.id);
+          }
           if (p.status === "approved" && url.pathname.endsWith("/status") && body.observeOnly !== true) {
             const claimed = await db.prepare(`UPDATE staging_proposals SET token_taken_at = ?
               WHERE id = ? AND status = 'approved' AND token_taken_at IS NULL AND token IS NOT NULL

@@ -198,3 +198,54 @@ test("a fragment change disables every action before the reload", () => {
   for (const id of ["begin", "enroll", "approve", "reject"]) assert.equal(node(id).disabled, true, id);
   assert.equal(context.document.documentElement.hidden, true);
 });
+
+test("a registered tester can turn approval alerts on and off", async () => {
+  const nodes = new Map();
+  function node(id) {
+    if (!nodes.has(id)) nodes.set(id, { focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+    return nodes.get(id);
+  }
+  node("access-key").value = "tester";
+  const calls = [];
+  const endpoint = "https://web.push.apple.com/example";
+  const subscription = { endpoint, keys: { private: true }, async unsubscribe() { calls.push("unsubscribe locally"); return true; } };
+  const Notification = { permission: "default", async requestPermission() { calls.push("permission"); return this.permission = "granted"; } };
+  const pushManager = {
+    async getSubscription() { return null; },
+    async subscribe(options) {
+      calls.push("subscribe locally");
+      assert.equal(options.userVisibleOnly, true);
+      assert.deepEqual([...options.applicationServerKey], [251, 255]);
+      return subscription;
+    },
+  };
+  const context = {
+    document: { getElementById: node, documentElement: { hasAttribute: () => false } },
+    location: { hash: "" }, window: { addEventListener() {}, PushManager: {}, Notification },
+    localStorage: { getItem: () => "registered" }, Notification, atob, setInterval() {},
+    navigator: { serviceWorker: { ready: Promise.resolve({ pushManager }) } },
+    async fetch(path, init) {
+      const route = path.replace("/staging/api/", "");
+      calls.push(route);
+      if (route === "approval/start") return Response.json({ summary: "Fixed simulation" });
+      if (route === "push/key") return Response.json({ publicKey: "-_8" });
+      assert.equal(init.method, "POST");
+      assert.equal(init.headers.authorization, "Bearer tester");
+      assert.deepEqual(JSON.parse(init.body), { endpoint });
+      return Response.json({ ok: true });
+    },
+  };
+  vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
+  const event = { preventDefault() {} };
+  assert.equal(node("alerts").hidden, true);
+  await node("access").submit(event);
+  assert.equal(node("alerts").hidden, false);
+  await node("enable-alerts").click(event);
+  assert.equal(node("alerts-on").hidden, false);
+  assert.equal(node("disable-alerts").hidden, false);
+  await node("disable-alerts").click(event);
+  assert.equal(node("alerts-on").hidden, true);
+  assert.equal(node("enable-alerts").hidden, false);
+  assert.deepEqual(calls, ["approval/start", "permission", "push/key", "subscribe locally", "push/subscribe",
+    "push/unsubscribe", "unsubscribe locally"]);
+});

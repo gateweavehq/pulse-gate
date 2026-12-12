@@ -57,9 +57,9 @@ self.addEventListener("push", event => {
   } catch {
     return;
   }
-  if (payload?.type !== "approval-waiting") return;
+  if (event.data && payload?.type !== "approval-waiting") return;
   event.waitUntil(self.registration.showNotification("A request is waiting for your approval", {
-    data: { id: validId(payload.id) ? payload.id : null },
+    data: { id: validId(payload?.id) ? payload.id : null },
   }));
 });
 

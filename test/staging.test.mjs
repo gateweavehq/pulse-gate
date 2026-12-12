@@ -14,7 +14,7 @@ const hooks = registerHooks({
       : next(specifier, context);
   },
 });
-const { default: staging, ApprovalLive } = await import("../dist/worker/staging.mjs");
+const { default: staging, ApprovalLive, Approver } = await import("../dist/worker/staging.mjs");
 hooks.deregister();
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/passkey.json", import.meta.url)));
@@ -32,7 +32,7 @@ async function setup(t) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions"]) {
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
   total = sql.prepare("SELECT total_changes() AS n");
@@ -40,6 +40,8 @@ async function setup(t) {
     prepare(query) {
       const statement = sql.prepare(query);
       return {
+        all() { return this.bind().all(); },
+        run() { return this.bind().run(); },
         bind(...values) {
           return {
             all: () => ({ results: statement.all(...values) }),
@@ -80,7 +82,16 @@ async function setup(t) {
       },
     }),
   };
+  const background = [];
+  const queueCalls = [];
   const env = {
+    Approver: { ...binding, get(name) {
+      assert.equal(name, "staging");
+      return { ...binding.get(name),
+        upsert(item) { queueCalls.push(["upsert", item]); },
+        remove(id) { queueCalls.push(["remove", id]); },
+      };
+    } },
     ApprovalLive: binding,
     DB, STAGING_ENABLED: "true", STAGING_ORIGIN: origin, STAGING_ACCESS_KEY: "a".repeat(40),
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
@@ -93,14 +104,14 @@ async function setup(t) {
     if (key != null) headers.Authorization = `Bearer ${key}`;
     return staging.fetch(new Request(urlOrigin + path, {
       method, headers, body: method === "GET" ? undefined : raw ?? JSON.stringify(body),
-    }), env);
+    }), env, { waitUntil(task) { background.push(task); } });
   }
   function seedPasskey(handle = userHandle, revoked = null) {
     sql.prepare("INSERT INTO approval_passkeys (id, user_handle, public_key, counter, revoked_at) VALUES (?, ?, ?, ?, ?)")
       .run(credential.id, handle, credential.publicKey, credential.counter, revoked);
   }
   const agent = (route, body = {}) => request("agent/" + route, { body, key: env.STAGING_AGENT_KEY, headerOrigin: null });
-  return { sql, env, request, seedPasskey, agent, publications };
+  return { sql, env, request, seedPasskey, agent, publications, background, queueCalls };
 }
 
 async function ok(response) {
@@ -312,13 +323,14 @@ test("allowlist validates exact payment arguments and constructs the summary", a
 });
 
 test("pending cap excludes expired proposals and lists newest first", async t => {
-  const { sql, agent } = await setup(t);
+  const { sql, agent, queueCalls } = await setup(t);
   const ids = [];
   for (let i = 0; i < 20; i++) ids.push((await ok(await agent("propose", payment))).id);
   await refused(await agent("propose", payment), 409, "too_many_pending");
   assert.deepEqual((await ok(await agent("pending"))).map(p => p.id), ids.reverse());
   sql.prepare("UPDATE staging_proposals SET expires_at = 0 WHERE id = ?").run(ids[0]);
   assert.deepEqual(await ok(await agent("status", { id: ids[0] })), { expiresAt: 0, status: "expired" });
+  assert.deepEqual(queueCalls.at(-1), ["remove", ids[0]]);
   await ok(await agent("propose", payment));
 });
 
@@ -333,7 +345,7 @@ async function startProposal(t) {
 }
 
 test("only an expired pending challenge can be replaced and rejection publishes no token", async t => {
-  const { sql, agent, request, id, challenge, start, publications } = await startProposal(t);
+  const { sql, agent, request, id, challenge, start, publications, queueCalls } = await startProposal(t);
   await refused(await start(), 409, "approval_unavailable");
   sql.prepare("UPDATE challenges SET expires_at = 0 WHERE id = ?").run(challenge.id);
   const replacement = await ok(await start());
@@ -341,6 +353,7 @@ test("only an expired pending challenge can be replaced and rejection publishes 
   await ok(await request("approval/reject", { body: { id: replacement.id } }));
   const status = await ok(await agent("status", { id }));
   assert.deepEqual(publications.map(p => [p.id, p.state.status]), [[id, "pending"], [id, "rejected"]]);
+  assert.deepEqual(queueCalls, [["upsert", { id, ...payment, summary: publications[0].state.summary, expiresAt: status.expiresAt }], ["remove", id]]);
   assert.deepEqual(status, { status: "rejected", expiresAt: status.expiresAt });
 });
 
@@ -372,7 +385,7 @@ test("only one status reader claims the approved token", async t => {
 });
 
 test("redemption binds the executor's amount and consumes the receipt once", async t => {
-  const { agent, id, publications } = await approveProposal(t);
+  const { agent, id, publications, queueCalls } = await approveProposal(t);
   const { token } = await ok(await agent("status", { id }));
   const redeem = args => agent("redeem", { id, token, tool: payment.tool, args });
   await refused(await redeem({ ...payment.args, amountMinor: 1235 }), 409, "receipt_refused");
@@ -380,6 +393,7 @@ test("redemption binds the executor's amount and consumes the receipt once", asy
   await refused(await redeem(payment.args), 409, "receipt_refused");
   assert.equal((await ok(await agent("status", { id }))).status, "redeemed");
   assert.deepEqual(publications.map(p => [p.id, p.state.status]), [[id, "pending"], [id, "approved"], [id, "redeemed"]]);
+  assert.deepEqual(queueCalls.slice(1), [["remove", id], ["remove", id]]);
   for (const { state } of publications) assert.deepEqual(Object.keys(state).sort(), ["expiresAt", "status", "summary", "updatedAt"]);
 });
 
@@ -453,4 +467,161 @@ test("connections are readonly and only pending proposals expire at the alarm", 
   live.state = { ...initial, status: "approved" };
   live.expire();
   assert.equal(live.state.status, "approved");
+});
+
+test("approver state exposes only validated payment details and queue metadata", async () => {
+  const queue = new Approver();
+  queue.state = queue.initialState;
+  const item = { ...payment, id: "a", summary: "Review", expiresAt: Date.now() + 30000 };
+  await queue.upsert({ ...item, token: "private", digest: "private", receipt: {}, args_json: "raw",
+    args: { ...payment.args, extra: "private" } });
+  for (const patch of [{ tool: "other" }, { args: null }, ...[
+    { amountMinor: 0 }, { amountMinor: 1.5 }, { amountMinor: 2 ** 53 }, { currency: "USD" },
+    { recipient: null }, { recipient: "x".repeat(255) },
+  ].map(args => ({ args: { ...payment.args, ...args } }))]) {
+    await queue.upsert({ ...item, id: "invalid", ...patch });
+  }
+  assert.deepEqual(queue.state, { pending: [item], updatedAt: queue.state.updatedAt });
+  assert.equal(queue.shouldConnectionBeReadonly(), true);
+  assert.throws(() => queue.validateStateChange(queue.state, {}));
+});
+
+test("approver restores existing proposals, orders and caps updates, removes and prunes at expiry", async t => {
+  const { env, agent } = await setup(t);
+  const { id } = await ok(await agent("propose", payment));
+  const queue = new Approver();
+  queue.env = env;
+  await queue.onStart();
+  assert.deepEqual(queue.state.pending, [{ id, ...payment, summary: "Send €12.34 to vendor@gateweave.com (test only)",
+    expiresAt: queue.state.pending[0].expiresAt }]);
+  await queue.remove(id);
+  const now = Date.now() + 30000;
+  for (let i = 20; i >= 0; i--) await queue.upsert({ ...payment, id: String(i), summary: "test", expiresAt: now + i });
+  assert.equal(queue.state.pending.length, 20);
+  assert.deepEqual(queue.state.pending.map(p => p.expiresAt), Array.from({ length: 20 }, (_, i) => now + i));
+  await queue.upsert({ ...payment, id: "0", summary: "updated", expiresAt: now });
+  assert.equal(queue.state.pending[0].summary, "updated");
+  assert.equal(queue.alarm.method, "prune");
+  assert.equal(+queue.alarm.at, Math.ceil(now / 1000) * 1000);
+  await queue.remove("5");
+  await queue.prune(now + 3);
+  assert.deepEqual(queue.state.pending.slice(0, 2).map(p => p.id), ["4", "6"]);
+});
+
+test("approver socket requires the agent key", async t => {
+  const { env } = await setup(t);
+  const connect = (path, key) => staging.fetch(new Request(origin + "/staging/agents/approver/" + path,
+    { headers: { Upgrade: "websocket", ...(key && { Authorization: "Bearer " + key }) } }), env);
+  for (const key of [undefined, env.STAGING_ACCESS_KEY]) await refused(await connect("staging", key), 401, "unauthorized");
+  for (const path of ["staging?", "staging?q=1"]) await refused(await connect(path, env.STAGING_AGENT_KEY), 400, "invalid_request");
+  await refused(await connect("other", env.STAGING_AGENT_KEY), 404, "not_found");
+  assert.equal(await (await connect("staging", env.STAGING_AGENT_KEY)).text(), "connected");
+});
+
+test("a failed approver update preserves propose and live publication", async t => {
+  const { env, agent, publications } = await setup(t);
+  env.Approver.get = () => { throw Error("unavailable"); };
+  const { id } = await ok(await agent("propose", payment));
+  assert.equal(publications[0].id, id);
+});
+
+async function vapidKey() {
+  const { privateKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  return crypto.subtle.exportKey("jwk", privateKey);
+}
+
+test("push subscription requires tester access and an allowed push host", async t => {
+  const { env, request } = await setup(t);
+  const endpoint = "https://fcm.googleapis.com/test";
+  const subscribe = options => request("push/subscribe", { body: { endpoint }, ...options });
+  await refused(await subscribe(), 503, "push_unavailable");
+  await refused(await request("push/key", { method: "GET", key: null }), 503, "push_unavailable");
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  for (const opts of [{ key: null }, { headerOrigin: null }, { key: env.STAGING_AGENT_KEY }]) {
+    await refused(await subscribe(opts), 401, "unauthorized");
+    await refused(await request("push/unsubscribe", { body: { endpoint }, ...opts }), 401, "unauthorized");
+  }
+  for (const url of ["http://fcm.googleapis.com/path", "https://unlisted.test/a", "https://notify.windows.com/a",
+    "https://fcm.googleapis.com.unlisted.test/a", "https://fcm.googleapis.com@unlisted.test/a"]) {
+    await refused(await subscribe({ body: { endpoint: url } }), 400, "invalid_endpoint");
+  }
+  for (const host of ["fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com", "a.notify.windows.com"]) {
+    await ok(await subscribe({ body: { endpoint: "https://" + host + "/a" } }));
+  }
+});
+
+test("push subscriptions evict the oldest at ten and can be removed", async t => {
+  const { env, request, sql } = await setup(t);
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  const endpoints = Array.from({ length: 11 }, (_, i) => "https://fcm.googleapis.com/" + i);
+  for (const endpoint of endpoints) await ok(await request("push/subscribe", { body: { endpoint } }));
+  const rows = () => sql.prepare("SELECT endpoint FROM staging_push_subscriptions ORDER BY rowid").all().map(r => r.endpoint);
+  assert.deepEqual(rows(), endpoints.slice(1));
+  await ok(await request("push/unsubscribe", { body: { endpoint: endpoints[1] } }));
+  assert.deepEqual(rows(), endpoints.slice(2));
+});
+
+test("VAPID signature verifies against the public key served without auth", async t => {
+  const { request, env } = await setup(t);
+  const jwk = await vapidKey();
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(jwk);
+  const { publicKey } = await ok(await request("push/key", { method: "GET", key: null, headerOrigin: null }));
+  const { vapidHeaders } = await import("../dist/worker/push.mjs");
+  const now = Date.now();
+  const subject = "https://pulse-staging.gateweave.com";
+  const { Authorization } = await vapidHeaders("https://web.push.apple.com/abc", jwk, subject, now);
+  const [, header, payload, signature, k] = Authorization.match(/^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=(\S+)$/);
+  assert.equal(k, publicKey);
+  const raw = Buffer.from(k, "base64url");
+  assert.equal(raw.length, 65);
+  assert.equal(raw[0], 4);
+  const key = await crypto.subtle.importKey("raw", raw, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const sig = Buffer.from(signature, "base64url");
+  assert.equal(sig.length, 64);
+  assert.ok(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, sig, Buffer.from(header + "." + payload)));
+  const decode = value => JSON.parse(Buffer.from(value, "base64url"));
+  assert.equal(decode(header).alg, "ES256");
+  const claims = decode(payload);
+  assert.equal(claims.aud, "https://web.push.apple.com");
+  assert.equal(claims.sub, subject);
+  assert.ok(claims.exp > now / 1000 && claims.exp <= now / 1000 + 86400);
+});
+
+test("propose schedules an empty push per subscription and forgets only gone endpoints", async t => {
+  const { agent, env, sql, background } = await setup(t);
+  const statuses = [201, 404, 410, 429, 500, 503];
+  const endpoints = statuses.map(status => "https://web.push.apple.com/" + status);
+  for (const endpoint of endpoints) sql.prepare("INSERT INTO staging_push_subscriptions VALUES (?, 1)").run(endpoint);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (endpoint, options) => {
+    calls.push({ endpoint, options });
+    if (endpoint.endsWith("/503")) throw Error("push service unavailable");
+    return new Response(null, { status: Number(new URL(endpoint).pathname.slice(1)) });
+  });
+  await ok(await agent("propose", payment));
+  assert.deepEqual(calls, []);
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  await ok(await agent("propose", payment));
+  assert.equal(background.length, 1);
+  await Promise.all(background);
+  assert.deepEqual(calls.map(c => c.endpoint).sort(), endpoints);
+  for (const { options } of calls) {
+    assert.equal(options.method, "POST");
+    assert.equal(options.body, undefined);
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.TTL, "300");
+    assert.equal(options.headers["Content-Length"], "0");
+    assert.match(options.headers.Authorization, /^vapid t=/);
+  }
+  assert.deepEqual(sql.prepare("SELECT endpoint FROM staging_push_subscriptions ORDER BY endpoint").all().map(r => r.endpoint),
+    [endpoints[0], endpoints[3], endpoints[4], endpoints[5]]);
+});
+
+test("push failure preserves the propose response", async t => {
+  const { agent, env, sql, background } = await setup(t);
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  sql.exec("DROP TABLE staging_push_subscriptions");
+  const proposal = await ok(await agent("propose", payment));
+  assert.ok(proposal.id);
+  await Promise.all(background);
 });

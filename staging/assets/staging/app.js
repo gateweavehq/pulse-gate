@@ -1,6 +1,6 @@
 const byId = id => document.getElementById(id);
 const credentialStorageKey = "pulsegate.staging.credential";
-const buttons = ["enroll", "begin", "approve", "reject", "redeem", "again", "replace"].map(byId);
+const buttons = ["enroll", "begin", "approve", "reject", "redeem", "again", "replace", "enable-alerts", "disable-alerts"].map(byId);
 const messages = {
   unauthorized: "Check your staging access key.",
   enroll_passkey_first: "This passkey is no longer registered here. Register a passkey to continue.",
@@ -77,6 +77,43 @@ if (ios && /Version\/[\d.]+.*Safari\//.test(ua) && !/(CriOS|FxiOS|EdgiOS|OPiOS)/
   });
 }
 
+const supportsAlerts = "PushManager" in window && window.Notification && navigator.serviceWorker &&
+  (!ios || navigator.standalone || window.matchMedia("(display-mode: standalone)").matches);
+let subscription;
+
+async function restoreAlerts() {
+  if (!supportsAlerts || Notification.permission !== "granted") return;
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (!registration?.active) return;
+  const { pushManager } = registration;
+  const existing = await pushManager.getSubscription();
+  if (existing) {
+    await api("push/subscribe", { endpoint: existing.endpoint });
+    subscription = existing;
+  }
+}
+
+handle("enable-alerts", async () => {
+  if (await Notification.requestPermission() !== "granted") {
+    announce("Approval alerts need notification permission.");
+    return;
+  }
+  const response = await fetch("/staging/api/push/key");
+  if (!response.ok) throw new Error("Approval alerts are unavailable.");
+  const { publicKey } = await response.json();
+  const applicationServerKey = Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  const { pushManager } = await navigator.serviceWorker.ready;
+  const sub = await pushManager.getSubscription() || await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+  await api("push/subscribe", { endpoint: sub.endpoint });
+  subscription = sub;
+});
+
+handle("disable-alerts", async () => {
+  await api("push/unsubscribe", { endpoint: subscription.endpoint });
+  await subscription.unsubscribe();
+  subscription = undefined;
+});
+
 function announce(message) {
   const status = byId("status");
   status.textContent = message;
@@ -138,6 +175,9 @@ async function api(endpoint, body) {
 }
 
 function updateControls() {
+  byId("alerts").hidden = !supportsAlerts || Notification.permission === "denied" || !credentialId || !byId("access").hidden;
+  byId("enable-alerts").hidden = Boolean(subscription);
+  byId("alerts-on").hidden = byId("disable-alerts").hidden = !subscription;
   const pending = proposalId ? reviewed?.status === "pending" : Boolean(proposal);
   buttons.forEach(button => { button.disabled = busy || offline || leaving; });
   for (const id of ["approve", "reject"]) {
@@ -158,10 +198,11 @@ function handle(id, callback, eventName = "click") {
     try {
       await callback();
     } catch (error) {
-      if ((credentialId || proposalId) && byId("enrollment").hidden) {
+      const alertControl = id === "enable-alerts" || id === "disable-alerts";
+      if (!alertControl && (credentialId || proposalId) && byId("enrollment").hidden) {
         byId("access").hidden = false;
       }
-      const message = error.name === "NotAllowedError" ? "Passkey request cancelled or timed out."
+      const message = !alertControl && error.name === "NotAllowedError" ? "Passkey request cancelled or timed out."
         : error.message;
       announce(message);
     } finally {
@@ -258,7 +299,10 @@ async function begin() {
   byId("summary").focus();
 }
 
-handle("access", begin, "submit");
+handle("access", async () => {
+  await begin();
+  if (credentialId) await restoreAlerts().catch(() => {});
+}, "submit");
 handle("again", begin);
 handle("approve", async () => {
   if (!globalThis.PublicKeyCredential?.parseRequestOptionsFromJSON) {

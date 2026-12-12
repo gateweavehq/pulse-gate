@@ -1,17 +1,19 @@
-function openLive(origin, key, id) {
-  const url = new URL("/staging/agents/approval-live/" + encodeURIComponent(id), origin);
+function openLive(origin, key, id, binding = "approval-live") {
+  const url = new URL("/staging/agents/" + binding + "/" + encodeURIComponent(id), origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return new WebSocket(url, { headers: { Authorization: `Bearer ${key}` } });
 }
 
-function liveStatus(data) {
+function liveState(data) {
   try {
     const message = JSON.parse(data);
-    if (message.type === "cf_agent_state" &&
-      ["pending", "approved", "redeemed", "rejected", "expired"].includes(message.state?.status)) {
-      return message.state.status;
-    }
+    if (message.type === "cf_agent_state") return message.state;
   } catch { /* Ignore unrelated frames. */ }
 }
 
-module.exports = { openLive, liveStatus };
+function liveStatus(data) {
+  const status = liveState(data)?.status;
+  if (["pending", "approved", "redeemed", "rejected", "expired"].includes(status)) return status;
+}
+
+module.exports = { openLive, liveState, liveStatus };
