@@ -18,7 +18,15 @@ test("missing SDK or native library leaves real unavailable", () => {
 
 const { Controller, request, measurementDeadline } = require("../dist/ui/controller.js");
 const response = approved => ({ id: request.approval.id, approved });
-const sample = pulseBpm => ({ pulseBpm, breathRate: null, ts: Date.now(), validation: "kOk", validationCode: 0, waveform: 0 });
+const sample = pulseBpm => ({ pulseBpm, freshPulse: pulseBpm !== null, breathRate: null, ts: Date.now(), validation: "kOk", validationCode: 0, waveform: 0 });
+
+function continuousPulse(t, emit) {
+  emit(sample(72));
+  for (let i = 0; i < 7; i++) {
+    t.mock.timers.tick(300);
+    emit(sample(72));
+  }
+}
 
 function renderer(t, signal, record) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 100 });
@@ -46,10 +54,14 @@ test("mock unlocks and stops after two continuous seconds of pulse", async t => 
   t.mock.timers.tick(1800);
   emit(sample(null));
   emit(sample(73));
-  t.mock.timers.tick(1999);
+  t.mock.timers.tick(1000);
+  emit(sample(73));
+  t.mock.timers.tick(999);
+  emit(sample(73));
   ui.answer(response(true));
   assert.equal(ui.snapshot().phase, "waiting");
   t.mock.timers.tick(1);
+  emit(sample(73));
   assert.equal(ui.snapshot().phase, "verified");
   assert.equal(mock.stop.mock.callCount(), 1);
   ui.answer(response(true));
@@ -90,8 +102,7 @@ test("verification releases the camera and recording once and ignores late SDK s
   const emit = signal.start.mock.calls[0].arguments[0];
   const video = { play: async () => {} };
   ui.attachPreview(video, stream);
-  emit(sample(72));
-  t.mock.timers.tick(2000);
+  continuousPulse(t, emit);
   assert.equal(ui.snapshot().phase, "verified");
   for (const stop of [track.stop, recording.stop, signal.stop]) assert.equal(stop.mock.callCount(), 1);
   assert.equal(video.srcObject, stream);
@@ -100,7 +111,7 @@ test("verification releases the camera and recording once and ignores late SDK s
   const before = ui.snapshot();
   emit(sample(98));
   assert.equal(ui.snapshot(), before);
-  assert.equal(recording.sample.mock.callCount(), 1);
+  assert.equal(recording.sample.mock.callCount(), 8);
   ui.answer(response(true));
   assert.equal(ui.snapshot().phase, "approved");
   assert.equal(signal.stop.mock.callCount(), 1);
@@ -109,8 +120,7 @@ test("verification releases the camera and recording once and ignores late SDK s
 test("Approve expires after 60 seconds in verified", async t => {
   const { ui, mock } = renderer(t, {});
   await ui.start();
-  mock.start.mock.calls[0].arguments[0](sample(72));
-  t.mock.timers.tick(2000);
+  continuousPulse(t, mock.start.mock.calls[0].arguments[0]);
   t.mock.timers.tick(59_999);
   assert.equal(ui.snapshot().phase, "verified");
   t.mock.timers.tick(1);
@@ -175,9 +185,7 @@ for (const exit of ["close", "approve", "reject", "error"]) {
     else if (exit === "error") fail();
     else {
       if (exit === "approve") {
-        emit(sample(72));
-        t.mock.timers.tick(2001);
-        emit(sample(72));
+        continuousPulse(t, emit);
       }
       ui.answer(response(exit === "approve"));
     }
@@ -228,7 +236,7 @@ test("Windows chrome removes the menu, main keeps the key private and enforces a
       });
     });
   } };
-  const modules = { electron, "./measurement": measurement, "@smartspectra/node-sdk/main": binding,
+  const modules = { electron, "./measurement": measurement, "./videoWriter": require("../dist/videoWriter.js"), "@smartspectra/node-sdk/main": binding,
     "node:fs": { readFileSync() { throw Error(); } } };
   vm.runInNewContext(readFileSync(require.resolve("../dist/main.js"), "utf8"), {
     require: name => modules[name] ?? require(name), exports: {}, __dirname,
@@ -299,8 +307,7 @@ test("verified destroys the SDK and stops its input track before preview detach"
   const video = { play: async () => {} };
   ui.attachPreview(video, stream);
   events.emit("validationStatus", 0);
-  events.emit("metrics", new Uint8Array());
-  t.mock.timers.tick(2000);
+  continuousPulse(t, () => events.emit("metrics", new Uint8Array()));
   assert.equal(ui.snapshot().phase, "verified");
   assert.equal(track.stop.mock.callCount(), 1);
   assert.equal(sdk.destroy.mock.callCount(), 1);
@@ -421,4 +428,157 @@ test("recording appends chunks in order and continues after a rejected chunk", a
     ["first", "rejected", "third", "final"]);
   ui.close();
   await flush();
+});
+
+function cameraSession(t, { saved, useStream, track = {} } = {}) {
+  const events = new EventEmitter();
+  const calls = [];
+  const physical = { getSettings: () => ({}), stop: () => calls.push("camera.stop"), ...track };
+  const stream = { getTracks: () => [physical], getVideoTracks: () => [physical] };
+  const canvas = { stream, setGain() {}, setCode() {}, stop: () => calls.push("canvas.stop") };
+  let grant;
+  const sdk = { on: events.on.bind(events), start: () => calls.push("start"), destroy: () => calls.push("destroy"),
+    useMediaStream() { calls.push("useMediaStream"); useStream?.(); } };
+  const modules = {
+    "@smartspectra/node-sdk/renderer": { SmartSpectraSDK: class { constructor() { return sdk; } },
+      MetricType: {}, ValidationCode: { kOk: 0, kNoFaceFound: 1 } },
+    "@smartspectra/node-sdk/messages": { decodeMetrics: packet => packet },
+    "./adaptive": { ...require("../dist/adaptive"), loadTuning: () => saved ?? { gain: 1, minFps: 0 } },
+    "./autoframe": { createAutoFrame: () => canvas },
+  };
+  const window = {};
+  vm.runInNewContext(readFileSync(require.resolve("../dist/smartspectra.js"), "utf8"), {
+    window, exports: {}, require: name => modules[name],
+    navigator: { mediaDevices: { getUserMedia: () => new Promise(resolve => { grant = resolve; }) } },
+  });
+  const { ui, realStart } = renderer(t, window.createRealSignal());
+  const pending = realStart();
+  const open = () => { grant(stream); return pending; };
+  const pulse = () => events.emit("metrics", { cardio: { pulseRate: [{ value: 72 }] } });
+  const code = value => events.emit("validationStatus", value);
+  return { calls, events, open, pulse, code, ui };
+}
+
+test("one pulse followed by validation and status for three seconds cannot verify", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  s.pulse();
+  for (let i = 0; i < 10; i++) {
+    t.mock.timers.tick(300);
+    s.code(0);
+    s.events.emit("processingStatus", 0);
+    s.events.emit("metrics", {});
+  }
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  s.ui.close();
+});
+
+test("losing the face restarts the two seconds of fresh pulse", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  s.pulse();
+  for (let i = 0; i < 5; i++) { t.mock.timers.tick(300); s.pulse(); }
+  s.code(1);
+  t.mock.timers.tick(500);
+  s.pulse();
+  s.code(0);
+  s.pulse();
+  for (let i = 0; i < 6; i++) { t.mock.timers.tick(300); s.pulse(); }
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  t.mock.timers.tick(300);
+  s.pulse();
+  assert.equal(s.ui.snapshot().phase, "verified");
+  s.ui.close();
+});
+
+test("two seconds without pulse resets the lock despite good validation", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  s.pulse();
+  t.mock.timers.tick(1000);
+  s.pulse();
+  t.mock.timers.tick(2000);
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  s.pulse();
+  assert.equal(s.ui.snapshot().phase, "waiting");
+  s.ui.close();
+});
+
+test("saved settings after an overdue grant tear down before preview or SDK startup", async t => {
+  const s = cameraSession(t, { saved: { gain: 1.2, minFps: 24 } });
+  // The grant runs after the deadline but before the timeout callback has a turn.
+  t.mock.timers.setTime(Date.now() + 15001);
+  await s.open();
+  assert.equal(s.ui.snapshot().phase, "idle");
+  assert.deepEqual(s.calls, ["canvas.stop", "camera.stop", "destroy"]);
+  assert.ok(!s.ui.snapshot().log.some(entry => entry.includes("Camera opened")));
+});
+
+test("synchronous teardown in useMediaStream prevents SDK start", async t => {
+  const s = cameraSession(t, { useStream: () => s.ui.close() });
+  await s.open();
+  assert.deepEqual(s.calls, ["useMediaStream", "canvas.stop", "camera.stop", "destroy"]);
+});
+
+for (const fpsFirst of [false, true]) {
+  test(`physical camera merges the fps floor and manual modes (fps first: ${fpsFirst})`, async t => {
+    const applied = [];
+    const track = {
+      applyConstraints: async set => { applied.push(structuredClone(set)); },
+      getCapabilities: () => ({ exposureMode: ["manual"], whiteBalanceMode: ["manual"] }),
+    };
+    const s = cameraSession(t, { saved: fpsFirst ? { gain: 1, minFps: 24 } : undefined, track });
+    await s.open();
+    s.code(0);
+    if (!fpsFirst) {
+      s.code(11);
+      t.mock.timers.tick(1500);
+      s.code(11);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    const frameRate = { min: 24, ideal: 30 };
+    const advanced = [{ exposureMode: "manual" }, { whiteBalanceMode: "manual" }];
+    assert.deepEqual(applied, [fpsFirst ? { frameRate } : { advanced }, { advanced, frameRate }]);
+    s.ui.close();
+  });
+}
+
+function videoDirectory(t) {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pulsegate-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = fs.realpathSync(fs.mkdirSync(path.join(root, "session"), { recursive: true }));
+  const write = require("../dist/videoWriter").createVideoWriter(0);
+  return { fs, root, dir, file: path.join(dir, "video.webm"), write: data => write(dir, Buffer.from(data)) };
+}
+
+test("video chunks use exclusive creation then append without recreating a missing file", t => {
+  const { fs, file, write } = videoDirectory(t);
+  fs.writeFileSync(file, "existing");
+  assert.throws(() => write("first"), { code: "EEXIST" });
+  assert.equal(fs.readFileSync(file, "utf8"), "existing");
+  fs.unlinkSync(file);
+  write("first");
+  write("second");
+  assert.equal(fs.readFileSync(file, "utf8"), "firstsecond");
+  fs.unlinkSync(file);
+  assert.throws(() => write("third"), { code: "ENOENT" });
+});
+
+test("video append without O_NOFOLLOW refuses a substituted symlink", t => {
+  const { fs, root, file, write } = videoDirectory(t);
+  write("first");
+  fs.unlinkSync(file);
+  const outside = require("node:path").join(root, "outside");
+  fs.writeFileSync(outside, "original");
+  try { fs.symlinkSync(outside, file, "file"); } catch (err) {
+    if (["EPERM", "EACCES", "ENOTSUP"].includes(err.code)) return t.skip(err.code);
+    throw err;
+  }
+  write("second");
+  assert.equal(fs.readFileSync(outside, "utf8"), "original");
 });

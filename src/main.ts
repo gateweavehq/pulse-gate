@@ -1,5 +1,6 @@
 import { app, BrowserWindow, Menu, ipcMain } from "electron";
-import { closeSync, constants, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createVideoWriter } from "./videoWriter";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -69,6 +70,7 @@ function createWindow(): void {
     apiUrl: process.env.PULSEGATE_API_URL || env.PULSEGATE_API_URL || "http://localhost:8787",
     record,
   }));
+  const writeVideo = createVideoWriter();
   wc.ipc.handle("pulsegate:save-recording", (event, session: unknown, name: unknown, bytes: unknown) => {
     if (!record || event.senderFrame !== wc.mainFrame || event.senderFrame?.url !== page) return;
     if (typeof session !== "string" || !/^[0-9t-]{10,40}z?$/.test(session)) return;
@@ -83,10 +85,7 @@ function createWindow(): void {
     const file = path.join(dir, name);
     try {
       if (name === "video.webm") {
-        // The video arrives as ordered one-second chunks: append in one open call that refuses
-        // to follow a link where the platform supports it (O_NOFOLLOW is 0 on Windows).
-        const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0));
-        try { writeSync(fd, bytes); } finally { closeSync(fd); }
+        writeVideo(dir, bytes);
       } else {
         writeFileSync(file, bytes, { flag: "wx" });
       }

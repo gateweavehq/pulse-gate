@@ -22,35 +22,44 @@ window.createRealSignal = (): RealSignal => {
   let frame: AutoFrame | undefined;
   let tuner: ReturnType<typeof createTuner> | undefined;
   let camera = "default";
-  let fpsApplied = false;
-  let cameraLocked = false;
+  let applied: MediaTrackConstraints = {};
+  let constraints = Promise.resolve();
   let physical: MediaStreamTrack | undefined;
   let notify = (_note: string) => {};
-  // The SDK cannot lock exposure and white balance on the framed canvas track, so lock them on
-  // the physical camera once the frame is good, where supported. Focus stays automatic: the
-  // person may lean in or out, and a fixed focus would blur the face.
+  // Serialize updates so each request includes the last set accepted by the camera.
+  const constrain = (change: MediaTrackConstraints, success?: string, failure?: string) => {
+    constraints = constraints.then(async () => {
+      if (stopped || !physical?.applyConstraints) return;
+      if ((change.frameRate && applied.frameRate) || (change.advanced && applied.advanced)) return;
+      const merged = { ...applied, ...change };
+      try {
+        await physical.applyConstraints(merged);
+        if (stopped) return;
+        applied = merged;
+        if (success) notify(success);
+      } catch {
+        if (!stopped && failure) notify(failure);
+      }
+    });
+  };
   const lockCamera = () => {
-    if (cameraLocked || !physical?.getCapabilities) return;
-    cameraLocked = true;
+    if (applied.advanced || !physical?.getCapabilities) return;
     const caps = physical.getCapabilities() as Record<string, unknown>;
     const advanced: Record<string, string>[] = [];
     for (const key of ["exposureMode", "whiteBalanceMode"]) {
       const modes = caps[key];
       if (Array.isArray(modes) && modes.includes("manual")) advanced.push({ [key]: "manual" });
     }
-    if (advanced.length) {
-      void physical.applyConstraints({ advanced } as MediaTrackConstraints)
-        .then(() => notify(`camera locked: ${advanced.map(a => Object.keys(a)[0]).join(", ")}`))
-        .catch(() => {});
-    }
+    if (advanced.length) constrain({ advanced }, `camera locked: ${advanced.map(a => Object.keys(a)[0]).join(", ")}`);
   };
   return {
     async start(onSample, onError, onStream) {
+      if (stopped) return;
       const sample: SignalSample = {
-        pulseBpm: null, breathRate: null, waveform: 0, validation: "pending", ts: 0,
+        freshPulse: false, pulseBpm: null, breathRate: null, waveform: 0, validation: "pending", ts: 0,
       };
-      const publish = () => {
-        if (!stopped) onSample({ ...sample, ts: Date.now() });
+      const publish = (freshPulse = false) => {
+        if (!stopped) onSample({ ...sample, freshPulse, ts: Date.now() });
       };
       notify = note => {
         sample.note = note;
@@ -64,6 +73,7 @@ window.createRealSignal = (): RealSignal => {
         sample.validation = name ? `${name} (${code})` : String(code);
         sample.validationCode = code;
         tuner?.observe(code);
+        if (stopped) return;
         frame?.setCode(code);
         if (code === 0) lockCamera();
         if (code === ValidationCode?.kNoFaceFound) sample.landmarks = undefined;
@@ -78,10 +88,12 @@ window.createRealSignal = (): RealSignal => {
         try {
           const metrics = decodeMetrics(bytes);
           const hadPulse = sample.pulseBpm !== null;
-          sample.pulseBpm = metrics.cardio?.pulseRate?.at(-1)?.value ?? sample.pulseBpm;
+          const pulse = metrics.cardio?.pulseRate?.at(-1)?.value;
+          const freshPulse = typeof pulse === "number" && Number.isFinite(pulse) && pulse > 0;
+          if (freshPulse) sample.pulseBpm = pulse;
           if (!hadPulse && sample.pulseBpm !== null && tuner) {
             // Remember what worked for this camera; a frame-rate floor only if the camera accepted it.
-            saveTuning(camera, { ...tuner.tuning, minFps: fpsApplied ? tuner.tuning.minFps : 0 });
+            saveTuning(camera, { ...tuner.tuning, minFps: applied.frameRate ? tuner.tuning.minFps : 0 });
             sample.note = `pulse found: saved settings for this camera (gain ${tuner.tuning.gain}, min fps ${tuner.tuning.minFps || "any"})`;
           }
           sample.breathRate = metrics.breathing?.rate?.at(-1)?.value ?? sample.breathRate;
@@ -93,7 +105,7 @@ window.createRealSignal = (): RealSignal => {
             sample.landmarks = points.length ? points : undefined;
             frame?.update(sample.landmarks);
           }
-          publish();
+          publish(freshPulse);
         } catch {
           onError();
         }
@@ -117,22 +129,24 @@ window.createRealSignal = (): RealSignal => {
           frame?.setGain(tuning.gain);
           sample.note = note;
           publish();
-          if (tuning.minFps && !fpsApplied) {
-            void track?.applyConstraints?.({ frameRate: { min: tuning.minFps, ideal: 30 } })
-              .then(() => { fpsApplied = true; })
-              .catch(() => { sample.note = "camera refused a 24 fps floor"; publish(); });
+          if (!stopped && tuning.minFps && !applied.frameRate) {
+            constrain({ frameRate: { min: tuning.minFps, ideal: 30 } }, undefined, "camera refused a 24 fps floor");
           }
         };
         const start = loadTuning(camera);
         tuner = createTuner(start, applyTuning);
         if (start.gain !== 1 || start.minFps) applyTuning(start, `starting with saved settings for this camera (gain ${start.gain}, min fps ${start.minFps || "any"})`);
       }
+      if (stopped) return;
       const measured = frame?.stream ?? stream;
       onStream?.(measured);
+      if (stopped) return;
       sdk.useMediaStream(measured);
+      if (stopped) return;
       await sdk.start();
     },
     stop() {
+      if (stopped) return;
       stopped = true;
       frame?.stop();
       stream?.getTracks().forEach(track => track.stop());

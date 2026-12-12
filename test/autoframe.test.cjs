@@ -33,3 +33,33 @@ test("a face touching the top edge of the camera is still centred thanks to the 
   assert.ok(crop.y < 0, "crop extends above the camera image");
   assert.ok(Math.abs(faceY - 0.33) < 0.05, `face centre at ${faceY.toFixed(2)}`);
 });
+
+test("draw loop eases to full frame after 1.5 seconds without landmark packets", t => {
+  const { createAutoFrame, stepCrop } = require("../dist/autoframe.js");
+  let draw, width, now = 0;
+  const video = { videoWidth: 640, videoHeight: 480, play: async () => {},
+    requestVideoFrameCallback(fn) { draw = fn; return 1; }, cancelVideoFrameCallback() {} };
+  const ctx = { fillRect() {}, drawImage(_video, _x, _y, w) { width = w; } };
+  const canvas = { getContext: () => ctx, captureStream: () => ({ getTracks: () => [] }) };
+  global.document = { createElement: name => name === "video" ? video : canvas };
+  t.after(() => delete global.document);
+  const frame = createAutoFrame({}, () => now);
+  frame.update([[300, 210], [340, 255]]);
+  draw();
+  frame.setCode(0);
+  const zoomed = width;
+  assert.ok(zoomed < 640);
+  frame.setCode(1);
+  now = 1499;
+  draw();
+  assert.equal(width, zoomed);
+  now = 1500;
+  draw();
+  const expected = stepCrop({ x: 0, y: 0, w: zoomed }, { x: 0, y: 0, w: 640 });
+  assert.equal(width, expected.w);
+  assert.ok(width > zoomed && width < 640);
+  frame.setCode(0); // Validation alone cannot establish a fresh face location.
+  for (let i = 0; i < 150; i++) draw();
+  assert.ok(width > 639);
+  frame.stop();
+});

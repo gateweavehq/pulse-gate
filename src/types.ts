@@ -3,6 +3,8 @@ export type GateState = "idle" | "waiting" | "verified" | "approved" | "rejected
 export interface SignalSample {
   /** beats per minute, null until locked */
   pulseBpm: number | null;
+  /** This event carries a newly measured pulse. */
+  freshPulse: boolean;
   /** breaths per minute, null until locked */
   breathRate: number | null;
   /** normalized pulse waveform point, -1..1 */

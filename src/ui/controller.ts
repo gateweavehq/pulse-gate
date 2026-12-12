@@ -38,7 +38,8 @@ export class Controller {
   private started = 0;
   private firstGood?: number;
   private endsAt = 0;
-  private lockTimer?: ReturnType<typeof setTimeout>;
+  private pulseSince?: number;
+  private lastPulseAt?: number;
   private deadline?: ReturnType<typeof setTimeout>;
   private clock?: ReturnType<typeof setInterval>;
   private lastNote?: string;
@@ -141,15 +142,18 @@ export class Controller {
     if (this.state.pulse === null && s.pulseBpm !== null) this.log(`First pulse ${Math.round(s.pulseBpm)} bpm`);
     if (this.state.breath === null && s.breathRate !== null) this.log(`First breathing ${s.breathRate.toFixed(1)} /min`);
     this.recording?.sample(s);
-    if (s.pulseBpm === null) {
-      clearTimeout(this.lockTimer);
-      this.lockTimer = undefined;
-    } else if (this.firstGood !== undefined && this.lockTimer === undefined) {
-      this.lockTimer = setTimeout(this.verify, 2000);
-    }
     this.update({ pulse: s.pulseBpm,
       breath: s.breathRate, wave: [...this.state.wave.slice(1), s.waveform], code,
       status: s.status ?? this.state.status, landmarks: s.landmarks, lastData: now - this.started });
+    if (code !== 0 || s.pulseBpm === null || (this.lastPulseAt !== undefined && now - this.lastPulseAt > 1500)) {
+      this.pulseSince = undefined;
+      this.lastPulseAt = undefined;
+    }
+    if (code === 0 && s.freshPulse && s.pulseBpm !== null) {
+      this.lastPulseAt = now;
+      this.pulseSince ??= now;
+      if (now - this.pulseSince >= 2000) this.verify();
+    }
   }
   async start() {
     if (running(this.state) || this.state.phase === "verified") return;
@@ -195,8 +199,8 @@ export class Controller {
     this.session = undefined;
     clearTimeout(this.deadline);
     clearInterval(this.clock);
-    clearTimeout(this.lockTimer);
-    this.lockTimer = undefined;
+    this.lastPulseAt = undefined;
+    this.pulseSince = undefined;
     this.log(reason);
     try {
       this.recording?.stop(this.state.log, this.state.resolution, this.state.fps);

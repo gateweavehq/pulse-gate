@@ -68,7 +68,18 @@ function drawCrop(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, c: Cro
   ctx.drawImage(video, sx, sy, ex - sx, ey - sy, (sx - c.x) * k, (sy - c.y) * k, (ex - sx) * k, (ey - sy) * k);
 }
 
-export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
+export function stepCrop(crop: Crop, target: Crop): Crop {
+  const far = Math.abs(target.w - crop.w) / crop.w > 0.25 || Math.abs(target.x - crop.x) / crop.w > 0.25
+    || Math.abs(target.y - crop.y) / crop.w > 0.25;
+  const ease = far ? EASE * 3 : EASE;
+  return {
+    x: crop.x + (target.x - crop.x) * ease,
+    y: crop.y + (target.y - crop.y) * ease,
+    w: crop.w + (target.w - crop.w) * ease,
+  };
+}
+
+export function createAutoFrame(source: MediaStream, now = () => performance.now()): AutoFrame | undefined {
   if (typeof document === "undefined") return undefined;
   const video = document.createElement("video");
   const canvas = document.createElement("canvas");
@@ -88,6 +99,7 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
   let handle = 0;
   let gain = 1;
 
+  let lastFaceAt: number | undefined;
   const draw = () => {
     if (stopped) return;
     const sw = video.videoWidth;
@@ -95,13 +107,11 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
     if (sw && sh) {
       target ??= targetCrop(sw, sh, undefined);
       crop ??= { ...target };
-      // Ease slowly for small corrections, faster when the person moved a lot (leaned in or out).
-      const far = Math.abs(target.w - crop.w) / crop.w > 0.25 || Math.abs(target.x - crop.x) / crop.w > 0.25
-        || Math.abs(target.y - crop.y) / crop.w > 0.25;
-      const ease = far ? EASE * 3 : EASE;
-      crop.x += (target.x - crop.x) * ease;
-      crop.y += (target.y - crop.y) * ease;
-      crop.w += (target.w - crop.w) * ease;
+      if (lastFaceAt !== undefined && now() - lastFaceAt >= 1500) {
+        target = targetCrop(sw, sh, undefined);
+        locked = false;
+      }
+      crop = stepCrop(crop, target);
       ctx.filter = gain === 1 ? "none" : `brightness(${gain})`;
       drawCrop(ctx, video, crop, sw, sh);
     }
@@ -113,7 +123,6 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
 
   const stream = canvas.captureStream(30);
   let lostFace = false;
-  let lastFaceAt = 0;
   const bigMove = (a: Crop, b: Crop) =>
     Math.abs(a.w - b.w) > 0.2 * b.w || Math.abs(a.x - b.x) > 0.15 * b.w || Math.abs(a.y - b.y) > 0.15 * b.w;
   return {
@@ -144,14 +153,12 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
         const xs = points.map(p => crop!.x + p[0] * px * scale);
         const ys = points.map(p => crop!.y + p[1] * py * scale);
         face = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
-        lastFaceAt = Date.now();
+        lastFaceAt = now();
       }
+      if (!face) return;
       const next = targetCrop(sw, sh, face);
       if (locked) {
-        // A held frame lets go when the person clearly moved (leaned in or out, shifted), or when
-        // the face has been missing for 1.5 s, so the crop never stays stuck zoomed in.
-        const missing = !face && Date.now() - lastFaceAt > 1500;
-        if (!(face && target && bigMove(next, target)) && !missing) return;
+        if (!target || !bigMove(next, target)) return;
         locked = false;
       }
       if (!target || Math.abs(next.x - target.x) > DEADBAND * target.w || Math.abs(next.y - target.y) > DEADBAND * target.w

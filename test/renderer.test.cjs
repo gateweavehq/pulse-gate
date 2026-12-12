@@ -27,11 +27,15 @@ test("real switch is disabled when real measurement is unavailable", () => {
 
 test("verified shows the camera-off status, countdown and enabled Approve in the motion-aware view", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  let emit;
   const controller = new Controller({ mock: {
-    start(emit) { emit({ pulseBpm: 72, validationCode: 0, breathRate: null, waveform: 0 }); }, stop() {},
+    start(callback) { emit = callback; }, stop() {},
   } });
   await controller.start();
-  t.mock.timers.tick(2000);
+  for (let i = 0; i < 3; i++) {
+    if (i) t.mock.timers.tick(1000);
+    emit({ freshPulse: true, pulseBpm: 72, validationCode: 0, breathRate: null, waveform: 0 });
+  }
   const html = render(controller);
   assert.match(html, /Camera off · pulse verified/);
   assert.match(html, /Approval expires in/);
