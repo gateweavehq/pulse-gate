@@ -25,3 +25,12 @@ stored; telemetry off.
 
 ## Risk tiers
 Auto (low) → passkey (medium) → passkey + live presence (irreversible).
+
+## Decisions (12 Dec)
+- QR handoff is the main flow; desktop camera optional, phone is universal.
+- Passkey mandatory anchor; pulse is premium step-up.
+- Approval screen states consequences plainly ("€4,900 will be sent, irreversible").
+- Attack demos in the video; trust story comes from refusal cases.
+- One framework adapter + MCP elicitation first; SDK matrix later.
+- Sentry metrics from day one: latency, rejection rate, cost per approval.
+- Privacy one-pager + consent text before launch.
