@@ -6,13 +6,13 @@ interface IssuanceDatabase {
   };
 }
 
-interface VerifiedApproval {
+export interface VerifiedApproval {
   challenge: { id: string; nonce: string; actionHash: string; audience: string };
   credential: { id: string; publicKey: string; userHandle: string; counter: number };
   newCounter: number;
 }
 
-const receiptLifetimeMs = 120_000;
+export const approvalReceiptLifetimeMs = 120_000;
 
 /** Commit the same challenge and credential snapshot used by the verifier. */
 export async function issueApprovalReceipt(
@@ -34,7 +34,7 @@ export async function issueApprovalReceipt(
      ON CONFLICT DO NOTHING
      RETURNING jti`,
   ).bind(
-    jti, nowMs, nowMs + receiptLifetimeMs, newCounter,
+    jti, nowMs, nowMs + approvalReceiptLifetimeMs, newCounter,
     challenge.id, challenge.nonce, challenge.actionHash, challenge.audience,
     credential.id, credential.publicKey, credential.userHandle, credential.counter,
   ).first<{ jti: string }>();
