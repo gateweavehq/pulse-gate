@@ -34,3 +34,7 @@ Auto (low) → passkey (medium) → passkey + live presence (irreversible).
 - One framework adapter + MCP elicitation first; SDK matrix later.
 - Sentry metrics from day one: latency, rejection rate, cost per approval.
 - Privacy one-pager + consent text before launch.
+
+## Stripe test-mode demo
+Demo agent creates a Stripe test PaymentIntent; PulseGate approval gates
+confirmation. No live keys, test cards only, amount bound in action hash.
