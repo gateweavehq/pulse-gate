@@ -47,3 +47,51 @@ test("main backs off after three failures, resumes normal polling and stops on c
   t.mock.timers.tick(15000);
   assert.equal(calls, 5);
 });
+
+test("watched status uses socket updates, polls on disconnect and closes on stop", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const sockets = [];
+  class Socket {
+    constructor(url, { headers }) { this.url = url; this.headers = headers; sockets.push(this); }
+    close() { this.closed = true; this.onclose?.(); }
+    state(status) {
+      this.onmessage({ data: JSON.stringify({ type: "cf_agent_state", state: { status, token: "private" } }) });
+    }
+  }
+  const originalSocket = globalThis.WebSocket;
+  globalThis.WebSocket = Socket;
+  t.after(() => { globalThis.WebSocket = originalSocket; });
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/pending")) return Response.json([]);
+    assert.equal(JSON.parse(options.body).observeOnly, true);
+    reads++;
+    return Response.json({ status: "pending" });
+  });
+  const events = [];
+  const id = crypto.randomUUID();
+  const client = stagingClient("https://staging.test", "private-key", async () => {},
+    (...args) => events.push(args));
+  t.after(client.stop);
+  client.watch(id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sockets[0].url.href, "wss://staging.test/staging/agents/approval-live/" + id);
+  assert.equal(sockets[0].headers.Authorization, "Bearer private-key");
+  sockets[0].state("approved");
+  assert.deepEqual(events.at(-1), [id, "approved"]);
+  t.mock.timers.tick(2000);
+  assert.equal(reads, 1);
+  sockets[0].close();
+  t.mock.timers.tick(2000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  assert.equal(sockets.length, 2);
+  client.watch(null);
+  assert.equal(sockets[1].closed, true);
+  client.watch(id);
+  client.stop();
+  assert.equal(sockets[2].closed, true);
+  t.mock.timers.tick(15000);
+  assert.equal(sockets.length, 3);
+  assert.ok(!JSON.stringify(events).includes("private"));
+});

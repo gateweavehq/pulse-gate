@@ -37,21 +37,14 @@ export function useStagingQueue(enabled: boolean, controller: Controller) {
   }, [enabled, proposal]);
 
   useEffect(() => {
-    if (!proposal || status !== "pending") return;
-    let live = true;
-    async function check(p: StagingProposal) {
-      let state: ProposalStatus;
-      try { state = (await window.pulsegate.status(p.id)).status; }
-      catch { state = Date.now() >= p.expiresAt ? "expired" : "pending"; }
-      if (live && state !== "pending") {
+    if (!proposal) return;
+    return window.pulsegate.watchStatus(proposal.id, state => {
+      if (state !== "pending") {
         controller.close();
         setStatus(state);
       }
-    }
-    void check(proposal);
-    const timer = setInterval(() => void check(proposal), 2000);
-    return () => { live = false; clearInterval(timer); };
-  }, [controller, proposal, status]);
+    });
+  }, [controller, proposal]);
   useEffect(() => {
     if (status === "pending") return;
     const timer = setTimeout(dismiss, 2500);

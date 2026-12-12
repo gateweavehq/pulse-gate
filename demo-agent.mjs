@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import live from "./shared/live.cjs";
 import { actionHash } from "./shared/action.mjs";
 
 export function parseAction(argv) {
@@ -20,15 +21,41 @@ export function parseAction(argv) {
   return { tool: "payments.send", args: { currency: "EUR", amountMinor, recipient } };
 }
 
-export async function simulate(action, post, wait = sleep, log = console.log) {
+function waitForChange(connect, id, deadline) {
+  return new Promise(resolve => {
+    let socket;
+    try { socket = connect(id); } catch { resolve(); return; }
+    let timer = setTimeout(finish, Math.min(8000, deadline - Date.now()));
+    function finish(status) {
+      clearTimeout(timer);
+      socket.onmessage = socket.onclose = socket.onerror = null;
+      socket.close();
+      resolve(status);
+    }
+    socket.onclose = socket.onerror = () => finish();
+    socket.onmessage = event => {
+      const status = live.liveStatus(event.data);
+      if (status === "pending") {
+        clearTimeout(timer);
+        timer = setTimeout(finish, Math.max(0, deadline - Date.now()));
+      } else if (status) finish(status);
+    };
+  });
+}
+
+export async function simulate(action, post, wait = sleep, log = console.log, connect) {
   const deadline = Date.now() + 300_000;
   const { id, digest, summary, approvalUrl } = await post("propose", action);
   if (await actionHash(action.tool, action.args) !== digest) throw new Error("Proposed action digest mismatch");
   log(summary);
   log(approvalUrl);
+  const change = connect && await waitForChange(connect, id, deadline);
+  if (change && change !== "approved") { log(change); return; }
+  let claimNow = change === "approved";
   while (Date.now() < deadline) {
-    await wait(Math.min(2000, deadline - Date.now()));
+    if (!claimNow) await wait(Math.min(2000, deadline - Date.now()));
     if (Date.now() >= deadline) break;
+    claimNow = false;
     const { status, token } = await post("status", { id });
     if (status === "pending") continue;
     if (status === "approved" && token) {
@@ -60,7 +87,7 @@ async function main() {
       });
       if (!response.ok) throw new Error(`Staging ${route} failed (HTTP ${response.status})`);
       return response.json();
-    });
+    }, sleep, console.log, id => live.openLive(origin.origin, key, id));
   }
   const action = {
     tool: "payments.send",

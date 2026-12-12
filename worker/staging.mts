@@ -1,12 +1,16 @@
-import { timingSafeEqual } from "node:crypto";
+import { getAgentByName, routeAgentRequest } from "agents";
+import { createHash, timingSafeEqual } from "node:crypto";
 import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { base64url, importJWK, type JWK } from "jose";
+import { ApprovalLive, type LiveState } from "./live.mjs";
 import { approveWithPasskey, redeemSignedApproval } from "./approval.mjs";
 import { isTopLevelPasskeyResponse } from "./passkeys.js";
 import { actionHash, canonicalJSON } from "../shared/action.mjs";
+
+export { ApprovalLive };
 
 interface Statement {
   bind(...values: (string | number)[]): Statement;
@@ -16,6 +20,7 @@ interface Statement {
 }
 interface WriteResult { success: boolean; meta: { changes: number } }
 interface Env {
+  ApprovalLive: DurableObjectNamespace<ApprovalLive>;
   DB: { prepare(sql: string): Statement; batch(statements: Statement[]): Promise<WriteResult[]> };
   STAGING_ENABLED?: string;
   STAGING_ORIGIN: string;
@@ -93,9 +98,48 @@ async function readBody(request: Request): Promise<Record<string, unknown> | Res
     ? body : json({ error: "invalid_request" }, 400);
 }
 
+async function publish(env: Env, status: LiveState["status"], id: string, byChallenge = false) {
+  try {
+    const column = byChallenge ? "challenge_id" : "id";
+    const row = await env.DB.prepare(`SELECT id, summary, expires_at FROM staging_proposals WHERE ${column} = ?`)
+      .bind(id).first<Pick<Proposal, "id" | "summary" | "expires_at">>();
+    if (!row) return;
+    const live = await getAgentByName(env.ApprovalLive, row.id);
+    await live.publish({ status, summary: row.summary, expiresAt: row.expires_at, updatedAt: Date.now() });
+    if (status === "pending") await live.expireAt(row.expires_at);
+  } catch {
+    console.count("staging live publish failure");
+  }
+}
+
+async function routeLive(request: Request, env: Env, url: URL) {
+  // URL.search is empty even when the request target ends in a bare question mark.
+  if (request.url.includes("?")) return json({ error: "invalid_request" }, 400);
+  const missing = () => json({ error: "not_found" }, 404);
+  const response = await routeAgentRequest(request, env, {
+    prefix: "staging/agents",
+    onBeforeRequest: missing,
+    async onBeforeConnect(_request, route) {
+      if (route.className !== "ApprovalLive" || request.method !== "GET"
+        || url.pathname !== "/staging/agents/approval-live/" + route.name) return missing();
+      const offered = request.headers.get("authorization") ?? "";
+      const hash = (value: string) => createHash("sha256").update(value).digest();
+      const key = env.STAGING_AGENT_KEY;
+      if (url.origin !== env.STAGING_ORIGIN || !key || key.length < 32 || !timingSafeEqual(hash(offered), hash(`Bearer ${key}`))) {
+        return json({ error: "unauthorized" }, 401);
+      }
+      if (!await env.DB.prepare("SELECT id FROM staging_proposals WHERE id = ?").bind(route.name).first()) return missing();
+    },
+  });
+  return !response || response.status === 400 ? missing() : response;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (env.STAGING_ENABLED === "true" && url.pathname.startsWith("/staging/agents/")) {
+      return routeLive(request, env, url);
+    }
     if (env.STAGING_ENABLED !== "true" || !url.pathname.startsWith("/staging/api/")) {
       return json({ error: "not_found" }, 404);
     }
@@ -132,8 +176,9 @@ export default {
             SELECT ?, ?, ?, ?, ?, 'pending', ?, ? WHERE
             (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 20`)
             .bind(id, "payments.send", canonicalJSON(args), digest, summary, now, now + 300_000, now).run();
-          return changed(result) ? json({ id, digest, summary, approvalUrl: approvalUrl(id) })
-            : json({ error: "too_many_pending" }, 409);
+          if (!changed(result)) return json({ error: "too_many_pending" }, 409);
+          await publish(env, "pending", id);
+          return json({ id, digest, summary, approvalUrl: approvalUrl(id) });
         }
         case "/staging/api/agent/pending": {
           const { results } = await db.prepare(`SELECT id, tool, args_json, action_hash, summary, expires_at
@@ -246,7 +291,9 @@ export default {
           const stored = await db.prepare(`UPDATE staging_proposals SET status = 'approved', token = ?
             WHERE id = ? AND challenge_id = ? AND action_hash = ? AND status = 'pending'`)
             .bind(token, proposalId, id, digest).run();
-          return changed(stored) ? json({ approved: true }) : unavailable();
+          if (!changed(stored)) return unavailable();
+          await publish(env, "approved", proposalId);
+          return json({ approved: true });
         }
         case "/staging/api/approval/reject": {
           // Success is the returned row: D1 counts the proposal trigger's write in meta.changes.
@@ -256,6 +303,7 @@ export default {
                 AND (p.action_hash <> challenges.action_hash OR p.status <> 'pending'))
             RETURNING id`)
             .bind(field(body.id), audience, Date.now()).first<{ id: string }>();
+          if (rejected) await publish(env, "rejected", rejected.id, true);
           return rejected ? json({ rejected: true }) : json({ error: "approval_unavailable" }, 409);
         }
         case "/staging/api/agent/redeem":
@@ -275,6 +323,7 @@ export default {
           const publicKey = await importJWK({ kty, crv, x } as JWK, "Ed25519");
           if (publicKey instanceof Uint8Array || publicKey.type !== "public") return json({ error: "staging_unavailable" }, 503);
           const used = await redeemSignedApproval(db, field(body.token), { audience, actionHash: digest }, { ...keyConfig, publicKey });
+          if (used && url.pathname.includes("/agent/")) await publish(env, "redeemed", field(body.id));
           return used ? json({ simulated: true }) : json({ error: "receipt_refused" }, 409);
         }
         default:
