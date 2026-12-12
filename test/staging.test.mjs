@@ -5,8 +5,17 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { isoCBOR } from "@simplewebauthn/server/helpers";
 import { exportJWK, generateKeyPair } from "jose";
-import staging from "../dist/worker/staging.mjs";
+import { registerHooks } from "node:module";
 import { actionHash } from "../shared/action.mjs";
+
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    return specifier === "agents" ? { url: new URL("./fixtures/agent.mjs", import.meta.url).href, shortCircuit: true }
+      : next(specifier, context);
+  },
+});
+const { default: staging, ApprovalLive } = await import("../dist/worker/staging.mjs");
+hooks.deregister();
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/passkey.json", import.meta.url)));
 const { origin, rpID, credential } = fixture;
@@ -58,7 +67,21 @@ async function setup(t) {
     },
   };
   const { privateKey } = await generateKeyPair("Ed25519", { extractable: true });
+  const publications = [];
+  const binding = {
+    idFromName: id => id,
+    get: id => ({
+      __unsafe_ensureInitialized() {},
+      publish(state) { publications.push({ id, state }); },
+      expireAt() {},
+      fetch(req) {
+        assert.equal(new URL(req.url).search, "");
+        return new Response("connected");
+      },
+    }),
+  };
   const env = {
+    ApprovalLive: binding,
     DB, STAGING_ENABLED: "true", STAGING_ORIGIN: origin, STAGING_ACCESS_KEY: "a".repeat(40),
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
@@ -77,7 +100,7 @@ async function setup(t) {
       .run(credential.id, handle, credential.publicKey, credential.counter, revoked);
   }
   const agent = (route, body = {}) => request("agent/" + route, { body, key: env.STAGING_AGENT_KEY, headerOrigin: null });
-  return { sql, env, request, seedPasskey, agent };
+  return { sql, env, request, seedPasskey, agent, publications };
 }
 
 async function ok(response) {
@@ -310,19 +333,21 @@ async function startProposal(t) {
 }
 
 test("only an expired pending challenge can be replaced and rejection publishes no token", async t => {
-  const { sql, agent, request, id, challenge, start } = await startProposal(t);
+  const { sql, agent, request, id, challenge, start, publications } = await startProposal(t);
   await refused(await start(), 409, "approval_unavailable");
   sql.prepare("UPDATE challenges SET expires_at = 0 WHERE id = ?").run(challenge.id);
   const replacement = await ok(await start());
   await refused(await request("approval/reject", { body: { id: challenge.id } }), 409, "approval_unavailable");
   await ok(await request("approval/reject", { body: { id: replacement.id } }));
   const status = await ok(await agent("status", { id }));
+  assert.deepEqual(publications.map(p => [p.id, p.state.status]), [[id, "pending"], [id, "rejected"]]);
   assert.deepEqual(status, { status: "rejected", expiresAt: status.expiresAt });
 });
 
-async function approveProposal(t) {
+async function approveProposal(t, beforeFinish) {
   const context = await startProposal(t);
   const { sql, request, challenge } = context;
+  beforeFinish?.(context);
   const fixtureAssertion = fixture.withVerification;
   sql.prepare("UPDATE challenges SET nonce = ? WHERE id = ?").run(fixtureAssertion.challenge, challenge.id);
   const assertion = structuredClone(fixtureAssertion.response);
@@ -347,11 +372,85 @@ test("only one status reader claims the approved token", async t => {
 });
 
 test("redemption binds the executor's amount and consumes the receipt once", async t => {
-  const { agent, id } = await approveProposal(t);
+  const { agent, id, publications } = await approveProposal(t);
   const { token } = await ok(await agent("status", { id }));
   const redeem = args => agent("redeem", { id, token, tool: payment.tool, args });
   await refused(await redeem({ ...payment.args, amountMinor: 1235 }), 409, "receipt_refused");
   assert.deepEqual(await ok(await redeem(payment.args)), { simulated: true });
   await refused(await redeem(payment.args), 409, "receipt_refused");
   assert.equal((await ok(await agent("status", { id }))).status, "redeemed");
+  assert.deepEqual(publications.map(p => [p.id, p.state.status]), [[id, "pending"], [id, "approved"], [id, "redeemed"]]);
+  for (const { state } of publications) assert.deepEqual(Object.keys(state).sort(), ["expiresAt", "status", "summary", "updatedAt"]);
+});
+
+test("a failed live publish preserves successful linked finish and token claim", async t => {
+  const { id, agent } = await approveProposal(t, ({ env }) => {
+    const get = env.ApprovalLive.get;
+    env.ApprovalLive.get = id => ({ ...get(id), publish() { throw Error("unavailable"); } });
+  });
+  assert.equal(typeof (await ok(await agent("status", { id }))).token, "string");
+});
+
+test("socket rejects query strings before forwarding", async t => {
+  const { env, agent } = await setup(t);
+  const { id } = await ok(await agent("propose", payment));
+  const url = origin + "/staging/agents/approval-live/" + id;
+  for (const [query, headers] of [
+    ["?key=" + env.STAGING_AGENT_KEY, {}],
+    ["?unrelated=1", { Authorization: "Bearer " + env.STAGING_AGENT_KEY }],
+    ["?", { Authorization: "Bearer " + env.STAGING_AGENT_KEY }],
+  ]) {
+    const response = await staging.fetch(new Request(url + query, { headers: { Upgrade: "websocket", ...headers } }), env);
+    await refused(response, 400, "invalid_request");
+  }
+});
+
+test("socket requires the agent key and an existing proposal", async t => {
+  const { env, agent } = await setup(t);
+  const { id } = await ok(await agent("propose", payment));
+  const connect = (name, key, upgrade = true) => staging.fetch(new Request(
+    origin + "/staging/agents/approval-live/" + name,
+    { headers: { ...(upgrade && { Upgrade: "websocket" }), ...(key && { Authorization: "Bearer " + key }) } }), env);
+  for (const key of [undefined, "x".repeat(40)]) await refused(await connect(id, key), 401, "unauthorized");
+  await refused(await connect("missing", env.STAGING_AGENT_KEY), 404, "not_found");
+  await refused(await connect(id, env.STAGING_AGENT_KEY, false), 404, "not_found");
+  await refused(await connect(id + "/extra", env.STAGING_AGENT_KEY), 404, "not_found");
+  assert.equal(await (await connect(id, env.STAGING_AGENT_KEY)).text(), "connected");
+});
+
+const initial = { status: "pending", summary: "test", expiresAt: 1234, updatedAt: 1000 };
+
+test("public state contains only the status, summary and timestamps", () => {
+  const live = new ApprovalLive();
+  live.publish({ ...initial, token: "private", args: {}, digest: "private" });
+  assert.deepEqual(live.state, initial);
+});
+
+test("live state accepts only forward proposal transitions", () => {
+  const transitions = { pending: ["approved", "rejected", "expired"], approved: ["redeemed", "expired"],
+    redeemed: [], expired: [], rejected: [] };
+  for (const [from, allowed] of Object.entries(transitions)) {
+    for (const status of Object.keys(transitions)) {
+      const live = new ApprovalLive();
+      live.state = { ...initial, status: from };
+      const previous = live.state;
+      const next = { ...initial, status, updatedAt: 1100 };
+      live.publish(next);
+      assert.deepEqual(live.state, allowed.includes(status) ? next : previous, from + " to " + status);
+    }
+  }
+});
+
+test("connections are readonly and only pending proposals expire at the alarm", async () => {
+  const live = new ApprovalLive();
+  assert.equal(live.shouldConnectionBeReadonly(), true);
+  assert.throws(() => live.validateStateChange(initial, {}));
+  live.publish(initial);
+  await live.expireAt(initial.expiresAt);
+  assert.ok(live.alarm.at.getTime() >= initial.expiresAt);
+  live[live.alarm.method]();
+  assert.equal(live.state.status, "expired");
+  live.state = { ...initial, status: "approved" };
+  live.expire();
+  assert.equal(live.state.status, "approved");
 });

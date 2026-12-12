@@ -8,8 +8,10 @@
   "build": { "command": "npm run build:site" },
   "assets": {
     "directory": "../site",
-    "run_worker_first": ["/staging/api/*"]
+    "run_worker_first": ["/staging/api/*", "/staging/agents/*"]
   },
+  "durable_objects": { "bindings": [{ "name": "ApprovalLive", "class_name": "ApprovalLive" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalLive"] }],
   "d1_databases": [
     {
       "binding": "DB",

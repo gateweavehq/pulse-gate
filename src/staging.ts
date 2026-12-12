@@ -1,5 +1,7 @@
 import type { StagingProposal, ProposalStatus } from "./types";
 
+import { openLive, liveStatus } from "../shared/live.cjs";
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const statuses: ProposalStatus[] = ["pending", "approved", "rejected", "redeemed", "expired"];
 
@@ -29,7 +31,8 @@ function pendingProposal(origin: string, item: unknown): StagingProposal | undef
     digest, expiresAt, approvalUrl };
 }
 
-export function stagingClient(origin: string, key: string, open: (url: string) => Promise<void>) {
+export function stagingClient(origin: string, key: string, open: (url: string) => Promise<void>,
+  notify: (id: string, status: ProposalStatus) => void = () => {}) {
   let cached: StagingProposal[] = [];
   let failures = 0;
   let stopped = false;
@@ -52,20 +55,82 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
     } catch { failures++; }
     if (!stopped) timer = setTimeout(poll, failures >= 3 ? 15000 : 3000);
   }
+  async function status(id: unknown) {
+    if (typeof id !== "string" || !uuid.test(id)) throw new Error("Invalid proposal");
+    const { status } = await post("status", { id, observeOnly: true });
+    if (!statuses.includes(status)) throw new Error("Invalid proposal status");
+    return { status: status as ProposalStatus };
+  }
+
+  let endWatch = () => {};
+  function watch(id: unknown) {
+    endWatch();
+    if (id === null || stopped) return;
+    if (typeof id !== "string" || !uuid.test(id)) throw new Error("Invalid proposal");
+    const proposalId = id;
+    const deadline = cached.find(p => p.id === id)?.expiresAt ?? Date.now() + 300_000;
+    let active = true;
+    let synced = false;
+    let socket: WebSocket | undefined;
+    let retry: ReturnType<typeof setTimeout>;
+    let backoff = 1000;
+    let version = 0;
+    let reading = false;
+
+    async function fallback() {
+      if (reading || (synced && Date.now() < deadline)) return;
+      reading = true;
+      const before = version;
+      let value: ProposalStatus;
+      try { value = (await status(proposalId)).status; }
+      catch { if (Date.now() < deadline) return; value = "expired"; }
+      finally { reading = false; }
+      if (active && version === before) notify(proposalId, value);
+    }
+    function reconnect() {
+      synced = false;
+      retry = setTimeout(connect, backoff);
+      backoff = Math.min(15000, backoff * 2);
+    }
+    function connect() {
+      let ws: WebSocket;
+      try { ws = openLive(origin, key, proposalId); }
+      catch { reconnect(); return; }
+      socket = ws;
+      ws.onmessage = event => {
+        if (!active || ws !== socket) return;
+        const value = liveStatus(event.data);
+        if (!value) return;
+        synced = true;
+        version++;
+        backoff = 1000;
+        notify(proposalId, value);
+      };
+      ws.onerror = () => ws.close();
+      ws.onclose = () => {
+        if (active && ws === socket) reconnect();
+      };
+    }
+    connect();
+    void fallback();
+    const interval = setInterval(() => void fallback(), 2000);
+    endWatch = () => {
+      active = false;
+      clearTimeout(retry);
+      clearInterval(interval);
+      socket?.close();
+      endWatch = () => {};
+    };
+  }
   void poll();
   return {
     pending: () => cached.filter(p => p.expiresAt > Date.now()),
-    async status(id: unknown) {
-      if (typeof id !== "string" || !uuid.test(id)) throw new Error("Invalid proposal");
-      const { status } = await post("status", { id, observeOnly: true });
-      if (!statuses.includes(status)) throw new Error("Invalid proposal status");
-      return { status: status as ProposalStatus };
-    },
+    status, watch,
     async openApproval(id: unknown) {
       const p = cached.find(p => p.id === id);
       if (!p || p.expiresAt <= Date.now() || !validApproval(origin, id, p.approvalUrl)) throw new Error("Invalid approval link");
       await open(p.approvalUrl);
     },
-    stop() { stopped = true; clearTimeout(timer); abort.abort(); },
+    stop() { stopped = true; endWatch(); clearTimeout(timer); abort.abort(); },
   };
 }

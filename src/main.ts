@@ -76,8 +76,9 @@ function createWindow(): void {
     record, staging: Boolean(origin && agentKey),
   }));
   if (origin && agentKey) {
-    const client = stagingClient(origin, agentKey, url => shell.openExternal(url));
-    for (const method of ["pending", "status", "openApproval"] as const) {
+    const client = stagingClient(origin, agentKey, url => shell.openExternal(url),
+      (id, status) => wc.send("pulsegate:status", id, status));
+    for (const method of ["pending", "status", "watch", "openApproval"] as const) {
       wc.ipc.handle("pulsegate:" + method, (event, id: unknown) => {
         if (event.senderFrame !== wc.mainFrame || event.senderFrame?.url !== page) throw new Error("Invalid caller");
         return client[method](id);

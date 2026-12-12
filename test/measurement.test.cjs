@@ -272,6 +272,17 @@ test("Windows chrome removes the menu, main keeps the key private and enforces a
   const list = await config.get("pulsegate:pending")(event);
   assert.deepEqual(list, [pending]);
   messages.push(list, await config.get("pulsegate:status")(event, proposalId));
+  const originalSocket = globalThis.WebSocket;
+  let socket;
+  globalThis.WebSocket = class {
+    constructor() { socket = this; }
+    close() {}
+  };
+  t.after(() => { globalThis.WebSocket = originalSocket; });
+  await config.get("pulsegate:watch")(event, proposalId);
+  socket.onmessage({ data: JSON.stringify({ type: "cf_agent_state", state: { status: "approved", token: "private-receipt" } }) });
+  assert.deepEqual(messages.at(-1), ["pulsegate:status", proposalId, "approved"]);
+  await config.get("pulsegate:watch")(event, null);
   const open = id => config.get("pulsegate:openApproval")(event, id);
   for (const invalid of [foreign.id, wrongPath.id, "invalid"]) await assert.rejects(open(invalid));
   await open(proposalId);

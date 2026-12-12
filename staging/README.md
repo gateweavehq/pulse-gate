@@ -85,3 +85,16 @@ receipt cannot authorize another action. Submit a fresh proposal in that
 case, or if the executor loses the first token response. Rejection and
 redemption update the linked proposal in the same database statement via
 migration 0005 triggers.
+
+### Hosted deploy
+
+Add the binding and append the SQLite migration in the external hosted Wrangler config. Preserve earlier migration entries. Include the socket route in the existing Worker-first asset routes.
+
+```jsonc
+"durable_objects": { "bindings": [{ "name": "ApprovalLive", "class_name": "ApprovalLive" }] },
+"migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalLive"] }],
+"assets": {
+  // Keep the hosted asset directory and any other existing routes.
+  "run_worker_first": ["/staging/api/*", "/staging/agents/*"]
+}
+```

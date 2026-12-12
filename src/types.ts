@@ -65,6 +65,7 @@ declare global {
       config(): Promise<{ realAvailable: boolean; record?: boolean; staging?: boolean }>;
       pending(): Promise<StagingProposal[]>;
       status(id: string): Promise<{ status: ProposalStatus }>;
+      watchStatus(id: string, update: (status: ProposalStatus) => void): () => void;
       openApproval(id: string): Promise<void>;
       saveRecording?(session: string, name: string, bytes: Uint8Array): Promise<void>;
     };
