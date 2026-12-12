@@ -42,7 +42,7 @@ const fmt = (value: number | null, digits: number) => value === null ? "—" : v
 const debug = {
   startedAt: 0, frames: 0, fps: 0, resolution: "—", status: "—", code: null as number | null,
   pulse: null as number | null, breath: null as number | null, lastSample: 0, log: [] as string[],
-  timer: undefined as ReturnType<typeof setInterval> | undefined, counting: false, frameCallback: 0,
+  timer: undefined as ReturnType<typeof setInterval> | undefined, counting: false, frameCallback: 0, note: "",
 };
 
 function debugLog(message: string): void {
@@ -167,7 +167,7 @@ function attachPreview(stream: MediaStream): void {
 
 function debugStart(): void {
   Object.assign(debug, { startedAt: Date.now(), frames: 0, fps: 0, resolution: "—", status: "—", code: null,
-    pulse: null, breath: null, lastSample: 0, log: [], counting: false });
+    pulse: null, breath: null, lastSample: 0, log: [], counting: false, note: "" });
   $("debug").hidden = false;
   clearInterval(debug.timer);
   debug.timer = setInterval(renderDebug, 500);
@@ -233,6 +233,10 @@ function debugSample(s: SignalSample): void {
   debug.lastSample = Date.now();
   rec?.samples.push({ t: Date.now() - debug.startedAt, code: s.validationCode ?? null, status: s.status,
     pulse: s.pulseBpm, breath: s.breathRate });
+  if (s.note && s.note !== debug.note) {
+    debug.note = s.note;
+    debugLog(`auto: ${s.note}`);
+  }
   if (s.status && s.status !== debug.status) {
     debug.status = s.status;
     debugLog(`sdk ${s.status}`);

@@ -1,5 +1,6 @@
 import type { RealSignal, SignalSample } from "./types";
 import { type AutoFrame, createAutoFrame } from "./autoframe";
+import { createTuner, loadTuning, saveTuning } from "./adaptive";
 
 // These entry points are browser-safe. The package root imports native FFI.
 const { SmartSpectraSDK, MetricType, ValidationCode, ProcessingStatus } = require("@smartspectra/node-sdk/renderer");
@@ -19,6 +20,8 @@ window.createRealSignal = (): RealSignal => {
   let stopped = false;
   let stream: MediaStream | undefined;
   let frame: AutoFrame | undefined;
+  let tuner: ReturnType<typeof createTuner> | undefined;
+  let camera = "default";
   return {
     async start(onSample, onError, onStream) {
       const sample: SignalSample = {
@@ -34,6 +37,7 @@ window.createRealSignal = (): RealSignal => {
         const name = nameOf(ValidationCode, code);
         sample.validation = name ? `${name} (${code})` : String(code);
         sample.validationCode = code;
+        tuner?.observe(code);
         if (code === ValidationCode?.kNoFaceFound) sample.landmarks = undefined;
         frame?.update(sample.landmarks, code);
         publish();
@@ -45,7 +49,12 @@ window.createRealSignal = (): RealSignal => {
       sdk.on("metrics", (bytes: Uint8Array) => {
         try {
           const metrics = decodeMetrics(bytes);
+          const hadPulse = sample.pulseBpm !== null;
           sample.pulseBpm = metrics.cardio?.pulseRate?.at(-1)?.value ?? sample.pulseBpm;
+          if (!hadPulse && sample.pulseBpm !== null && tuner) {
+            saveTuning(camera, tuner.tuning); // Remember what worked for this camera.
+            sample.note = `pulse found: saved settings for this camera (gain ${tuner.tuning.gain}, min fps ${tuner.tuning.minFps || "any"})`;
+          }
           sample.breathRate = metrics.breathing?.rate?.at(-1)?.value ?? sample.breathRate;
           const latest = metrics.face?.landmarks?.at(-1);
           if (latest) {
@@ -71,6 +80,19 @@ window.createRealSignal = (): RealSignal => {
       }
       // The SDK and the preview see the auto-framed crop when the browser supports it.
       frame = typeof createAutoFrame === "function" ? createAutoFrame(stream) : undefined;
+      const track = stream.getVideoTracks?.()[0];
+      camera = (track?.label || "default").replace(/[^\w .()-]/g, "").slice(0, 80);
+      if (typeof createTuner === "function") {
+        const applyTuning = (tuning: { gain: number; minFps: number }, note: string) => {
+          frame?.setGain(tuning.gain);
+          if (tuning.minFps) void track?.applyConstraints?.({ frameRate: { min: tuning.minFps, ideal: 30 } }).catch(() => {});
+          sample.note = note;
+          publish();
+        };
+        const start = loadTuning(camera);
+        tuner = createTuner(start, applyTuning);
+        if (start.gain !== 1 || start.minFps) applyTuning(start, `starting with saved settings for this camera (gain ${start.gain}, min fps ${start.minFps || "any"})`);
+      }
       const measured = frame?.stream ?? stream;
       onStream?.(measured);
       sdk.useMediaStream(measured);

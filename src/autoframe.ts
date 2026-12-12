@@ -9,6 +9,8 @@ export interface AutoFrame {
   stream: MediaStream;
   /** Landmarks in framed-stream pixels and the current validation code. */
   update(points: [number, number][] | undefined, code: number | null): void;
+  /** Digital brightness gain applied to the framed image (1 = unchanged). */
+  setGain(gain: number): void;
   stop(): void;
 }
 
@@ -65,6 +67,7 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
   let locked = false;
   let stopped = false;
   let handle = 0;
+  let gain = 1;
 
   const draw = () => {
     if (stopped) return;
@@ -76,6 +79,7 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
       crop.x += (target.x - crop.x) * EASE;
       crop.y += (target.y - crop.y) * EASE;
       crop.w += (target.w - crop.w) * EASE;
+      ctx.filter = gain === 1 ? "none" : `brightness(${gain})`;
       ctx.drawImage(video, crop.x, crop.y, crop.w, crop.w * ASPECT, 0, 0, OUT_W, OUT_H);
     }
     handle = typeof video.requestVideoFrameCallback === "function"
@@ -110,6 +114,9 @@ export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
       const next = targetCrop(sw, sh, face);
       if (!target || Math.abs(next.x - target.x) > DEADBAND * target.w || Math.abs(next.y - target.y) > DEADBAND * target.w
         || Math.abs(next.w - target.w) > DEADBAND * target.w) target = next;
+    },
+    setGain(next) {
+      gain = Math.min(2.5, Math.max(0.6, next));
     },
     stop() {
       stopped = true;

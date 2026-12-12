@@ -13,6 +13,8 @@ export interface SignalSample {
   validationCode?: number | null;
   /** SDK processing status name, e.g. "kRunning" */
   status?: string;
+  /** latest self-tuning action, shown in the debug log */
+  note?: string;
   /** latest face landmark points in input-frame pixels */
   landmarks?: [number, number][];
   ts: number;
