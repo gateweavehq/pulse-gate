@@ -2,61 +2,46 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PulseGate approval demo</title>
-  <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
-    * { box-sizing: border-box; }
-    body { margin: 0; padding: clamp(16px, 5vw, 48px); background: #0a0f0d; color: #e8f5ee; }
-    main { max-width: 640px; margin: auto; }
-    img { display: block; width: min(230px, 100%); height: auto; }
-    h1 { margin: 24px 0 8px; line-height: 1.15; font-size: clamp(2rem, 6vw, 3rem); }
-    p { margin: 0; line-height: 1.55; }
-    .intro, dt { color: #a7c3b0; }
-    section { background: #101713; border: 1px solid #2d4035; border-radius: 16px; padding: clamp(16px, 4vw, 24px); margin-top: 24px; }
-    h2 { margin: 0; font-size: 1.15rem; }
-    dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 16px; margin: 20px 0; }
-    dt { font-size: .875rem; }
-    dd { margin: 4px 0 0; font-weight: 650; overflow-wrap: anywhere; }
-    .status { padding: 12px; border-radius: 8px; background: #19241d; color: #ffe0a2; }
-    .status[data-state="approved"] { color: #86ffb7; }
-    .status[data-state="rejected"] { color: #ffb8b8; }
-    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
-    button { flex: 1 1 150px; min-height: 44px; padding: 10px 14px; border: 1px solid #689a7b; border-radius: 8px; background: transparent; color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
-    #approve { border-color: #22ff88; background: #22ff88; color: #04120a; }
-    button:focus-visible { outline: 2px solid #e8f5ee; outline-offset: 3px; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>PulseGate by Gateweave</title>
+  <link rel="icon" href="/logo-light.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/example.js"></script>
 </head>
 <body>
+  <header class="mast"><span class="brand"><img src="/logo-light.svg" width="32" height="32" alt="">PulseGate</span></header>
   <main>
-    <img src="../logo-wordmark.svg" alt="PulseGate" width="230">
-    <h1>Agent approval demo</h1>
-    <p class="intro">Try a simulated decision. This demo sends no payment and uses no camera or passkey.</p>
-    <section aria-labelledby="request-title">
-      <h2 id="request-title">Example payment request</h2>
-      <dl>
-        <div><dt>Amount</dt><dd>€4,900</dd></div>
-        <div><dt>Recipient</dt><dd>vendor@gateweave.com</dd></div>
-      </dl>
-      <p class="status" id="state" role="status">Waiting for a simulated decision.</p>
+    <div class="hero">
+      <h1>Agents propose. <span>A live human approves.</span></h1>
+      <p>An AI agent asks before taking an irreversible action. You see the exact action, prove your presence on the desktop companion and approve with a passkey. The agent receives a short-lived, single-use receipt bound to that exact action.</p>
+    </div>
+    <section class="request" aria-labelledby="request-title">
+      <p class="caption">Example — nothing is sent</p>
+      <h2 id="request-title">Send €4,900.00 to vendor@gateweave.com</h2>
       <div class="actions">
-        <button id="approve" type="button">Simulate approval</button>
-        <button id="reject" type="button">Simulate rejection</button>
+        <button id="reject">Reject</button>
+        <button id="approve" class="approve">Approve</button>
       </div>
+      <p id="state" role="status">Waiting for your decision.</p>
+    </section>
+    <section class="section">
+      <h2>How it works</h2>
+      <ol class="steps">
+        <li><strong>Propose</strong><span>The agent submits the action and its exact arguments.</span></li>
+        <li><strong>Present</strong><span>Review the request and prove you’re present on the companion.</span></li>
+        <li><strong>Approve</strong><span>Confirm with your passkey, or reject the request.</span></li>
+        <li><strong>Redeem</strong><span>The agent uses the receipt to run the approved action once.</span></li>
+      </ol>
+    </section>
+    <section class="section">
+      <h2>What the receipt guarantees</h2>
+      <p>Each receipt is bound to the action digest and its executor. It expires within 120 seconds and can be redeemed once. If the amount or recipient changes, redemption is refused.</p>
+    </section>
+    <section class="section">
+      <h2>Status</h2>
+      <p>The approval service runs in private staging. Public approvals are not open yet. The desktop companion and passkey flow are in testing.</p>
     </section>
   </main>
-  <script>
-    const state = document.getElementById("state");
-
-    document.getElementById("approve").addEventListener("click", () => {
-      state.dataset.state = "approved";
-      state.textContent = "Simulated approval: the agent could proceed.";
-    });
-
-    document.getElementById("reject").addEventListener("click", () => {
-      state.dataset.state = "rejected";
-      state.textContent = "Simulated rejection: the agent would stop.";
-    });
-  </script>
+  <footer>PulseGate by Gateweave <a href="https://github.com/gateweavehq/pulse-gate">GitHub repository</a></footer>
 </body>
 </html>

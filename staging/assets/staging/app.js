@@ -1,6 +1,6 @@
 const byId = id => document.getElementById(id);
 const credentialStorageKey = "pulsegate.staging.credential";
-const buttons = ["enroll", "begin", "approve", "reject", "redeem"].map(byId);
+const buttons = ["enroll", "begin", "approve", "reject", "redeem", "again", "replace"].map(byId);
 const messages = {
   unauthorized: "Check your staging access key.",
   enroll_passkey_first: "This passkey is no longer registered here. Register a passkey to continue.",
@@ -15,6 +15,14 @@ let reviewed;
 let credentialId = readCredential();
 let proposal;
 let token;
+let countdown;
+let busy = false;
+
+function announce(message) {
+  const status = byId("status");
+  status.textContent = message;
+  status.focus();
+}
 
 function readCredential() {
   try {
@@ -36,14 +44,29 @@ function rememberCredential(id) {
 }
 
 async function api(endpoint, body) {
-  const response = await fetch("/staging/api/" + endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer " + byId("access-key").value },
-    body: JSON.stringify(body),
-  });
-  const result = await response.json();
+  let response, result;
+  try {
+    response = await fetch("/staging/api/" + endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + byId("access-key").value },
+      body: JSON.stringify(body),
+    });
+    result = await response.json();
+  } catch {
+    throw new Error("Could not reach staging. Check your connection and try again.");
+  }
   if (!response.ok) {
+    if (result.error === "approval_unavailable") proposal = undefined;
+    if (result.error === "receipt_refused") token = undefined;
+    if (result.error === "unauthorized") {
+      byId("access").hidden = false;
+      byId("review").hidden = true;
+      byId("enrollment").hidden = true;
+      reviewed = proposal = token = undefined;
+      clearInterval(countdown);
+    }
     if (result.error === "enroll_passkey_first") {
+      byId("enrollment").hidden = false;
       rememberCredential(undefined);
       proposal = token = undefined;
       byId("review").hidden = true;
@@ -53,29 +76,49 @@ async function api(endpoint, body) {
   return result;
 }
 
-function updateControls(busy = false) {
+function updateControls() {
+  const pending = proposalId ? reviewed?.status === "pending" : Boolean(proposal);
   buttons.forEach(button => { button.disabled = busy; });
-  if (busy) return;
-  byId("begin").disabled = !(credentialId || proposalId);
-  byId("approve").disabled = proposalId ? !credentialId || reviewed?.status !== "pending" : !proposal;
-  byId("reject").disabled = proposalId ? !credentialId || reviewed?.status !== "pending" : !proposal;
-  byId("redeem").disabled = !token;
+  for (const id of ["approve", "reject"]) {
+    byId(id).hidden = !pending;
+    byId(id).disabled = busy || !credentialId || !pending;
+  }
+  byId("redeem").hidden = Boolean(proposalId) || !token;
+  byId("again").hidden = Boolean(proposalId) || byId("review").hidden || pending || Boolean(token);
+  byId("replace").hidden = !credentialId || !pending || byId("review").hidden;
 }
 
-function handle(id, callback) {
-  byId(id).addEventListener("click", async () => {
-    updateControls(true);
+function handle(id, callback, eventName = "click") {
+  byId(id).addEventListener(eventName, async event => {
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    updateControls();
     try {
       await callback();
     } catch (error) {
-      byId("status").textContent = error.name === "NotAllowedError" ? "Passkey request cancelled or timed out." : error.message;
+      if ((credentialId || proposalId) && byId("enrollment").hidden) {
+        byId("access").hidden = false;
+      }
+      const message = error.name === "NotAllowedError" ? "Passkey request cancelled or timed out."
+        : error.message;
+      announce(message);
     } finally {
+      busy = false;
       updateControls();
     }
   });
 }
 
-handle("enroll", async () => {
+byId("visibility").addEventListener("click", () => {
+  const key = byId("access-key");
+  key.type = key.type === "password" ? "text" : "password";
+  const label = key.type === "password" ? "Show" : "Hide";
+  byId("visibility").textContent = label;
+  byId("visibility").setAttribute("aria-label", label + " access key");
+});
+
+async function enroll() {
   if (!window.PublicKeyCredential?.parseCreationOptionsFromJSON || !PublicKeyCredential.parseRequestOptionsFromJSON) {
     throw new Error("Open this page in a current browser with passkey support.");
   }
@@ -83,37 +126,89 @@ handle("enroll", async () => {
   const passkey = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
   const enrollment = await api("enroll/finish", { id, response: passkey.toJSON() });
   rememberCredential(enrollment.credentialId);
+  byId("enrollment").hidden = true;
   proposal = token = undefined;
   byId("review").hidden = true;
-  if (proposalId) return review();
-  byId("status").textContent = "Passkey registered. Review the test action.";
-});
+  await begin();
+}
+handle("enroll", enroll);
+handle("replace", enroll);
+
+function updateExpiry() {
+  const seconds = Math.max(0, Math.ceil((reviewed.expiresAt - Date.now()) / 1000));
+  byId("expiry").textContent = seconds ? "Expires in " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") : "";
+  if (!seconds) {
+    clearInterval(countdown);
+    reviewed.status = "expired";
+    byId("enrollment").hidden = true;
+    updateControls();
+    announce("Expired");
+  }
+}
 
 async function review() {
   reviewed = await api("proposal", { id: proposalId });
+  clearInterval(countdown);
+  const { currency, amountMinor, recipient } = reviewed.args;
+  const amount = new Intl.NumberFormat("en-IE", { style: "currency", currency }).format(amountMinor / 100);
   byId("summary").textContent = reviewed.summary;
+  byId("consequences").textContent = amount + " will be sent to " + recipient + ". Test only — no money moves.";
   byId("details").textContent = reviewed.tool + "\n" + JSON.stringify(reviewed.args, null, 2);
+  byId("access").hidden = true;
   byId("review").hidden = false;
-  byId("status").textContent = reviewed.status === "pending"
-    ? "Test only. No money moves. " + (credentialId ? "Review the details before approving." : "Register a passkey to continue.")
-    : "Proposal " + reviewed.status + ".";
+  byId("enrollment").hidden = Boolean(credentialId) || reviewed.status !== "pending";
+  byId("expiry").textContent = "";
+  if (reviewed.status === "pending") {
+    byId("status").textContent = "";
+    if (!credentialId) byId("enroll").disabled = false;
+    byId(credentialId ? "summary" : "enroll").focus();
+    countdown = setInterval(updateExpiry, 1000);
+    updateExpiry();
+  } else {
+    const outcomes = {
+      approved: "Approved — the agent receives a single-use receipt.",
+      rejected: "Rejected",
+      expired: "Expired",
+      redeemed: "The agent ran the simulated action.",
+    };
+    announce(outcomes[reviewed.status] ?? "Proposal " + reviewed.status + ".");
+  }
 }
-handle("begin", async () => {
+
+async function begin() {
   if (proposalId) return review();
+  if (!credentialId) {
+    byId("access").hidden = true;
+    byId("enrollment").hidden = false;
+    byId("status").textContent = "";
+    byId("enroll").disabled = false;
+    byId("enroll").focus();
+    return;
+  }
   proposal = await api("approval/start", { credentialId });
   token = undefined;
+  byId("access").hidden = true;
+  byId("enrollment").hidden = true;
+  byId("arguments").hidden = true;
   byId("summary").textContent = proposal.summary;
+  byId("consequences").textContent = "€4,900.00 will be sent to vendor@gateweave.com. Test only — no money moves.";
   byId("review").hidden = false;
-  byId("status").textContent = "Review the amount and recipient before approving.";
-});
+  byId("status").textContent = "";
+  byId("summary").focus();
+}
 
+handle("access", begin, "submit");
+handle("again", begin);
 handle("approve", async () => {
+  if (!globalThis.PublicKeyCredential?.parseRequestOptionsFromJSON) {
+    throw new Error("Open this page in a current browser with passkey support.");
+  }
   if (proposalId) await startLinked();
   const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(proposal.options) });
   ({ token } = await api("approval/finish", { id: proposal.id, response: passkey.toJSON() }));
   proposal = undefined;
   if (proposalId) return review();
-  byId("status").textContent = "Passkey approved the test action. The one-time approval is ready.";
+  announce("Approved — the single-use receipt is ready.");
 });
 
 handle("reject", async () => {
@@ -121,13 +216,13 @@ handle("reject", async () => {
   await api("approval/reject", { id: proposal.id });
   proposal = token = undefined;
   if (proposalId) return review();
-  byId("status").textContent = "Rejected. The test action did not run.";
+  announce("Rejected. The test action did not run.");
 });
 
 handle("redeem", async () => {
   await api("redeem", { token });
   token = undefined;
-  byId("status").textContent = "Approval redeemed. The test action ran in simulation.";
+  announce("Approval redeemed. The test action ran in simulation.");
 });
 
 if (credentialId) {
@@ -146,5 +241,4 @@ async function startLinked() {
 if (proposalId) {
   byId("redeem").hidden = true;
   byId("intro").textContent = "Review the agent’s simulated payment. The agent can run it once after passkey approval.";
-  byId("access-key").addEventListener("change", () => byId("begin").click());
 }
