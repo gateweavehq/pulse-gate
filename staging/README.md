@@ -3,7 +3,8 @@
 The staging Worker supports one fixed, simulated payment and a dedicated
 staging D1 database. The main Worker continues to reject approval API
 requests. The staging browser uses native WebAuthn and retains the approval
-token only in page memory.
+token only in page memory. The browser remembers the registered credential
+ID so revisiting staging can reuse the same passkey.
 
 ## Local validation
 
