@@ -219,3 +219,7 @@ header :is(a, button, input, select, textarea, [tabindex], [role=button]) { -web
 }
 
 .camera[data-simulated=true] .frame { width: 100%; height: 100px; aspect-ratio: auto; }
+
+.challenge strong { display: block; font-size: 1.35rem; line-height: 1.3; }
+.challenge small { display: inline-block; margin-right: .75rem; color: var(--muted-foreground); }
+.challenge:empty { display: none; }

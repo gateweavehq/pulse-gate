@@ -1,4 +1,5 @@
 import type { GateState, RealSignal, SignalSample } from "../types";
+import { detectAction, pickPlan, type Action } from "../liveness";
 import { HINTS } from "./guidance";
 
 export interface ApprovalRequest { approval: { id: string }; input: { summary: string } }
@@ -11,6 +12,7 @@ interface Recording {
   stop(log: readonly string[], resolution: string, fps: number | null): void;
 }
 interface Sources {
+  rng?: () => number;
   mock: Pick<RealSignal, "stop"> & { start(callback: (s: SignalSample) => void): void };
   real?: () => RealSignal;
   record?: (stream: MediaStream, started: number) => Recording | undefined;
@@ -22,6 +24,7 @@ const initial = () => ({
   stream: null as MediaStream | null, code: null as number | null, status: "",
   resolution: "", fps: null as number | null, lastData: null as number | null,
   breath: null as number | null, landmarks: undefined as SignalSample["landmarks"],
+  challenge: null as Action | null, completed: [] as { action: Action; duration: number }[], promptedAt: 0, retry: false,
   wave: Array<number>(160).fill(0), log: [] as string[], wasReal: false,
 });
 export type Snapshot = ReturnType<typeof initial>;
@@ -38,6 +41,12 @@ export class Controller {
   private started = 0;
   private firstGood?: number;
   private endsAt = 0;
+  private plan?: [Action, Action];
+  private detect?: ReturnType<typeof detectAction>;
+  private stepTimer?: ReturnType<typeof setTimeout>;
+  private latestFrame: Pick<SignalSample, "landmarks" | "frameWidth"> = {};
+  private recordingLog: string[] = [];
+  private pulseReady = false;
   private pulseSince?: number;
   private lastPulseAt?: number;
   private deadline?: ReturnType<typeof setTimeout>;
@@ -59,6 +68,7 @@ export class Controller {
   }
   private log(message: string) {
     const entry = `${((Date.now() - this.started) / 1000).toFixed(1)}s  ${message}`;
+    if (this.recordEnabled) this.recordingLog.push(entry);
     this.update({ log: [entry, ...this.state.log].slice(0, 12) });
   }
   configure(config: { realAvailable: boolean; record?: boolean }) {
@@ -122,12 +132,58 @@ export class Controller {
     this.clock = setInterval(() => this.update({ remaining: Math.max(0, this.endsAt - Date.now()) }), 250);
     this.update({ phase: "verified", remaining: 60_000 });
   };
+  private prompt(retry = false) {
+    const step = this.state.completed.length;
+    const blinks = this.active?.supportsBlinking !== false;
+    if (retry || !this.plan) this.plan = pickPlan(blinks, this.sources.rng, this.plan, step);
+    const challenge = this.plan[step];
+    this.active?.holdCrop?.(challenge !== "blink-twice");
+    this.detect = detectAction(challenge, this.latestFrame);
+    this.update({ challenge, promptedAt: Date.now() - this.started, retry });
+    this.log(`Step ${step + 1} of 2${retry ? " retry" : ""}: ${challenge}`);
+    clearTimeout(this.stepTimer);
+    this.stepTimer = setTimeout(() => {
+      if (Date.now() >= this.endsAt) return this.expireMeasurement();
+      if (this.state.real) this.timeoutStep();
+      else this.completeStep();
+    }, this.state.real ? 8000 : 600);
+  }
+  private timeoutStep() {
+    this.log(`Timed out: ${this.state.challenge}`);
+    if (!this.state.retry) return this.prompt(true);
+    const notice = "Challenge not completed. Start a new check.";
+    this.finish(notice);
+    this.update({ phase: "idle", real: false, pulse: null, remaining: 0, notice, error: true });
+  }
+  private completeStep() {
+    const { challenge, completed, promptedAt } = this.state;
+    if (!challenge) return;
+    clearTimeout(this.stepTimer);
+    const duration = Date.now() - this.started - promptedAt;
+    this.log(`Completed ${challenge} in ${(duration / 1000).toFixed(1)}s`);
+    this.detect = undefined;
+    this.update({ challenge: null, completed: [...completed, { action: challenge, duration }] });
+    if (completed.length === 0) this.prompt();
+    else {
+      this.active?.holdCrop?.(false);
+      this.checkVerification();
+    }
+  }
+  private checkVerification() {
+    if (this.pulseReady && this.state.completed.length === 2 &&
+        this.lastPulseAt !== undefined && Date.now() - this.lastPulseAt <= 1500) this.verify();
+  }
   private onSample(s: SignalSample) {
     const now = Date.now();
     const code = s.validationCode ?? null;
     if (now >= this.endsAt) return this.expireMeasurement();
+    this.latestFrame = { landmarks: s.landmarks, frameWidth: s.frameWidth };
+    const detector = this.detect;
+    const turn = !!this.state.challenge && this.state.challenge !== "blink-twice";
     if (this.firstGood === undefined && code === 0) {
       this.firstGood = now;
+      if (this.active?.supportsBlinking === false) this.log("auto: SDK blinking unavailable, using turn prompts");
+      this.prompt();
       this.endsAt = measurementDeadline(this.started, now);
       clearTimeout(this.deadline);
       this.deadline = setTimeout(this.expireMeasurement, this.endsAt - now);
@@ -145,15 +201,20 @@ export class Controller {
     this.update({ pulse: s.pulseBpm,
       breath: s.breathRate, wave: [...this.state.wave.slice(1), s.waveform], code,
       status: s.status ?? this.state.status, landmarks: s.landmarks, lastData: now - this.started });
-    if (code !== 0 || s.pulseBpm === null || (this.lastPulseAt !== undefined && now - this.lastPulseAt > 1500)) {
+    const turnGrace = turn && (code === 3 || code === 4 || (code !== null && code >= 13 && code <= 17));
+    if ((code !== 0 && !turnGrace) || s.pulseBpm === null || (this.lastPulseAt !== undefined && now - this.lastPulseAt > 1500)) {
+      this.pulseReady = false;
       this.pulseSince = undefined;
       this.lastPulseAt = undefined;
     }
     if (code === 0 && s.freshPulse && s.pulseBpm !== null) {
       this.lastPulseAt = now;
       this.pulseSince ??= now;
-      if (now - this.pulseSince >= 2000) this.verify();
+      if (now - this.pulseSince >= 2000) this.pulseReady = true;
     }
+    if (detector && now - this.started - this.state.promptedAt >= 8000) return this.timeoutStep();
+    if (detector && (code === 0 || turnGrace) && detector(s)) this.completeStep();
+    else this.checkVerification();
   }
   async start() {
     if (running(this.state) || this.state.phase === "verified") return;
@@ -162,6 +223,10 @@ export class Controller {
     this.started = Date.now();
     this.lastNote = undefined;
     this.firstGood = undefined;
+    this.plan = undefined;
+    this.detect = undefined;
+    this.pulseReady = false;
+    this.recordingLog = [];
     this.endsAt = this.started + 15_000;
     this.deadline = setTimeout(this.expireMeasurement, 15_000);
     this.update({ ...initial(), phase: "waiting", budget: 15_000, remaining: 15_000, available, unavailable, real, wasReal: real, starting: real });
@@ -197,13 +262,14 @@ export class Controller {
   private finish(reason: string, keepPreview = false) {
     if (!this.session) return;
     this.session = undefined;
+    clearTimeout(this.stepTimer);
     clearTimeout(this.deadline);
     clearInterval(this.clock);
     this.lastPulseAt = undefined;
     this.pulseSince = undefined;
     this.log(reason);
     try {
-      this.recording?.stop(this.state.log, this.state.resolution, this.state.fps);
+      this.recording?.stop([...this.recordingLog].reverse(), this.state.resolution, this.state.fps);
     } catch {
       this.log("Recording could not be finalized");
     }
