@@ -28,6 +28,7 @@ function createWindow(): void {
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
+      sandbox: true,
       nodeIntegration: false,
     },
   });
