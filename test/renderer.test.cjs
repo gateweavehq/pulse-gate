@@ -50,10 +50,17 @@ test("real proposal shows its summary and gates QR handoff on verification", () 
   const { StagingConfirmation } = require("../dist/ui/StagingConfirmation");
   const proposal = { id: "proposal", summary: "Send €12.34 to vendor@gateweave.com (test only)",
     args: { amountMinor: 1234, recipient: "vendor@gateweave.com" }, expiresAt: Date.now() + 60000 };
+  const large = renderToString(createElement(StagingConfirmation, {
+    proposal: { ...proposal, args: { ...proposal.args, amountMinor: 490000 } }, waiting: 0, status: "pending", dismiss() {}, verified: false,
+  }));
+  assert.match(large, /€4,900.00/);
   const card = verified => renderToString(createElement(StagingConfirmation, {
     proposal, waiting: 2, status: "pending", dismiss() {}, verified,
   }));
-  assert.match(card(false), /Send €12.34 to vendor@gateweave.com/);
+  assert.match(card(false), /aria-label="Send €12.34 to vendor@gateweave.com \(test only\)"/);
+  assert.match(card(false), />Agent request: (<!-- -->)?Send €12.34 to vendor@gateweave.com \(test only\)</);
+  assert.match(card(false), /class="request-amount">€12.34</);
+  assert.match(card(false), /class="request-recipient">.*vendor@gateweave.com</);
   assert.doesNotMatch(card(false), /Scan with your phone|Open on this computer/);
   assert.match(card(true), /Approve with your passkey/);
   assert.match(card(true), /Scan with your phone/);
