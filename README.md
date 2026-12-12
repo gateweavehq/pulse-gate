@@ -8,7 +8,7 @@ PulseGate adds a step-up approval for AI agents. A person approves one exact
 action with a passkey that verifies the user. The server records the approval
 atomically and signs a short-lived receipt that the executor can redeem only
 once. Live presence through SmartSpectra pulse and breathing measurements is a
-planned layer. The Electron companion runs in mock mode today.
+planned layer. The Electron companion defaults to mock signals and can run a local camera check.
 
 ## Status
 
@@ -65,21 +65,29 @@ See the [staging guide](staging/README.md) for running the staging Worker locall
 
 ### Run the Electron companion in mock mode
 
-After the install above, rebuild Electron to download its runtime. Mock mode
+After the install above, download the Electron runtime. Mock mode
 uses simulated signals and needs no camera, API key or credits.
 
 ```sh
-npm rebuild electron
+npm exec -- install-electron
 npm start
 ```
 
 ### SmartSpectra
 
-The SmartSpectra integration needs more wiring before the companion can use
-real measurements. It sets telemetry off (`enableTelemetry: false`).
-For integration work, bring your own API key and set `SMARTSPECTRA_API_KEY`
-in your local environment or `.env`. Keep the key out of Git and distributed
-builds. [Get a SmartSpectra API key](https://physiology.presagetech.com)
+On Windows x64, use Node 22.12 or later and run `npm ci --include=optional`
+in the repo root to install SmartSpectra 3.5.0 and its native runtime.
+Main reads `SMARTSPECTRA_API_KEY` from the launching environment or from
+a local `.env` beside the root `package.json`. Restart the companion after
+changing the environment. Keep credentials out of Git and distributed builds.
+
+Run `npm start`, select **Use real measurement**, then **Start check**.
+The companion requests video, displays validation codes and the latest pulse
+and breathing rates, and ends each real check within 30 seconds. Approve,
+Reject and closing the window end it earlier. Telemetry is disabled. When
+real measurement is unavailable, **Start check** can still run a labeled
+simulation. Approval in this window is local to the companion.
+[Get a SmartSpectra API key](https://physiology.presagetech.com)
 
 ## Honest limits
 
