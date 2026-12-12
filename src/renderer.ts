@@ -42,7 +42,7 @@ const fmt = (value: number | null, digits: number) => value === null ? "—" : v
 const debug = {
   startedAt: 0, frames: 0, fps: 0, resolution: "—", status: "—", code: null as number | null,
   pulse: null as number | null, breath: null as number | null, lastSample: 0, log: [] as string[],
-  timer: undefined as ReturnType<typeof setInterval> | undefined, counting: false,
+  timer: undefined as ReturnType<typeof setInterval> | undefined, counting: false, frameCallback: 0,
 };
 
 function debugLog(message: string): void {
@@ -78,62 +78,65 @@ function renderDebug(): void {
 // Debug recording (opt-in with PULSEGATE_RECORD=1): video, one frame a second and the event log,
 // saved by the main process into a local folder. Never part of a normal run.
 let recordEnabled = false;
-const rec = { id: "", recorder: undefined as MediaRecorder | undefined, chunks: [] as Blob[],
-  timer: undefined as ReturnType<typeof setInterval> | undefined, samples: [] as unknown[] };
+interface RecordingSession {
+  id: string; recorder?: MediaRecorder; chunks: Blob[];
+  timer?: ReturnType<typeof setInterval>; samples: unknown[];
+}
+let rec: RecordingSession | undefined;
 
-function save(name: string, data: ArrayBuffer | string): void {
+function save(session: string, name: string, data: ArrayBuffer | string): void {
   const bytes = typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
-  void window.pulsegate?.saveRecording?.(rec.id, name, bytes).catch(() => {});
+  void window.pulsegate?.saveRecording?.(session, name, bytes).catch(() => {});
 }
 
 function startRecording(stream: MediaStream, video: HTMLVideoElement): void {
   if (!recordEnabled || typeof MediaRecorder === "undefined") return;
-  rec.id = new Date().toISOString().replace(/[:.]/g, "-").toLowerCase();
-  rec.chunks = [];
-  rec.samples = [];
+  const session: RecordingSession = {
+    id: new Date().toISOString().replace(/[:.]/g, "-").toLowerCase(), chunks: [], samples: [],
+  };
+  rec = session;
   try {
-    rec.recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
-    rec.recorder.ondataavailable = event => { if (event.data.size) rec.chunks.push(event.data); };
-    rec.recorder.start(1000);
+    session.recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+    session.recorder.ondataavailable = event => { if (event.data.size) session.chunks.push(event.data); };
+    session.recorder.start(1000);
   } catch {
-    rec.recorder = undefined;
+    session.recorder = undefined;
   }
   const canvas = document.createElement("canvas");
   canvas.width = 640;
   canvas.height = 480;
   let n = 0;
-  rec.timer = setInterval(() => {
+  session.timer = setInterval(() => {
     const ctx = canvas.getContext("2d");
     if (!ctx || !video.videoWidth) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     const name = `frame-${String(n++).padStart(2, "0")}-code-${debug.code ?? "none"}.jpg`;
-    canvas.toBlob(blob => { void blob?.arrayBuffer().then(buffer => save(name, buffer)); }, "image/jpeg", 0.8);
+    canvas.toBlob(blob => { void blob?.arrayBuffer().then(buffer => save(session.id, name, buffer)); }, "image/jpeg", 0.8);
   }, 1000);
-  debugLog(`recording to folder ${rec.id}`);
+  debugLog(`recording to folder ${session.id}`);
 }
 
-function stopRecording(): void {
-  if (!rec.id) return;
-  clearInterval(rec.timer);
-  const id = rec.id;
-  const log = JSON.stringify({ id, resolution: debug.resolution, fps: debug.fps, log: [...debug.log].reverse(),
-    samples: rec.samples }, null, 2);
-  const recorder = rec.recorder;
-  const finish = () => {
-    rec.id = id;
-    save("log.json", log);
-    if (rec.chunks.length) void new Blob(rec.chunks, { type: "video/webm" }).arrayBuffer().then(buffer => {
-      rec.id = id;
-      save("video.webm", buffer);
-      rec.id = "";
-    });
-    else rec.id = "";
+// closing: the window is going away, so write what exists now instead of waiting for the recorder.
+function stopRecording(closing: boolean): void {
+  const session = rec;
+  if (!session) return;
+  rec = undefined;
+  clearInterval(session.timer);
+  save(session.id, "log.json", JSON.stringify({ id: session.id, resolution: debug.resolution, fps: debug.fps,
+    log: [...debug.log].reverse(), samples: session.samples }, null, 2));
+  const writeVideo = () => {
+    if (session.chunks.length) {
+      void new Blob(session.chunks, { type: "video/webm" }).arrayBuffer().then(buffer => save(session.id, "video.webm", buffer));
+    }
   };
-  if (recorder && recorder.state !== "inactive") {
-    recorder.onstop = finish;
+  const recorder = session.recorder;
+  if (recorder && recorder.state !== "inactive" && !closing) {
+    recorder.onstop = writeVideo;
     recorder.stop();
-  } else finish();
-  rec.recorder = undefined;
+  } else {
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+    writeVideo();
+  }
 }
 
 function attachPreview(stream: MediaStream): void {
@@ -159,9 +162,9 @@ function attachPreview(stream: MediaStream): void {
         count = 0;
         since = now;
       }
-      video.requestVideoFrameCallback(tick);
+      debug.frameCallback = video.requestVideoFrameCallback(tick);
     };
-    video.requestVideoFrameCallback(tick);
+    debug.frameCallback = video.requestVideoFrameCallback(tick);
   }
   startRecording(stream, video);
 }
@@ -175,16 +178,18 @@ function debugStart(): void {
   debugLog("real check started");
 }
 
-function debugStop(reason: string): void {
+function debugStop(reason: string, closing = false): void {
   if (!debug.startedAt) return;
   clearInterval(debug.timer);
   debug.timer = undefined;
   const video = $("preview") as unknown as HTMLVideoElement;
+  if (debug.frameCallback && typeof video?.cancelVideoFrameCallback === "function") video.cancelVideoFrameCallback(debug.frameCallback);
+  debug.frameCallback = 0;
   if (video && "srcObject" in video) video.srcObject = null;
   drawFace(undefined);
   debug.counting = false;
   debugLog(reason);
-  stopRecording();
+  stopRecording(closing);
   debug.startedAt = 0;
   renderDebug();
 }
@@ -229,9 +234,8 @@ function drawFace(points: [number, number][] | undefined): void {
 
 function debugSample(s: SignalSample): void {
   if (!debug.startedAt) return;
-  if (s.landmarks) drawFace(s.landmarks);
   debug.lastSample = Date.now();
-  if (rec.id) rec.samples.push({ t: Date.now() - debug.startedAt, code: s.validationCode ?? null, status: s.status,
+  rec?.samples.push({ t: Date.now() - debug.startedAt, code: s.validationCode ?? null, status: s.status,
     pulse: s.pulseBpm, breath: s.breathRate });
   if (s.status && s.status !== debug.status) {
     debug.status = s.status;
@@ -242,6 +246,7 @@ function debugSample(s: SignalSample): void {
     debug.code = code;
     if (code !== null) debugLog(`${s.validation}: ${HINTS[code] ?? ""}`);
   }
+  drawFace(code === 1 ? undefined : s.landmarks);
   if (s.pulseBpm !== null && debug.pulse === null) debugLog(`first pulse ${fmt(s.pulseBpm, 0)} bpm`);
   if (s.breathRate !== null && debug.breath === null) debugLog(`first breathing ${fmt(s.breathRate, 1)} /min`);
   debug.pulse = s.pulseBpm;
@@ -343,6 +348,7 @@ function boot(): void {
     const useReal = real.checked && available;
     $("wave").hidden = useReal;
     if (!useReal) {
+      $("debug").hidden = true;
       showMock();
       $("prompt").textContent = "Waiting for simulated signals…";
       mock.start(onSample);
@@ -388,7 +394,7 @@ function boot(): void {
     setState("rejected", "Rejected");
     $("prompt").textContent = "Approval refused";
   });
-  window.addEventListener("pagehide", () => { debugStop("window closed"); stop(); });
+  window.addEventListener("pagehide", () => { debugStop("window closed", true); stop(); });
   drawWave();
 }
 

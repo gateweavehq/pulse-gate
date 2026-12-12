@@ -32,6 +32,7 @@ window.createRealSignal = (): RealSignal => {
         const name = nameOf(ValidationCode, code);
         sample.validation = name ? `${name} (${code})` : String(code);
         sample.validationCode = code;
+        if (code === ValidationCode?.kNoFaceFound) sample.landmarks = undefined;
         publish();
       });
       sdk.on("processingStatus", (status: number) => {
@@ -43,8 +44,13 @@ window.createRealSignal = (): RealSignal => {
           const metrics = decodeMetrics(bytes);
           sample.pulseBpm = metrics.cardio?.pulseRate?.at(-1)?.value ?? sample.pulseBpm;
           sample.breathRate = metrics.breathing?.rate?.at(-1)?.value ?? sample.breathRate;
-          const points = metrics.face?.landmarks?.at(-1)?.value;
-          if (points?.length) sample.landmarks = points.map((p: { x?: number; y?: number }) => [p.x ?? 0, p.y ?? 0]);
+          const latest = metrics.face?.landmarks?.at(-1);
+          if (latest) {
+            const points = (latest.value ?? [])
+              .map((p: { x?: number | null; y?: number | null }) => [p.x, p.y])
+              .filter((p: unknown[]): p is [number, number] => p.every(v => typeof v === "number" && Number.isFinite(v)));
+            sample.landmarks = points.length ? points : undefined;
+          }
           publish();
         } catch {
           onError();

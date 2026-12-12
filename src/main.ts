@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain } from "electron";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -25,8 +25,14 @@ const record = (process.env.PULSEGATE_RECORD || env.PULSEGATE_RECORD) === "1";
 const recordRoot = path.join(os.homedir(), ".gateweave-scratch", "pulsegate-recordings");
 const page = pathToFileURL(path.join(__dirname, "..", "index.html")).href;
 
+// Windows groups the taskbar button and takes its icon by this id.
+app.setName?.("PulseGate");
+if (process.platform === "win32") app.setAppUserModelId?.("com.gateweave.pulsegate");
+const icon = path.join(__dirname, "..", "assets", process.platform === "win32" ? "icon.ico" : "icon.png");
+
 function createWindow(): void {
   const win = new BrowserWindow({
+    title: "PulseGate", icon,
     width: 560, height: 980, backgroundColor: "#0a0f0d",
     webPreferences: {
       preload: path.join(__dirname, "companion-preload.js"),
@@ -48,13 +54,21 @@ function createWindow(): void {
     record,
   }));
   wc.ipc.handle("pulsegate:save-recording", (event, session: unknown, name: unknown, bytes: unknown) => {
-    if (!record || event.senderFrame?.url !== page) return;
+    if (!record || event.senderFrame !== wc.mainFrame || event.senderFrame?.url !== page) return;
     if (typeof session !== "string" || !/^[0-9t-]{10,40}z?$/.test(session)) return;
     if (typeof name !== "string" || !/^[a-z0-9-]{1,60}\.(webm|jpg|json)$/.test(name)) return;
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > 200 * 1024 * 1024) return;
-    const dir = path.join(recordRoot, session);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, name), bytes);
+    mkdirSync(path.join(recordRoot, session), { recursive: true });
+    // Resolve links so a pre-existing junction or symlink cannot move the write elsewhere,
+    // and never overwrite: "wx" fails if the file (or a link with its name) exists.
+    const root = realpathSync(recordRoot);
+    const dir = realpathSync(path.join(recordRoot, session));
+    if (path.dirname(dir) !== root) return;
+    try {
+      writeFileSync(path.join(dir, name), bytes, { flag: "wx" });
+    } catch {
+      // Existing file: keep the first write.
+    }
   });
   wc.on("will-frame-navigate", event => event.preventDefault());
   wc.setWindowOpenHandler(() => ({ action: "deny" }));
