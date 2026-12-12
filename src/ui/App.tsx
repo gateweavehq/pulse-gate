@@ -36,7 +36,7 @@ export function App({ controller }: { controller: Controller }) {
   else if (s.wasReal && (s.phase === "approved" || s.phase === "rejected")) mode = "Real measurement ended";
   const platform = typeof navigator === "undefined" ? "" : navigator.platform || "";
   return <main className="presence-motion" data-phase={s.phase} data-platform={platform.startsWith("Win") ? "windows" : platform.startsWith("Mac") ? "mac" : undefined}>
-    <header><div className="brand"><img src="logo.svg" alt="" width="38" height="38" /><h1>PulseGate</h1></div>
+    <header><div className="brand"><img src="logo-light.svg" alt="" width="24" height="24" /><h1>PulseGate</h1></div>
       <p>Agents propose. A live human approves.</p>
       <span className="mode">{mode}{!s.real && s.unavailable && <small>Real measurement unavailable</small>}</span>
     </header>

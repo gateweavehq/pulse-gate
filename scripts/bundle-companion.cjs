@@ -50,7 +50,7 @@ const cli = path.dirname(require.resolve("@tailwindcss/cli/package.json"));
 execFileSync(process.execPath, ["--require", "./scripts/css-bindings.cjs",
   path.join(cli, "dist/index.mjs"), "-i", "src/styles/globals.css", "-o", "dist/ui.css", "--minify"], { stdio: "inherit" });
 fs.copyFileSync(require.resolve("@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2"), "dist/dm-sans.woff2");
-fs.copyFileSync(require.resolve("@fontsource/instrument-serif/files/instrument-serif-latin-400-normal.woff2"), "dist/instrument-serif.woff2");
-for (const [family, pkg] of [["dm-sans", "@fontsource-variable/dm-sans"], ["instrument-serif", "@fontsource/instrument-serif"]]) {
+fs.copyFileSync(require.resolve("@fontsource-variable/fraunces/files/fraunces-latin-full-normal.woff2"), "dist/fraunces.woff2");
+for (const [family, pkg] of [["dm-sans", "@fontsource-variable/dm-sans"], ["fraunces", "@fontsource-variable/fraunces"]]) {
   fs.copyFileSync(path.join(path.dirname(require.resolve(pkg + "/package.json")), "LICENSE"), `dist/${family}-LICENSE.txt`);
 }

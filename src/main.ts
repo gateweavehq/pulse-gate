@@ -34,10 +34,10 @@ function createWindow(): void {
   Menu.setApplicationMenu(null);
   const win = new BrowserWindow({
     title: "PulseGate", icon,
-    width: 560, height: 980, minWidth: 480, minHeight: 720, resizable: true, backgroundColor: "#151618",
+    width: 560, height: 980, minWidth: 480, minHeight: 720, resizable: true, backgroundColor: "#f7f5f1",
     ...(process.platform === "win32" ? {
       titleBarStyle: "hidden" as const,
-      titleBarOverlay: { color: "#151618", symbolColor: "#f2f0ec", height: 40 },
+      titleBarOverlay: { color: "#f7f5f1", symbolColor: "#1d1b18", height: 40 },
     } : process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : {}),
     webPreferences: {
       devTools: false, preload: path.join(__dirname, "companion-preload.js"),

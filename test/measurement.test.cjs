@@ -236,7 +236,7 @@ test("Windows chrome removes the menu, main keeps the key private and enforces a
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(windowOptions.titleBarStyle, "hidden");
-  assert.deepEqual({ ...windowOptions.titleBarOverlay }, { color: "#151618", symbolColor: "#f2f0ec", height: 40 });
+  assert.deepEqual({ ...windowOptions.titleBarOverlay }, { color: "#f7f5f1", symbolColor: "#1d1b18", height: 40 });
   assert.equal(windowOptions.webPreferences.devTools, false);
   for (const fn of config.values()) messages.push(await fn());
   assert.equal(messages[0].realAvailable, true);
