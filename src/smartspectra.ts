@@ -1,4 +1,5 @@
 import type { RealSignal, SignalSample } from "./types";
+import { type AutoFrame, createAutoFrame } from "./autoframe";
 
 // These entry points are browser-safe. The package root imports native FFI.
 const { SmartSpectraSDK, MetricType, ValidationCode, ProcessingStatus } = require("@smartspectra/node-sdk/renderer");
@@ -17,6 +18,7 @@ window.createRealSignal = (): RealSignal => {
   });
   let stopped = false;
   let stream: MediaStream | undefined;
+  let frame: AutoFrame | undefined;
   return {
     async start(onSample, onError, onStream) {
       const sample: SignalSample = {
@@ -33,6 +35,7 @@ window.createRealSignal = (): RealSignal => {
         sample.validation = name ? `${name} (${code})` : String(code);
         sample.validationCode = code;
         if (code === ValidationCode?.kNoFaceFound) sample.landmarks = undefined;
+        frame?.update(sample.landmarks, code);
         publish();
       });
       sdk.on("processingStatus", (status: number) => {
@@ -50,6 +53,7 @@ window.createRealSignal = (): RealSignal => {
               .map((p: { x?: number | null; y?: number | null }) => [p.x, p.y])
               .filter((p: unknown[]): p is [number, number] => p.every(v => typeof v === "number" && Number.isFinite(v)));
             sample.landmarks = points.length ? points : undefined;
+            frame?.update(sample.landmarks, sample.validationCode ?? null);
           }
           publish();
         } catch {
@@ -65,12 +69,16 @@ window.createRealSignal = (): RealSignal => {
         stream.getTracks().forEach(track => track.stop());
         return;
       }
-      onStream?.(stream);
-      sdk.useMediaStream(stream);
+      // The SDK and the preview see the auto-framed crop when the browser supports it.
+      frame = typeof createAutoFrame === "function" ? createAutoFrame(stream) : undefined;
+      const measured = frame?.stream ?? stream;
+      onStream?.(measured);
+      sdk.useMediaStream(measured);
       await sdk.start();
     },
     stop() {
       stopped = true;
+      frame?.stop();
       stream?.getTracks().forEach(track => track.stop());
       sdk.destroy(); // Cancels pending start, stops cloned tracks and retires the native session.
     },

@@ -79,7 +79,7 @@ function renderDebug(): void {
 // saved by the main process into a local folder. Never part of a normal run.
 let recordEnabled = false;
 interface RecordingSession {
-  id: string; recorder?: MediaRecorder; chunks: Blob[];
+  id: string; recorder?: MediaRecorder; queue: Promise<void>;
   timer?: ReturnType<typeof setInterval>; samples: unknown[];
 }
 let rec: RecordingSession | undefined;
@@ -92,12 +92,18 @@ function save(session: string, name: string, data: ArrayBuffer | string): void {
 function startRecording(stream: MediaStream, video: HTMLVideoElement): void {
   if (!recordEnabled || typeof MediaRecorder === "undefined") return;
   const session: RecordingSession = {
-    id: new Date().toISOString().replace(/[:.]/g, "-").toLowerCase(), chunks: [], samples: [],
+    id: new Date().toISOString().replace(/[:.]/g, "-").toLowerCase(), queue: Promise.resolve(), samples: [],
   };
   rec = session;
   try {
     session.recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
-    session.recorder.ondataavailable = event => { if (event.data.size) session.chunks.push(event.data); };
+    // Each one-second chunk is appended to video.webm as it arrives, in order, so closing the
+    // window loses at most the last second.
+    session.recorder.ondataavailable = event => {
+      if (!event.data.size) return;
+      const chunk = event.data;
+      session.queue = session.queue.then(() => chunk.arrayBuffer()).then(buffer => save(session.id, "video.webm", buffer));
+    };
     session.recorder.start(1000);
   } catch {
     session.recorder = undefined;
@@ -116,27 +122,17 @@ function startRecording(stream: MediaStream, video: HTMLVideoElement): void {
   debugLog(`recording to folder ${session.id}`);
 }
 
-// closing: the window is going away, so write what exists now instead of waiting for the recorder.
-function stopRecording(closing: boolean): void {
+// The log is written at once; the video is already on disk up to the last chunk.
+function stopRecording(): void {
   const session = rec;
   if (!session) return;
   rec = undefined;
   clearInterval(session.timer);
   save(session.id, "log.json", JSON.stringify({ id: session.id, resolution: debug.resolution, fps: debug.fps,
     log: [...debug.log].reverse(), samples: session.samples }, null, 2));
-  const writeVideo = () => {
-    if (session.chunks.length) {
-      void new Blob(session.chunks, { type: "video/webm" }).arrayBuffer().then(buffer => save(session.id, "video.webm", buffer));
-    }
-  };
+  // stop() delivers the final chunk through ondataavailable; on close it may not arrive in time.
   const recorder = session.recorder;
-  if (recorder && recorder.state !== "inactive" && !closing) {
-    recorder.onstop = writeVideo;
-    recorder.stop();
-  } else {
-    if (recorder && recorder.state !== "inactive") recorder.stop();
-    writeVideo();
-  }
+  if (recorder && recorder.state !== "inactive") recorder.stop();
 }
 
 function attachPreview(stream: MediaStream): void {
@@ -178,7 +174,7 @@ function debugStart(): void {
   debugLog("real check started");
 }
 
-function debugStop(reason: string, closing = false): void {
+function debugStop(reason: string): void {
   if (!debug.startedAt) return;
   clearInterval(debug.timer);
   debug.timer = undefined;
@@ -189,7 +185,7 @@ function debugStop(reason: string, closing = false): void {
   drawFace(undefined);
   debug.counting = false;
   debugLog(reason);
-  stopRecording(closing);
+  stopRecording();
   debug.startedAt = 0;
   renderDebug();
 }
@@ -394,7 +390,7 @@ function boot(): void {
     setState("rejected", "Rejected");
     $("prompt").textContent = "Approval refused";
   });
-  window.addEventListener("pagehide", () => { debugStop("window closed", true); stop(); });
+  window.addEventListener("pagehide", () => { debugStop("window closed"); stop(); });
   drawWave();
 }
 

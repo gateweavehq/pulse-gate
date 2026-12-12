@@ -17,7 +17,7 @@
     "dev": "tsc -p tsconfig.json --watch",
     "start": "npm run build && electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && tsc worker/staging.mts worker/index.ts worker/approval.mts worker/issuance.ts worker/receipts.ts worker/passkeys.ts --strict --skipLibCheck --target ES2022 --module NodeNext --allowJs --outDir dist && node --test test/renderer.test.cjs test/worker.test.cjs test/action.test.mjs test/receipts.test.cjs test/issuance.test.cjs test/passkeys.test.cjs test/approval.test.mjs test/staging.test.mjs test/measurement.test.cjs"
+    "test": "npm run build && tsc worker/staging.mts worker/index.ts worker/approval.mts worker/issuance.ts worker/receipts.ts worker/passkeys.ts --strict --skipLibCheck --target ES2022 --module NodeNext --allowJs --outDir dist && node --test test/renderer.test.cjs test/worker.test.cjs test/action.test.mjs test/receipts.test.cjs test/issuance.test.cjs test/passkeys.test.cjs test/approval.test.mjs test/staging.test.mjs test/measurement.test.cjs test/autoframe.test.cjs"
   },
   "version": "0.1.0",
   "dependencies": {

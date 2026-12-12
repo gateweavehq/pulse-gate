@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain } from "electron";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -64,8 +64,16 @@ function createWindow(): void {
     const root = realpathSync(recordRoot);
     const dir = realpathSync(path.join(recordRoot, session));
     if (path.dirname(dir) !== root) return;
+    const file = path.join(dir, name);
     try {
-      writeFileSync(path.join(dir, name), bytes, { flag: "wx" });
+      if (name === "video.webm") {
+        // The video arrives as ordered one-second chunks: append, but never through a link.
+        let isLink = false;
+        try { isLink = lstatSync(file).isSymbolicLink(); } catch { /* not there yet */ }
+        if (!isLink) writeFileSync(file, bytes, { flag: "a" });
+      } else {
+        writeFileSync(file, bytes, { flag: "wx" });
+      }
     } catch {
       // Existing file: keep the first write.
     }

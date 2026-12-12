@@ -1,0 +1,122 @@
+// Auto-framing: the measurement sees a crop of the camera that keeps the face
+// centred, with head and shoulders in view, so the person does not have to
+// position themselves. The crop follows the SDK's face landmarks slowly, and
+// holds still while the SDK reports a good frame, so that framing itself does
+// not read as movement.
+
+export interface AutoFrame {
+  /** The framed stream to give the SDK and the preview. */
+  stream: MediaStream;
+  /** Landmarks in framed-stream pixels and the current validation code. */
+  update(points: [number, number][] | undefined, code: number | null): void;
+  stop(): void;
+}
+
+interface Crop { x: number; y: number; w: number }
+
+const OUT_W = 640;
+const OUT_H = 480;
+const ASPECT = OUT_H / OUT_W;
+// The face box takes about this share of the crop width: head plus shoulders.
+const FACE_SHARE = 1 / 3.2;
+// Face centre sits this far down the crop, leaving room for the chest below.
+const FACE_Y = 0.36;
+// Fraction of the remaining distance covered per frame (about one second to settle).
+const EASE = 0.05;
+// Changes smaller than this share of the crop width are ignored.
+const DEADBAND = 0.05;
+const POSITION_CODES = new Set([3, 4, 7, 13, 14, 15, 16]);
+
+/** Pure crop math, exported for tests. Source size in pixels, face box in source pixels. */
+export function targetCrop(
+  srcW: number, srcH: number,
+  face: { x0: number; y0: number; x1: number; y1: number } | undefined,
+): Crop {
+  const full = Math.min(srcW, srcH / ASPECT);
+  if (!face) return clampCrop({ x: (srcW - full) / 2, y: (srcH - full * ASPECT) / 2, w: full }, srcW, srcH);
+  const faceW = Math.max(1, face.x1 - face.x0);
+  const w = Math.min(full, Math.max(full * 0.4, faceW / FACE_SHARE));
+  const cx = (face.x0 + face.x1) / 2;
+  const cy = (face.y0 + face.y1) / 2;
+  return clampCrop({ x: cx - w / 2, y: cy - FACE_Y * w * ASPECT, w }, srcW, srcH);
+}
+
+function clampCrop(c: Crop, srcW: number, srcH: number): Crop {
+  const w = Math.min(c.w, srcW, srcH / ASPECT);
+  const h = w * ASPECT;
+  return { w, x: Math.min(Math.max(0, c.x), srcW - w), y: Math.min(Math.max(0, c.y), srcH - h) };
+}
+
+export function createAutoFrame(source: MediaStream): AutoFrame | undefined {
+  if (typeof document === "undefined") return undefined;
+  const video = document.createElement("video");
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx || typeof canvas.captureStream !== "function") return undefined;
+  canvas.width = OUT_W;
+  canvas.height = OUT_H;
+  video.muted = true;
+  video.playsInline = true;
+  video.srcObject = source;
+  void video.play().catch(() => {});
+
+  let crop: Crop | undefined;
+  let target: Crop | undefined;
+  let locked = false;
+  let stopped = false;
+  let handle = 0;
+
+  const draw = () => {
+    if (stopped) return;
+    const sw = video.videoWidth;
+    const sh = video.videoHeight;
+    if (sw && sh) {
+      target ??= targetCrop(sw, sh, undefined);
+      crop ??= { ...target };
+      crop.x += (target.x - crop.x) * EASE;
+      crop.y += (target.y - crop.y) * EASE;
+      crop.w += (target.w - crop.w) * EASE;
+      ctx.drawImage(video, crop.x, crop.y, crop.w, crop.w * ASPECT, 0, 0, OUT_W, OUT_H);
+    }
+    handle = typeof video.requestVideoFrameCallback === "function"
+      ? video.requestVideoFrameCallback(draw)
+      : requestAnimationFrame(draw);
+  };
+  draw();
+
+  const stream = canvas.captureStream(30);
+  return {
+    stream,
+    update(points, code) {
+      const sw = video.videoWidth;
+      const sh = video.videoHeight;
+      if (!sw || !sh || !crop) return;
+      // Hold the frame while the SDK is happy; re-frame only for position problems or a lost face.
+      if (code === 0) locked = true;
+      else if (code !== null && (POSITION_CODES.has(code) || code === 1)) locked = false;
+      if (locked) return;
+      let face: { x0: number; y0: number; x1: number; y1: number } | undefined;
+      if (points?.length && code !== 1) {
+        // Landmarks are in framed pixels: map back through the current crop.
+        // Accept normalised (0..1) or pixel coordinates.
+        const normalised = points.every(([x, y]) => x <= 1.5 && y <= 1.5);
+        const px = normalised ? OUT_W : 1;
+        const py = normalised ? OUT_H : 1;
+        const scale = crop.w / OUT_W;
+        const xs = points.map(p => crop!.x + p[0] * px * scale);
+        const ys = points.map(p => crop!.y + p[1] * py * scale);
+        face = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+      }
+      const next = targetCrop(sw, sh, face);
+      if (!target || Math.abs(next.x - target.x) > DEADBAND * target.w || Math.abs(next.y - target.y) > DEADBAND * target.w
+        || Math.abs(next.w - target.w) > DEADBAND * target.w) target = next;
+    },
+    stop() {
+      stopped = true;
+      if (typeof video.cancelVideoFrameCallback === "function") video.cancelVideoFrameCallback(handle);
+      else cancelAnimationFrame(handle);
+      stream.getTracks().forEach(track => track.stop());
+      video.srcObject = null;
+    },
+  };
+}
