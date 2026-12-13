@@ -62,10 +62,10 @@ produce one receipt. A guarded insert checks the same challenge and enrolled
 credential snapshot the verifier used. Each passkey-bound challenge has a
 unique nonce. A database trigger advances the
 challenge and credential counter in that statement. Receipts expire 120
-seconds after issuance. The future handler must authenticate the approver,
+seconds after issuance. The approval handler must authenticate the approver,
 supply a server-generated receipt ID and clock, and sign only after commit.
 
-Before consuming a receipt, the future redemption handler must verify the
+Before consuming a receipt, the redemption handler must verify the
 signature and approval claims and authenticate the executor. The executor
 must recompute the action digest from the instruction it will execute.
 The store accepts the verified receipt ID, authenticated audience, recomputed
@@ -80,8 +80,12 @@ signature and exact executor scope before consuming the receipt. The signed
 token is returned to the caller and only its ID is stored. If signing fails
 after the commit, the tester must start a new approval.
 
-Earlier draft token rows remain outside this flow. The Worker stays disabled
-until authenticated issuance and redemption are wired and verified.
+Earlier draft token rows remain outside this flow. Today only the staging
+Worker runs this flow: `worker/staging.mts` authenticates the approver and the
+executor, and `worker/approval.mts` holds the passkey check, receipt commit and
+signing (`approveWithPasskey`) and the signature check and consumption
+(`redeemSignedApproval`). The production Worker (`worker/index.ts`) still
+answers 503 on the approval routes until a reviewed production release.
 
 ## Stripe test-mode demo
 Demo agent creates a Stripe test PaymentIntent; PulseGate approval gates
