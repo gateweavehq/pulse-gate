@@ -121,6 +121,9 @@ for (const expired of [false, true]) {
     assert.equal(node("account").hidden, false);
     assert.equal(node("enrollment").hidden, false);
     await node("enroll").click(event);
+    assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending"]);
+    assert.equal(node("inbox").hidden, false);
+    await node("practice").click(event);
     assert.equal(node("review").hidden, false);
     assert.equal(node("requester").textContent, "Practice request (not from an agent)");
     await node("approve").click(event);
@@ -284,10 +287,10 @@ test("a registered tester can turn approval alerts on and off", async () => {
     "push/unsubscribe", "unsubscribe locally"]);
 });
 
-test("passkey sign-in opens the review without a shared key", async () => {
+test("passkey sign-in opens an empty inbox without a shared key", async () => {
   const nodes = new Map();
   function node(id) {
-    if (!nodes.has(id)) nodes.set(id, { focus() {}, addEventListener(type, listener) { this[type] = listener; } });
+    if (!nodes.has(id)) nodes.set(id, { ...domElement(), hidden: true, focus() {} });
     return nodes.get(id);
   }
   const calls = [];
@@ -304,8 +307,7 @@ test("passkey sign-in opens the review without a shared key", async () => {
       if (route === "pending") return Response.json([]);
       if (route === "session/start") return Response.json({ id: "signin", options: {} });
       if (route === "session/finish") return Response.json({ credentialId: "credential" });
-      assert.deepEqual(JSON.parse(init.body), { credentialId: "credential" });
-      return Response.json({ summary: "Fixed simulation" });
+      assert.fail(`Unexpected route: ${route}`);
     },
   };
   vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
@@ -315,8 +317,10 @@ test("passkey sign-in opens the review without a shared key", async () => {
   await node("signin").click({ preventDefault() {} });
   assert.equal(node("account").hidden, true);
   assert.equal(node("signout").hidden, false);
-  assert.equal(node("review").hidden, false);
-  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "approval/start"]);
+  assert.equal(node("inbox").hidden, false);
+  assert.equal(node("review").hidden, true);
+  assert.equal(node("inbox-status").textContent, "No agent request is waiting right now.");
+  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending"]);
 });
 
 for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "expired-session"]) {
@@ -409,45 +413,52 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
   });
 }
 
-for (const waiting of [true, false]) {
-  test(`a #pending notification tap ${waiting ? "opens the waiting agent request" : "falls back to the page when nothing waits"}`, async () => {
+for (const scenario of ["one", "empty", "unavailable", "restored", "fresh"]) {
+  test(`the approval inbox handles ${scenario} without automatically starting practice`, async () => {
     const id = "opaque_pending_1";
     const routes = [];
     const replaced = [];
     let reloads = 0;
     const nodes = new Map();
     const node = key => {
-      if (!nodes.has(key)) nodes.set(key, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+      if (!nodes.has(key)) nodes.set(key, { ...domElement(), hidden: true, focus() {} });
       return nodes.get(key);
     };
-    const location = { pathname: "/", hash: "#pending", reload() { reloads += 1; } };
+    const root = scenario === "restored" || scenario === "fresh";
+    const location = { pathname: "/", hash: root ? "" : "#pending", reload() { reloads += 1; } };
     const context = {
       window: { addEventListener() {} }, setInterval: () => 1, clearInterval() {},
       location, history: { replaceState: (...args) => replaced.push(args) },
       document: { createElement: domElement, getElementById: node, documentElement: { hasAttribute: () => false } },
-      localStorage: { getItem: () => "registered" }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+      localStorage: { getItem: () => "registered", setItem() {} }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
       navigator: { credentials: { get: async () => ({ toJSON: () => ({}) }) } },
       async fetch(path, init) {
         const route = path.replace("/api/", "");
-        if (route === "session") return Response.json({ signedIn: true, keyPathEnabled: false });
+        if (route === "session") return Response.json({ signedIn: scenario !== "fresh", keyPathEnabled: false });
         routes.push(route);
-        if (route === "pending") return Response.json(waiting ? [{ id }] : []);
-        return Response.json({ id: "challenge", options: {} });
+        if (route === "session/start") return Response.json({ id: "session", options: {} });
+        if (route === "session/finish") return Response.json({ credentialId: "registered" });
+        assert.equal(route, "pending");
+        if (scenario === "unavailable") return Response.json({ error: "unknown" }, { status: 503 });
+        const row = { id, title: "Payment", summary: "Pay invoice", risk: "high", expiresAt: Date.now() + 60000 };
+        return Response.json(scenario === "one" || root ? [row] : []);
       },
     };
     vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
     for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-    assert.equal(routes[0], "pending");
-    if (waiting) {
+    if (scenario === "fresh") await node("signin").click({ preventDefault() {} });
+    assert.deepEqual(routes, scenario === "fresh" ? ["session/start", "session/finish", "pending"] : ["pending"]);
+    if (scenario === "one") {
       assert.equal(location.hash, "#approve=" + id);
       assert.equal(reloads, 1);
-      assert.deepEqual(routes, ["pending"]);
     } else {
       assert.equal(reloads, 0);
-      // The normal start ran: the demo action was requested after the lookup.
-      assert.deepEqual(routes, ["pending", "approval/start"]);
-      assert.deepEqual(JSON.parse(JSON.stringify(replaced)), [[null, "", "/"]]);
-      assert.match(node("status").textContent, /No agent request is waiting right now. The request below is the built-in demo./);
+      assert.equal(node("inbox").hidden, false);
+      assert.equal(node("review").hidden, true);
+      assert.equal(node("requests").children.length, root ? 1 : 0);
+      assert.equal(node("inbox-status").textContent, root ? "" : scenario === "empty"
+        ? "No agent request is waiting right now." : "Staging is unavailable. Try again.");
+      assert.deepEqual(JSON.parse(JSON.stringify(replaced)), scenario === "empty" ? [[null, "", "/"]] : []);
     }
   });
 }
@@ -457,7 +468,7 @@ test("a #pending tap with no remembered passkey says only that nothing waits", a
   const replaced = [];
   const nodes = new Map();
   const node = key => {
-    if (!nodes.has(key)) nodes.set(key, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+    if (!nodes.has(key)) nodes.set(key, { ...domElement(), hidden: true, focus() {} });
     return nodes.get(key);
   };
   const context = {
@@ -478,7 +489,8 @@ test("a #pending tap with no remembered passkey says only that nothing waits", a
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(routes, ["pending"]);
   assert.deepEqual(JSON.parse(JSON.stringify(replaced)), [[null, "", "/"]]);
-  assert.equal(node("status").textContent, "No agent request is waiting right now.");
+  assert.equal(node("inbox-status").textContent, "No agent request is waiting right now.");
+  assert.equal(node("practice").hidden, true);
 });
 
 test("two waiting requests open an inbox with a review button for each request", async () => {
