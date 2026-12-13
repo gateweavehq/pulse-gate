@@ -16,7 +16,7 @@ import type { PolicyDatabase, WriteResult } from "./issuance.js";
 import { isTopLevelPasskeyResponse, verifyApprovalPasskey } from "./passkeys.js";
 import { actionHash, canonicalJSON } from "../shared/action.mjs";
 import { Approver, entryFromRow, type QueueRow } from "./approver.mjs";
-import { publicKey, sendEmptyPush, validEndpoint } from "./push.mjs";
+import { publicKey, readPushKeys, sendApprovalPush, validEndpoint } from "./push.mjs";
 
 export { ApprovalLive, Approver };
 
@@ -198,13 +198,14 @@ async function routeLive(request: Request, env: Env, url: URL, prefix: string) {
   return !response || response.status === 400 ? missing() : response;
 }
 
-async function notifySubscribers(db: Env["DB"], secret: string) {
+async function notifySubscribers(db: Env["DB"], secret: string, proposalId: string) {
   const jwk = JSON.parse(secret);
   await db.prepare("DELETE FROM staging_push_subscriptions WHERE approver_id IS NULL").run();
-  const { results } = await db.prepare(`SELECT s.endpoint FROM staging_push_subscriptions s
-    JOIN staging_approvers a ON a.id = s.approver_id WHERE a.revoked_at IS NULL`).all<{ endpoint: string }>();
-  await Promise.allSettled(results.map(async ({ endpoint }) => {
-    const response = await sendEmptyPush(endpoint, jwk);
+  const { results } = await db.prepare(`SELECT s.endpoint, s.keys_json FROM staging_push_subscriptions s
+    JOIN staging_approvers a ON a.id = s.approver_id WHERE a.revoked_at IS NULL`)
+    .all<{ endpoint: string; keys_json: string | null }>();
+  await Promise.allSettled(results.map(async ({ endpoint, keys_json }) => {
+    const response = await sendApprovalPush(endpoint, jwk, proposalId, keys_json ? JSON.parse(keys_json) : undefined);
     if (response.status === 404 || response.status === 410) {
       await db.prepare("DELETE FROM staging_push_subscriptions WHERE endpoint = ?").bind(endpoint).run();
     }
@@ -422,7 +423,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
         .bind(id, tool, canonicalJSON(args), digest, summary, now, now + 300_000, agent.id, reason, now, now, agent.id).run();
       if (!changed(result)) return json({ error: "too_many_pending" }, 409);
       if (env.STAGING_VAPID_PRIVATE_JWK) {
-        ctx.waitUntil(notifySubscribers(db, env.STAGING_VAPID_PRIVATE_JWK).catch(() => console.count("staging push failure")));
+        ctx.waitUntil(notifySubscribers(db, env.STAGING_VAPID_PRIVATE_JWK, id).catch(() => console.count("staging push failure")));
       }
       await publish(env, "pending", id);
       return json(fields);
@@ -562,10 +563,18 @@ const handler = {
           if (subscribe && !env.STAGING_VAPID_PRIVATE_JWK) return json({ error: "push_unavailable" }, 503);
           if (!validEndpoint(endpoint)) return json({ error: "invalid_endpoint" }, 400);
           if (subscribe) {
+            if (body.keys !== undefined && !session) return json({ error: "unauthorized" }, 401);
+            const keys = await readPushKeys(body.keys);
+            if (body.keys !== undefined && !keys) return json({ error: "invalid_push_keys" }, 400);
             await db.batch([
               db.prepare(`DELETE FROM staging_push_subscriptions WHERE approver_id IN
                 (SELECT id FROM staging_approvers WHERE revoked_at IS NOT NULL)`),
-              db.prepare("INSERT INTO staging_push_subscriptions(endpoint, created_at, approver_id) VALUES (?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET approver_id = coalesce(excluded.approver_id, approver_id)").bind(endpoint, Date.now(), session?.id ?? null),
+              db.prepare(`INSERT INTO staging_push_subscriptions(endpoint, created_at, approver_id, keys_json)
+                VALUES (?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET
+                keys_json = CASE WHEN excluded.approver_id IS NULL OR excluded.approver_id = approver_id
+                  THEN coalesce(excluded.keys_json, keys_json) ELSE excluded.keys_json END,
+                approver_id = coalesce(excluded.approver_id, approver_id)`)
+                .bind(endpoint, Date.now(), session?.id ?? null, keys ? JSON.stringify(keys) : null),
               db.prepare(`DELETE FROM staging_push_subscriptions WHERE endpoint IN
                 (SELECT endpoint FROM staging_push_subscriptions ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 10)`),
             ]);

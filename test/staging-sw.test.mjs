@@ -26,7 +26,7 @@ function worker(script = source) {
   };
   const caches = {
     async open(name) { calls.push(["open", name]); return cache; },
-    async keys() { return ["pulsegate-root-shell-v0", "another-app", "pulsegate-root-shell-v1", "pulsegate-staging-shell-v1"]; },
+    async keys() { return ["pulsegate-root-shell-v1", "another-app", "pulsegate-root-shell-v2", "pulsegate-root-shell-v3", "pulsegate-staging-shell-v1"]; },
     async delete(name) { calls.push(["delete", name]); },
   };
   const self = {
@@ -67,7 +67,7 @@ test("install caches only static shell files and activation removes only old she
     "/fonts/fraunces.woff2", "/icon-192.png", "/icon-512.png", "/icon-maskable.png",
   ].sort());
   await dispatch("activate");
-  assert.deepEqual(calls.slice(1), [["delete", "pulsegate-root-shell-v0"], ["delete", "pulsegate-root-shell-v1"], ["claim"]]);
+  assert.deepEqual(calls.slice(1), [["delete", "pulsegate-root-shell-v1"], ["delete", "pulsegate-root-shell-v2"], ["claim"]]);
 });
 
 test("root and legacy API, socket and MCP paths use only the network", async () => {
@@ -110,6 +110,16 @@ test("notification clicks validate opaque ids before opening an approval", async
   for (const id of ["opaque_123-A", "../x", "<script>", null, "a".repeat(65)]) {
     await dispatch("notificationclick", { notification: { close() {}, data: { id } } });
     assert.deepEqual(calls.pop(), ["openWindow", id === "opaque_123-A" ? "/#approve=opaque_123-A" : "/#pending"]);
+  }
+});
+
+test("malformed and unknown push data open the authenticated inbox", async () => {
+  const { dispatch, calls } = worker();
+  for (const json of [() => { throw new SyntaxError(); }, () => ({ type: "unknown", id: "opaque_123" })]) {
+    await dispatch("push", { data: { json } });
+    const [show] = calls.splice(0);
+    await dispatch("notificationclick", { notification: { close() {}, data: show[2].data } });
+    assert.deepEqual(calls.pop(), ["openWindow", "/#pending"]);
   }
 });
 

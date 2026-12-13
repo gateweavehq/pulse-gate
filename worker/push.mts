@@ -1,3 +1,5 @@
+import { encryptNotification } from "@block65/webcrypto-web-push";
+
 const algorithm = { name: "ECDSA", namedCurve: "P-256" };
 const services = ["fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com"];
 
@@ -32,11 +34,33 @@ export async function vapidHeaders(endpoint: string, jwk: JsonWebKey, subject: s
   };
 }
 
-export async function sendEmptyPush(endpoint: string, jwk: JsonWebKey) {
+export type PushKeys = { p256dh: string; auth: string };
+
+export async function readPushKeys(value: unknown): Promise<PushKeys | undefined> {
+  if (!value || typeof value !== "object") return;
+  const { p256dh, auth } = value as Partial<PushKeys>;
+  if (typeof p256dh !== "string" || !/^[A-Za-z0-9_-]{87}$/.test(p256dh) ||
+      typeof auth !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(auth)) return;
+  try {
+    const bytes = Uint8Array.from(atob(p256dh.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    if (bytes[0] !== 4) return;
+    await crypto.subtle.importKey("raw", bytes, { name: "ECDH", namedCurve: "P-256" }, false, []);
+    return { p256dh, auth };
+  } catch { return; }
+}
+
+export async function sendApprovalPush(endpoint: string, jwk: JsonWebKey, id: string, keys?: PushKeys) {
   if (!validEndpoint(endpoint)) throw new Error("Invalid push endpoint");
-  const headers = await vapidHeaders(endpoint, jwk, "https://pulse-staging.gateweave.com", Date.now());
+  const headers: Record<string, string> = await vapidHeaders(endpoint, jwk, "https://pulse-staging.gateweave.com", Date.now());
+  const body = keys && await encryptNotification({ endpoint, expirationTime: null, keys },
+    new TextEncoder().encode(JSON.stringify({ type: "approval-waiting", id })));
+  if (body) {
+    headers["Content-Encoding"] = "aes128gcm";
+    headers["Content-Type"] = "application/octet-stream";
+    headers["Content-Length"] = String(body.byteLength);
+  }
   // The Workers runtime throws a TypeError for the "error" redirect mode unless a
   // compatibility flag is set, so no push ever left the Worker. "manual" does not
   // follow redirects either.
-  return fetch(endpoint, { method: "POST", headers, redirect: "manual" });
+  return fetch(endpoint, { method: "POST", headers, redirect: "manual", ...(body && { body }) });
 }

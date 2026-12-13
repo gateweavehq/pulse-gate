@@ -6,6 +6,7 @@ const messages = {
   too_many_rules: "Revoke an existing rule before adding another.",
   step_up_required: "Confirm with your passkey to change automatic approvals",
   unauthorized: "Sign in to continue.",
+  invalid_push_keys: "The browser supplied invalid approval alert keys.",
   invite_refused: "This invite is unavailable. Request a new invite.",
   enroll_passkey_first: "Sign in with a passkey registered to this account.",
   enrollment_expired: "Registration expired. Register the passkey again.",
@@ -124,6 +125,11 @@ const supportsAlerts = "PushManager" in window && window.Notification && navigat
   (!ios || navigator.standalone || window.matchMedia("(display-mode: standalone)").matches);
 let subscription;
 
+function registerAlerts(sub) {
+  const keys = signedIn ? sub.toJSON?.().keys : undefined;
+  return api("push/subscribe", { endpoint: sub.endpoint, keys });
+}
+
 async function restoreAlerts() {
   if (!supportsAlerts || Notification.permission !== "granted") return;
   const registration = await navigator.serviceWorker.getRegistration();
@@ -131,7 +137,7 @@ async function restoreAlerts() {
   const { pushManager } = registration;
   const existing = await pushManager.getSubscription();
   if (existing) {
-    await api("push/subscribe", { endpoint: existing.endpoint });
+    await registerAlerts(existing);
     subscription = existing;
   }
 }
@@ -147,7 +153,7 @@ handle("enable-alerts", async () => {
   const applicationServerKey = Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
   const { pushManager } = await navigator.serviceWorker.ready;
   const sub = await pushManager.getSubscription() || await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
-  await api("push/subscribe", { endpoint: sub.endpoint });
+  await registerAlerts(sub);
   subscription = sub;
 });
 
