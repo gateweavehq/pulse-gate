@@ -98,10 +98,11 @@ async function setup(t, beforeApprovers) {
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
   async function request(route, { method = "POST", body = {}, raw, key = env.STAGING_ACCESS_KEY,
-    cookie, headerOrigin = origin, urlOrigin = origin } = {}) {
+    cookie, ip, headerOrigin = origin, urlOrigin = origin } = {}) {
     const path = route.startsWith("/") ? route : api + route;
     const headers = { Origin: headerOrigin, "Content-Type": "application/json" };
     if (headerOrigin === null) delete headers.Origin;
+    if (ip) headers["CF-Connecting-IP"] = ip;
     if (cookie) headers.Cookie = cookie;
     if (key != null) headers.Authorization = `Bearer ${key}`;
     return staging.fetch(new Request(urlOrigin + path, {
@@ -185,6 +186,41 @@ test("access requires the bearer key and both matching origins", async t => {
   }
   env.STAGING_ACCESS_KEY = "a".repeat(31);
   await refused(await request("proposal"), 401, "unauthorized");
+});
+
+test("ceremony limiter denies all four routes and the legacy alias before D1", async t => {
+  const { env, request } = await setup(t);
+  const limit = t.mock.fn(async () => ({ success: false }));
+  env.CEREMONY_LIMITER = { limit };
+  const prepare = t.mock.method(env.DB, "prepare");
+  const batch = t.mock.method(env.DB, "batch");
+  const cookie = "__Host-pg_session=" + "a".repeat(43);
+  const paths = ["enroll/start", "enroll/finish", "session/start", "session/finish", "/staging/api/session/start"];
+  for (const path of paths) {
+    const response = await request(path, { cookie, key: null });
+    await refused(response, 429, "busy");
+    assert.equal(response.headers.get("Retry-After"), "60");
+  }
+  assert.deepEqual(limit.mock.calls.map(call => call.arguments), paths.map(() => [{ key: "ceremony:unknown" }]));
+  assert.equal(prepare.mock.callCount(), 0);
+  assert.equal(batch.mock.callCount(), 0);
+});
+
+test("ceremony limiter keys allowed requests by connecting IP", async t => {
+  const { env, request } = await setup(t);
+  const limit = t.mock.fn(async () => ({ success: true }));
+  env.CEREMONY_LIMITER = { limit };
+  await ok(await request("session/start", { ip: "192.0.2.7", key: null }));
+  assert.deepEqual(limit.mock.calls.map(call => call.arguments), [[{ key: "ceremony:192.0.2.7" }]]);
+});
+
+test("agent requests and session status bypass the ceremony limiter", async t => {
+  const { env, request, agent } = await setup(t);
+  const limit = t.mock.fn(async () => ({ success: false }));
+  env.CEREMONY_LIMITER = { limit };
+  await ok(await agent("pending"));
+  await ok(await request("session", { method: "GET", key: null }));
+  assert.equal(limit.mock.callCount(), 0);
 });
 
 test("request bodies are capped at 16 KiB", async t => {
@@ -632,6 +668,24 @@ test("push subscriptions evict the oldest at ten and can be removed", async t =>
   assert.deepEqual(rows(), endpoints.slice(1));
   await ok(await request("push/unsubscribe", { body: { endpoint: endpoints[1] } }));
   assert.deepEqual(rows(), endpoints.slice(2));
+});
+
+test("subscribe removes revoked subscriptions before trimming ten active endpoints", async t => {
+  const { env, request, sql, signin } = await account(t);
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  const { response } = await signin();
+  await ok(response);
+  const cookie = response.headers.get("set-cookie").split(";")[0];
+  const { approver_id } = sql.prepare("SELECT approver_id FROM staging_sessions").get();
+  const endpoints = Array.from({ length: 10 }, (_, i) => "https://fcm.googleapis.com/" + i);
+  const insert = sql.prepare("INSERT INTO staging_push_subscriptions(endpoint, created_at, approver_id) VALUES (?, ?, ?)");
+  for (const endpoint of endpoints.slice(0, 9)) insert.run(endpoint, 1, approver_id);
+  sql.exec("INSERT INTO staging_approvers(id, name, created_at, revoked_at) VALUES ('revoked', 'Revoked', 1, 3)");
+  for (const suffix of ["a", "b"]) insert.run("https://fcm.googleapis.com/" + suffix, 2, "revoked");
+
+  await ok(await request("push/subscribe", { cookie, key: null, body: { endpoint: endpoints[9] } }));
+  const rows = sql.prepare("SELECT endpoint, approver_id FROM staging_push_subscriptions ORDER BY endpoint").all();
+  assert.deepEqual(rows.map(row => [row.endpoint, row.approver_id]), endpoints.map(endpoint => [endpoint, approver_id]));
 });
 
 test("VAPID signature verifies against the public key served without auth", async t => {
