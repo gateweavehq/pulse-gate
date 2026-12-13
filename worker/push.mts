@@ -35,5 +35,8 @@ export async function vapidHeaders(endpoint: string, jwk: JsonWebKey, subject: s
 export async function sendEmptyPush(endpoint: string, jwk: JsonWebKey) {
   if (!validEndpoint(endpoint)) throw new Error("Invalid push endpoint");
   const headers = await vapidHeaders(endpoint, jwk, "https://pulse-staging.gateweave.com", Date.now());
-  return fetch(endpoint, { method: "POST", headers, redirect: "error" });
+  // The Workers runtime throws a TypeError for the "error" redirect mode unless a
+  // compatibility flag is set, so no push ever left the Worker. "manual" does not
+  // follow redirects either.
+  return fetch(endpoint, { method: "POST", headers, redirect: "manual" });
 }
