@@ -26,7 +26,7 @@ function worker(script = source) {
   };
   const caches = {
     async open(name) { calls.push(["open", name]); return cache; },
-    async keys() { return ["pulsegate-root-shell-v1", "another-app", "pulsegate-root-shell-v2", "pulsegate-root-shell-v3", "pulsegate-staging-shell-v1"]; },
+    async keys() { return ["pulsegate-root-shell-v1", "another-app", "pulsegate-root-shell-v2", "pulsegate-root-shell-v3", "pulsegate-root-shell-v4", "pulsegate-staging-shell-v1"]; },
     async delete(name) { calls.push(["delete", name]); },
   };
   const self = {
@@ -67,7 +67,7 @@ test("install caches only static shell files and activation removes only old she
     "/fonts/fraunces.woff2", "/icon-192.png", "/icon-512.png", "/icon-maskable.png",
   ].sort());
   await dispatch("activate");
-  assert.deepEqual(calls.slice(1), [["delete", "pulsegate-root-shell-v1"], ["delete", "pulsegate-root-shell-v2"], ["claim"]]);
+  assert.deepEqual(calls.slice(1), [["delete", "pulsegate-root-shell-v1"], ["delete", "pulsegate-root-shell-v2"], ["delete", "pulsegate-root-shell-v3"], ["claim"]]);
 });
 
 test("root and legacy API, socket and MCP paths use only the network", async () => {

@@ -8,6 +8,41 @@ const reviewFields = {
   facts: [["Recipient", "<img>"]], consequence: "€12.34 will be sent to vendor@gateweave.com. Test only — no money moves.",
 };
 
+function runPage(context) {
+  const { document, window, location } = context;
+  const node = document.getElementById;
+  const stack = [];
+  const replaceState = (state, _, hash) => {
+    context.history.state = state;
+    location.hash = hash;
+  };
+  context.history ??= { replaceState };
+  context.history.pushState = (state, title, hash) => {
+    stack.push(location.hash);
+    replaceState(state, title, hash);
+  };
+  context.history.back = () => {
+    location.hash = stack.pop();
+    return window.hashchange();
+  };
+  const listen = window.addEventListener;
+  window.addEventListener = function(type, listener) {
+    listen.call(this, type, listener);
+    this[type] = listener;
+  };
+  window.scrollTo = window.clearTimeout = () => {};
+  window.setTimeout = (callback, delay) => { window.timer = { callback, delay }; };
+
+  for (const id of ["alert-switch", "tab-requests", "tab-rules", "tab-settings", "tab-history", "requests", "facts", "rules", "decisions"]) {
+    const item = node(id);
+    if (!item.setAttribute) Object.assign(item, domElement());
+  }
+  node("sheet").showModal = function() { this.open = true; };
+  node("sheet").close = function() { this.open = false; };
+  node("skeleton").hidden = false;
+  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+}
+
 function domElement() {
   return {
     setAttribute(name, value) { this[name] = value; },
@@ -22,10 +57,9 @@ for (const decision of ["approve", "reject"]) {
     const id = crypto.randomUUID();
     const nodes = new Map();
     const routes = [];
-    let focused;
     let status = "pending";
     const node = key => {
-      if (!nodes.has(key)) nodes.set(key, { ...domElement(), focus() { focused = key; }, addEventListener(event, callback) { this[event] = callback; } });
+      if (!nodes.has(key)) nodes.set(key, { ...domElement(), focus() {}, addEventListener(event, callback) { this[event] = callback; } });
       return nodes.get(key);
     };
     const context = {
@@ -55,7 +89,7 @@ for (const decision of ["approve", "reject"]) {
         return Response.json({ [status]: true });
       },
     };
-    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+    runPage(context);
     const event = { preventDefault() {} };
     await new Promise(resolve => setImmediate(resolve));
     assert.match(node("summary").textContent, /€12.34/);
@@ -69,11 +103,14 @@ for (const decision of ["approve", "reject"]) {
     assert.match(node("expiry").textContent, /Expires in/);
     assert.equal(node("redeem").hidden, true);
     await node(decision).click(event);
-    assert.deepEqual(routes, ["pending", "proposal", "policy", "approval/start", "approval/" + (decision === "approve" ? "finish" : "reject"), "proposal"]);
-    assert.equal(focused, "status");
-    assert.match(node("status").textContent, new RegExp(status, "i"));
-    assert.equal(node("status").textContent, decision === "approve"
-      ? "Approved. Finance may run this once within 2 min." : "Rejected. The agent cannot run it.");
+    assert.deepEqual(routes, ["pending", "proposal", "approval/start", "approval/" + (decision === "approve" ? "finish" : "reject"), "pending"]);
+    assert.equal(context.location.hash, "#requests");
+    assert.equal(node("review").hidden, true);
+    assert.equal(node("inbox").hidden, false);
+    assert.equal(node("notice").textContent, decision === "approve" ? "Approved · Send €12.34" : "Rejected");
+    assert.equal(context.window.timer.delay, 4000);
+    context.window.timer.callback();
+    assert.equal(node("snack").hidden, true);
   });
 }
 
@@ -118,14 +155,14 @@ for (const expired of [false, true]) {
         return expired ? Response.json({ error: "receipt_refused" }, { status: 409 }) : Response.json({ simulated: true });
       },
     };
-    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+    runPage(context);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(redirects, [[undefined, "", "/"]]);
     assert.equal(node("access").hidden, true);
     assert.equal(node("account").hidden, false);
     assert.equal(node("enrollment").hidden, false);
     await node("enroll").click(event);
-    assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending", "policy"]);
+    assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending"]);
     await node("practice").click(event);
     assert.equal(node("review").hidden, false);
     assert.equal(node("requester").textContent, "Practice request (not from an agent)");
@@ -136,7 +173,7 @@ for (const expired of [false, true]) {
     assert.equal(node("redeem").hidden, true);
     assert.equal(node("again").hidden, false);
     assert.deepEqual(stored, [["pulsegate.staging.credential", "credential"]]);
-    assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending", "policy", "approval/start", "approval/finish", "redeem"]);
+    assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending", "approval/start", "approval/finish", "redeem"]);
   });
 }
 
@@ -161,13 +198,13 @@ test("offline shell blocks approvals and the install hint is dismissible in iOS 
       },
       fetch: assert.fail, setInterval: () => 1,
     };
-    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+    runPage(context);
     assert.deepEqual(registrations, secure ? [["/sw.js", "/"]] : []);
     assert.equal(node("offline").hidden, false);
     assert.equal(node("approve").disabled, true);
     await node("access").submit({ preventDefault() {} });
     assert.equal(node("status").textContent, undefined);
-    assert.equal(node("install-hint").hidden, !(ios && safari && !standalone));
+    assert.equal(node("install-hint").hidden, !(ios && !standalone));
     if (!node("install-hint").hidden) {
       node("dismiss-hint").click();
       assert.equal(node("install-hint").hidden, true);
@@ -197,7 +234,7 @@ test("an offline shell reloads once the live page answers, and a new fragment re
       return new Response(null, { status: 200 });
     },
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+  runPage(context);
   await tick();
   assert.equal(reloads, 0);
   reachable = true;
@@ -229,7 +266,7 @@ test("a fragment change disables every action before the reload", () => {
     setInterval: () => 1,
     fetch: async () => Response.json({ signedIn: false, keyPathEnabled: false }),
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+  runPage(context);
   for (const id of ["begin", "enroll"]) node(id).disabled = false;
   listeners.hashchange();
   for (const id of ["begin", "enroll", "approve", "reject"]) assert.equal(node(id).disabled, true, id);
@@ -273,19 +310,18 @@ test("a registered tester can turn approval alerts on and off", async () => {
       return Response.json({ ok: true });
     },
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+  runPage(context);
   const event = { preventDefault() {} };
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(node("alerts").hidden, true);
   assert.equal(node("access").hidden, false);
   await node("access").submit(event);
   assert.equal(node("alerts").hidden, false);
-  await node("enable-alerts").click(event);
-  assert.equal(node("alerts-on").hidden, false);
-  assert.equal(node("disable-alerts").hidden, false);
-  await node("disable-alerts").click(event);
-  assert.equal(node("alerts-on").hidden, true);
-  assert.equal(node("enable-alerts").hidden, false);
+  assert.equal(node("alert-switch")["aria-checked"], "false");
+  await node("alert-switch").click(event);
+  assert.equal(node("alert-switch")["aria-checked"], "true");
+  await node("alert-switch").click(event);
+  assert.equal(node("alert-switch")["aria-checked"], "false");
   assert.deepEqual(calls, ["approval/start", "permission", "push/key", "subscribe locally", "push/subscribe",
     "push/unsubscribe", "unsubscribe locally"]);
 });
@@ -318,7 +354,7 @@ test("signed-out sign-in is visible outside Details and offers invite entry", as
       return Response.json({ summary: "Fixed simulation" });
     },
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+  runPage(context);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(node("account").hidden, false);
   assert.equal(node("access").hidden, true);
@@ -328,11 +364,11 @@ test("signed-out sign-in is visible outside Details and offers invite entry", as
   await node("signin").click({ preventDefault() {} });
   assert.equal(node("account").hidden, true);
   assert.equal(node("signout").hidden, false);
-  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "policy"]);
+  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending"]);
   assert.equal(node("practice").hidden, false);
   await node("practice").click({ preventDefault() {} });
   assert.equal(node("review").hidden, false);
-  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "policy", "approval/start"]);
+  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "approval/start"]);
 });
 
 for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "expired-session"]) {
@@ -387,7 +423,7 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
         assert.fail("Approval must not continue after a refused passkey: " + route);
       },
     };
-    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+    runPage(context);
     await new Promise(resolve => setImmediate(resolve));
     if (mode === "legacy") {
       node("access-key").value = "fixture";
@@ -402,7 +438,7 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
     const canonical = "https://pulse.example.test/#approve=" + id;
     assert.equal(node("approval-recovery-url").value, canonical);
     assert.equal(node("approve").disabled, mode === "expired-session");
-    const expected = mode === "legacy" ? ["session", "proposal"] : ["session", "pending", "proposal", "policy"];
+    const expected = mode === "legacy" ? ["session", "proposal"] : ["session", "pending", "proposal"];
     if (mode !== "unavailable") expected.push("approval/start");
     if (mode !== "unavailable" && mode !== "legacy") expected.push("approval/abandon");
     assert.deepEqual(routes, expected);
@@ -416,7 +452,7 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
       assert.equal(selected, "approval-recovery-url");
       assert.match(node("status").textContent, /Select and copy/);
       await node("reject").click({ preventDefault() {} });
-      assert.deepEqual(routes.slice(-3), ["approval/start", "approval/reject", "proposal"]);
+      assert.deepEqual(routes.slice(-3), ["approval/start", "approval/reject", "pending"]);
       assert.equal(node("passkey-recovery").hidden, true);
     } else {
       assert.deepEqual(copied, [canonical]);
@@ -426,10 +462,9 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
 }
 
 for (const waiting of [true, false]) {
-  test(`a #pending notification tap ${waiting ? "opens the waiting agent request" : "falls back to the page when nothing waits"}`, async () => {
+  test(`a #pending notification tap ${waiting ? "shows a single card" : "falls back to the page when nothing waits"}`, async () => {
     const id = "opaque_pending_1";
     const routes = [];
-    const replaced = [];
     let reloads = 0;
     const nodes = new Map();
     const node = key => {
@@ -439,7 +474,7 @@ for (const waiting of [true, false]) {
     const location = { pathname: "/", hash: "#pending", reload() { reloads += 1; } };
     const context = {
       window: { addEventListener() {} }, setInterval: () => 1, clearInterval() {},
-      location, history: { replaceState: (...args) => replaced.push(args) },
+      location,
       document: { createElement: domElement, getElementById: node, documentElement: { hasAttribute: () => false } },
       localStorage: { getItem: () => "registered" }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
       navigator: { credentials: { get: async () => ({ toJSON: () => ({}) }) } },
@@ -448,29 +483,23 @@ for (const waiting of [true, false]) {
         if (route === "session") return Response.json({ signedIn: true, keyPathEnabled: false });
         routes.push(route);
         if (route === "policy") return Response.json([]);
-        if (route === "pending") return Response.json(waiting ? [{ id }] : []);
+        if (route === "pending") return Response.json(waiting ? [{ id, title: "Delete data", summary: "Delete orders", risk: "high", expiresAt: Date.now() + 50000 }] : []);
         return Response.json({ id: "challenge", options: {} });
       },
     };
-    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+    runPage(context);
     for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-    assert.equal(routes[0], "pending");
-    if (waiting) {
-      assert.equal(location.hash, "#approve=" + id);
-      assert.equal(reloads, 1);
-      assert.deepEqual(routes, ["pending"]);
-    } else {
-      assert.equal(reloads, 0);
-      assert.deepEqual(routes, ["pending", "policy"]);
-      assert.deepEqual(JSON.parse(JSON.stringify(replaced)), [[null, "", "/"]]);
-      assert.equal(node("status").textContent, "No requests waiting. You'll get a notification when an agent asks.");
-    }
+    assert.deepEqual(routes, ["pending"]);
+    assert.equal(reloads, 0);
+    assert.equal(node("tab-requests")["aria-current"], "page");
+    assert.equal(node("requests").children.length, waiting ? 1 : 0);
+    assert.equal(node("empty").hidden, waiting);
+    assert.equal(node("practice").hidden, waiting);
   });
 }
 
 test("a #pending tap with no remembered passkey says only that nothing waits", async () => {
   const routes = [];
-  const replaced = [];
   const nodes = new Map();
   const node = key => {
     if (!nodes.has(key)) nodes.set(key, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
@@ -479,7 +508,6 @@ test("a #pending tap with no remembered passkey says only that nothing waits", a
   const context = {
     window: { addEventListener() {} }, setInterval: () => 1, clearInterval() {},
     location: { pathname: "/", hash: "#pending", reload: assert.fail },
-    history: { replaceState: (...args) => replaced.push(args) },
     document: { getElementById: node, documentElement: { hasAttribute: () => false } },
     localStorage: { getItem: () => null }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
     navigator: { credentials: { get: async () => ({ toJSON: () => ({}) }) } },
@@ -490,11 +518,11 @@ test("a #pending tap with no remembered passkey says only that nothing waits", a
       return Response.json([]);
     },
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+  runPage(context);
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(routes, ["pending", "policy"]);
-  assert.deepEqual(JSON.parse(JSON.stringify(replaced)), [[null, "", "/"]]);
-  assert.equal(node("status").textContent, "No requests waiting. You'll get a notification when an agent asks.");
+  assert.deepEqual(routes, ["pending"]);
+  assert.equal(node("practice").hidden, true);
+  assert.equal(node("empty").hidden, false);
 });
 
 test("two waiting requests open an inbox with a review button for each request", async () => {
@@ -515,13 +543,13 @@ test("two waiting requests open an inbox with a review button for each request",
       })));
     },
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+  runPage(context);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(node("inbox").hidden, false);
-  assert.equal(node("waiting").textContent, "Waiting requests (2)");
+  assert.equal(node("waiting").textContent, "2 requests waiting");
   const buttons = node("requests").children;
   assert.equal(buttons.length, 2);
-  assert.deepEqual(buttons[1].children.map(el => el.textContent), ["Delete data", "Delete <img>", "Critical", "1 min left"]);
+  assert.deepEqual(buttons[1].children.map(el => el.textContent), ["An agent", "Critical", "Delete data", "Delete <img>", undefined, "1 min left"]);
   buttons[1].click();
   assert.equal(location.hash, "#approve=opaque_34");
 });
@@ -561,7 +589,7 @@ async function installedPage({ count = 0, waiting = true, badges = true } = {}) 
       assert.fail(path);
     },
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+  runPage(context);
   await new Promise(resolve => setImmediate(resolve));
   return { node, routes, badgeCalls, worker, registration, messages, serviceWorker, location, prompt };
 }
@@ -570,10 +598,10 @@ const clickEvent = { preventDefault() {} };
 
 test("empty signed-in home starts practice only on request", async () => {
   const { node, routes } = await installedPage();
-  assert.deepEqual(routes, ["/api/session", "/api/pending", "/api/policy"]);
-  assert.equal(node("status").textContent, "No requests waiting. You'll get a notification when an agent asks.");
+  assert.deepEqual(routes, ["/api/session", "/api/pending"]);
+  assert.equal(node("empty").hidden, false);
   assert.equal(node("alerts").hidden, false);
-  assert.equal(node("alerts-off").hidden, false);
+  assert.equal(node("alert-switch")["aria-checked"], "false");
   assert.equal(node("practice").hidden, false);
   await node("practice").click(clickEvent);
   assert.equal(routes.at(-1), "/api/approval/start");
@@ -630,7 +658,8 @@ for (const retryFails of [false, true]) {
       PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
       navigator: { credentials: { get() {
         prompts++;
-        assert.equal(node("status").textContent, "Confirm with your passkey to change automatic approvals");
+        const promptStatus = node("sheet").open ? "sheet-status" : "status";
+        assert.equal(node(promptStatus).textContent, "Confirm with your passkey to change automatic approvals");
         return { toJSON: () => ({}) };
       } } },
       async fetch(path, init) {
@@ -638,7 +667,7 @@ for (const retryFails of [false, true]) {
         if (path === "/api/pending") return Response.json([]);
         if (path === "/api/session/start") return Response.json({ id: "signin", options: {} });
         if (path === "/api/session/finish") return Response.json({ credentialId: "registered" });
-        if (path === "/api/history") return Response.json([{ title: "<script>", summary: "<img>", decidedBy: "Automatic: Payments rule", decidedAt: 1 }]);
+        if (path === "/api/history") return Response.json([{ title: "<script>", summary: "<img>", status: "approved", decidedBy: "Automatic: Payments rule", decidedAt: 1 }]);
         if (init.method === "GET") return Response.json([
           { action: "payments.refund", id: "refund", valid: false, problem: "Daily limit is lower than the per-request limit", maxAmountMinor: 3000, dailyLimitMinor: 1000 },
           { action: "email.send", id: "rule", agentId: "<img>", valid: true, dailyLimitMinor: 5, usedCount: 2 },
@@ -648,8 +677,16 @@ for (const retryFails of [false, true]) {
         return Response.json({});
       },
     };
-    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+    runPage(context);
     await new Promise(resolve => setImmediate(resolve));
+    context.location.hash = "#history";
+    await context.window.hashchange();
+    const record = node("decisions").children[1].children;
+    assert.equal(record[0].textContent, "<script>");
+    assert.equal(record[1].textContent, "<img>");
+    assert.match(record[4].textContent, /Automatic: Payments rule/);
+    context.location.hash = "#rules";
+    await context.window.hashchange();
     assert.equal(node("preferences").hidden, false);
     const rows = node("rules").children;
     assert.deepEqual(rows.map(row => row.children[0].textContent), ["Payments", "Refunds", "Single-recipient emails", "Single-recipient emails"]);
@@ -658,22 +695,22 @@ for (const retryFails of [false, true]) {
     assert.equal(rows[3].children[1].textContent, "Up to 5 emails a day: 2 sent today");
     assert.equal(rows[3].children[2].textContent, "Only for agent <img>");
     assert.doesNotMatch(JSON.stringify(rows), /payments\.|email\.send/);
-    node("history").open = true;
-    await node("history").toggle();
-    assert.equal(node("decisions").children[0].children[0].textContent, "<script>");
-    assert.equal(node("decisions").children[0].children[1].textContent, "<img>");
-    assert.match(node("decisions").children[0].children[2].textContent, /Automatic: Payments rule/);
     rows[1].children[2].children[0].click();
+    assert.equal(node("sheet").open, true);
     assert.equal(node("maximum").value, "30");
     assert.equal(node("daily").value, "10");
     assert.equal(node("save-rule").disabled, true);
     assert.match(node("rule-error").textContent, /at least/);
+    node("cancel-rule").click();
+    assert.equal(node("sheet").open, false);
+    assert.deepEqual(writes, []);
     rows[3].children[3].children[0].click();
     node("presets").children[1].click();
     assert.equal(node("daily").value, "20");
     node("daily").value = "51";
     node("rule-form").input();
     assert.equal(node("save-rule").disabled, true);
+    node("cancel-rule").click();
     rows[0].children[2].children[0].click();
     node("presets").children[0].click();
     assert.deepEqual([node("maximum").value, node("daily").value], ["10", "50"]);
@@ -694,13 +731,202 @@ for (const retryFails of [false, true]) {
     assert.deepEqual(writes, [rule, rule]);
     assert.equal(node("daily").value, "5");
     assert.equal(node("maximum").value, "1.23");
+    assert.equal(node("sheet").open, retryFails);
+    if (retryFails) node("cancel-rule").click();
     const off = node("rules").children[3].children[3].children[1];
     assert.equal(off.textContent, "Turn off");
     await off.click();
     assert.deepEqual(writes.at(-1), { revoke: "rule" });
+    assert.equal(node("undo").hidden, false);
+    assert.equal(node("notice").textContent, "Single-recipient emails rule turned off ·");
+    await node("undo").click(clickEvent);
+    assert.deepEqual(writes.at(-1), { action: "email.send", agentId: "<img>", dailyLimitMinor: 5 });
     node("rules").children[3].children[3].children[0].click();
     node("presets").children[2].click();
     await node("rule-form").submit({ preventDefault() {} });
     assert.deepEqual(writes.at(-1), { action: "email.send", agentId: "<img>", dailyLimitMinor: 50 });
   });
 }
+
+test("decision bar puts Reject before the filled Approve button", () => {
+  const html = readFileSync(new URL("../staging/assets/index.html", import.meta.url), "utf8");
+  const bar = html.match(/<div class="action-bar">([\s\S]*?)<\/div>/)[1];
+  assert.deepEqual([...bar.matchAll(/id="(approve|reject)"/g)].map(match => match[1]), ["reject", "approve"]);
+  assert.match(bar, /id="approve" class="approve"/);
+  assert.match(html, /id="notice" aria-live="polite"/);
+  assert.match(html, /id="alert-switch" role="switch"/);
+  assert.match(html, /No requests waiting\.\s*<\/h2>\s*<p>You'll get a notification when an agent asks\./);
+});
+
+const actions = [
+  ["payments.send", "Send a payment", "Send €60.00 to a@example.org", "€60.00"],
+  ["payments.refund", "Refund a charge", "Refund €1,200.00 on ch_123456", "€1,200.00"],
+  ["email.send", "Send an email", "Email '<script>' to 125 recipients", "125 recipients"],
+  ["data.delete", "Delete data", "Delete 1,200 orders in production", "1,200 orders"],
+  ["deploy.production", "Deploy to production", "Deploy service v2.4.0 to production", "service v2.4.0"],
+  ["access.grant", "Grant access", "Grant admin access to a@example.org", "admin access to a@example.org"],
+  ["shell.command", "Run a shell command", 'Run "echo <img>" in /tmp', "echo <img>"],
+];
+
+async function mobilePage(hash = "#requests") {
+  const nodes = new Map();
+  function node(id) {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(domElement(), { hidden: true, focus() {} }));
+    return nodes.get(id);
+  }
+  const calls = [], intervals = new Map();
+  const rows = actions.map(([tool, title, summary], index) => ({
+    id: "request_" + index, agentName: "<img>", tool, title, summary: summary + " (test only)",
+    risk: "high", expiresAt: Date.now() + 240000,
+  }));
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const decisions = ["approved", "redeemed", "rejected", "expired"].map((status, index) => ({
+    ...rows[index], status, decidedAt: [Date.now(), Date.now(), +yesterday, 1][index],
+    decidedBy: ["you", "Automatic: Refunds rule", "rejected", "expired"][index],
+  }));
+  const context = {
+    window: domElement(), location: { hash }, navigator: { credentials: { get: () => ({ toJSON: () => ({}) }) } },
+    document: { getElementById: node, createElement: domElement, documentElement: { hasAttribute: () => false } },
+    localStorage: { getItem: () => "registered", setItem() {} },
+    PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+    setInterval(fn, ms) { intervals.set(ms, fn); return ms; }, clearInterval(ms) { intervals.delete(ms); },
+    async fetch(path, init) {
+      const body = init.body && JSON.parse(init.body);
+      calls.push([path, body]);
+      switch (path) {
+        case "/api/session": return Response.json({ signedIn: true });
+        case "/api/pending": return Response.json(rows);
+        case "/api/history": return Response.json(decisions);
+        case "/api/proposal": return Response.json({ ...rows.find(row => row.id === body.id), facts: [], status: "pending" });
+        case "/api/session/start": return Response.json({ id: "step", options: {} });
+        case "/api/session/finish": return Response.json({ credentialId: "registered" });
+        case "/api/policy":
+          if (!body) return Response.json([{ id: "payment", action: "payments.send", valid: true, usedMinor: 0,
+            maxAmountMinor: 1234, dailyLimitMinor: 5678 }]);
+          if (body.action && !calls.some(([route]) => route === "/api/session/finish")) {
+            return Response.json({ error: "step_up_required" }, { status: 403 });
+          }
+          return Response.json({});
+        default: assert.fail(path);
+      }
+    },
+  };
+  runPage(context);
+  await new Promise(resolve => setImmediate(resolve));
+  return { context, node, calls, intervals };
+}
+
+test("hash tabs, direct approval and browser back to Requests", async () => {
+  const { node, context } = await mobilePage("#approve=request_3");
+  assert.equal(node("review").hidden, false);
+  assert.equal(node("title").textContent, "Delete data");
+  await context.history.back();
+  assert.equal(context.location.hash, "#requests");
+  assert.equal(node("review").hidden, true);
+  for (const [hash, panel] of [["rules","preferences"], ["history","history"], ["settings","options"], ["pending","workspace"], ["requests","workspace"]]) {
+    context.location.hash = "#" + hash;
+    await context.window.hashchange();
+    assert.equal(node(panel).hidden, false);
+    const selected = hash === "pending" ? "requests" : hash;
+    for (const name of ["requests","rules","history","settings"]) {
+      assert.equal(node("tab-" + name)["aria-current"], name === selected ? "page" : "false");
+    }
+  }
+});
+
+test("cards use textContent and display human titles, key facts and pending count", async () => {
+  const { node } = await mobilePage();
+  assert.equal(node("badge").textContent, String(actions.length));
+  assert.equal(node("badge").hidden, false);
+  for (const [i, [tool, title, , fact]] of actions.entries()) {
+    const card = node("requests").children[i];
+    assert.deepEqual(card.children.slice(0, 4).map(n => n.textContent), ["<img>", "High", title, fact], tool);
+    assert.equal(card.children[5].textContent, "4 min left");
+  }
+});
+
+async function pull(node) {
+  node.pointerdown({ pointerId: 1, clientX: 90, clientY: 110 });
+  await node.pointermove({ pointerId: 1, clientX: 96, clientY: 210 });
+  node.pointerup();
+}
+
+test("pull refreshes pending, 15 s polling respects visibility and active tab", async () => {
+  const { node, calls, intervals, context } = await mobilePage();
+  const count = () => calls.filter(([path]) => path === "/api/pending").length;
+  assert.equal(count(), 1);
+  await pull(node("inbox"));
+  assert.equal(count(), 2);
+  intervals.get(15000)();
+  assert.equal(count(), 3);
+  context.document.hidden = true;
+  intervals.get(15000)();
+  assert.equal(count(), 3);
+  context.document.hidden = false;
+  await node("tab-history").click(clickEvent);
+  intervals.get(15000)();
+  assert.equal(count(), 3);
+});
+
+test("history filters, local calendar groups, automatic label and pull refresh", async () => {
+  const { node, calls } = await mobilePage("#history");
+  const list = node("decisions");
+  assert.deepEqual(list.children.filter(row => !row.className).map(row => row.textContent), ["Today", "Yesterday", "Earlier"]);
+  assert.equal(list.children[2].children.at(-1).textContent, "Automatic: Refunds rule");
+  for (const [index, button] of node("filters").children.entries()) {
+    button.click();
+    const records = list.children.filter(row => row.className === "record");
+    const expected = index ? [actions[index - 1][3]] : actions.slice(0, 4).map(row => row[3]);
+    assert.deepEqual(records.map(row => row.children[1].textContent), expected, button.textContent);
+  }
+  await pull(node("history"));
+  assert.equal(calls.filter(([path]) => path === "/api/history").length, 2);
+});
+
+test("Undo restores the exact payment limits and retries the same create after step-up", async () => {
+  const { node, calls } = await mobilePage("#rules");
+  await node("rules").children[0].children.at(-1).children[1].click();
+  assert.equal(node("notice").textContent, "Payments rule turned off ·");
+  assert.equal(node("undo").hidden, false);
+  await node("undo").click(clickEvent);
+  const values = { action: "payments.send", maxAmountMinor: 1234, dailyLimitMinor: 5678 };
+  assert.deepEqual(calls.filter(([path, body]) => path === "/api/policy" && body).map(([, body]) => body),
+    [{ revoke: "payment" }, values, values]);
+  assert.equal(calls.filter(([path]) => path === "/api/session/finish").length, 1);
+});
+
+test("signed-in Settings switch registers routed keys and unsubscribes", async () => {
+  const nodes = new Map(), writes = [];
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(domElement(), { hidden: true, focus() {} }));
+    return nodes.get(id);
+  };
+  const endpoint = "https://push.example.test/device";
+  const keys = { p256dh: "public-fixture", auth: "fixture" };
+  const sub = { endpoint, toJSON: () => ({ keys }), unsubscribe: () => writes.push("local unsubscribe") };
+  const pushManager = { getSubscription: async () => null, subscribe: async () => sub };
+  const Notification = { permission: "default", requestPermission() { return this.permission = "granted"; } };
+  runPage({
+    window: { ...domElement(), Notification, PushManager: {} }, location: { hash: "#settings" },
+    navigator: { serviceWorker: { ready: Promise.resolve({ pushManager }) } },
+    document: { getElementById: node, documentElement: { hasAttribute: () => false } },
+    localStorage: { getItem: () => "registered" }, Notification, atob, setInterval() {},
+    async fetch(path, init) {
+      if (path === "/api/session") return Response.json({ signedIn: true });
+      if (path === "/api/pending") return Response.json([]);
+      if (path === "/api/push/key") return Response.json({ publicKey: "-_8" });
+      writes.push([path, JSON.parse(init.body)]);
+      return Response.json({});
+    },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(node("options").hidden, false);
+  const toggle = node("alert-switch");
+  assert.equal(toggle["aria-checked"], "false");
+  await toggle.click(clickEvent);
+  assert.equal(toggle["aria-checked"], "true");
+  await toggle.click(clickEvent);
+  assert.equal(toggle["aria-checked"], "false");
+  assert.deepEqual(writes, [["/api/push/subscribe", { endpoint, keys }], ["/api/push/unsubscribe", { endpoint }], "local unsubscribe"]);
+});

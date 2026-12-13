@@ -95,14 +95,22 @@ test("homepage example switches between both decisions", () => {
 test("built approval page fits safe areas and keeps decision buttons within reach", () => {
   const css = read("styles.css", staging);
   assert.match(read("index.html", staging), /name="viewport" content="[^"]*viewport-fit=cover/);
-  assert.match(css, /\.approve-app \.action-bar\s*\{[^}]*position: sticky; bottom: 0;[^}]*padding-bottom: env\(safe-area-inset-bottom\)/);
-  assert.match(css, /\.approve-app \.action-bar button\s*\{[^}]*min-height: 48px/);
-  assert.match(css, /@media \(max-width: 430px\)[\s\S]*?#approve \{ grid-row: 1/);
+  for (const selector of ["#tabs", ".action-bar"]) {
+    const bar = css.split(".approve-app " + selector + " {")[1].split("}")[0];
+    assert.match(bar, /position: fixed/);
+    assert.match(bar, /env\(safe-area-inset-bottom\)/);
+  }
+  for (const [selector, minimum] of [["button", 48], [".action-bar button", 56]]) {
+    const block = css.split(".approve-app " + selector)[1].split("}")[0];
+    assert.ok(Number(block.match(/min-height: (\d+)px/)[1]) >= minimum);
+  }
 });
 
 test("staging sets light and dark theme colors and uses two columns on desktop", () => {
   const html = read("index.html", staging);
   assert.match(html, /name="theme-color" content="#f7f5f1" media="\(prefers-color-scheme: light\)"/);
   assert.match(html, /name="theme-color" content="#181c19" media="\(prefers-color-scheme: dark\)"/);
-  assert.match(read("styles.css", staging), /@media \(min-width: 960px\)[\s\S]*?\.approve-app \.workspace[^{]*\{[^}]*grid-template-columns: 340px minmax\(0, 640px\)/);
+  const desktop = read("styles.css", staging).split("@media (min-width: 960px)")[1];
+  assert.match(desktop, /\.approve-app #tabs \{[^}]*flex-direction: column/);
+  assert.match(desktop, /\.approve-app \.workspace \{[^}]*grid-template-columns: minmax\([^)]+\) minmax\(/);
 });

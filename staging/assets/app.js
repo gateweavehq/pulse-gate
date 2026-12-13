@@ -1,6 +1,6 @@
 const byId = id => document.getElementById(id);
 const credentialStorageKey = "pulsegate.staging.credential";
-const buttons = ["practice", "show-invite", "enroll", "begin", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "enable-alerts", "disable-alerts"].map(byId);
+const buttons = ["practice", "show-invite", "enroll", "begin", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "alert-switch", "undo"].map(byId);
 const messages = {
   invalid_rule: "Check the amounts and action.",
   too_many_rules: "Revoke an existing rule before adding another.",
@@ -19,8 +19,8 @@ let invite = location.hash.startsWith("#invite=") ? new URLSearchParams(location
 if (invite !== null) history.replaceState(history.state, "", location.pathname + location.search);
 let keyPathEnabled = false;
 let signedIn = false;
-const proposalId = location.hash.match(/^#approve=([A-Za-z0-9_-]{8,64})$/)?.[1];
-const explainer = byId("intro").textContent;
+const linkedId = () => location.hash.match(/^#approve=([A-Za-z0-9_-]{8,64})$/)?.[1];
+let proposalId = linkedId();
 let reviewed;
 let waiting = [];
 let credentialId = readCredential();
@@ -67,9 +67,9 @@ setInterval(retryLive, 5000);
 window.addEventListener("focus", retryLive);
 window.addEventListener("pageshow", retryLive);
 
-// A notification can reuse this window and change only the fragment. Never keep showing the previous request:
-// load the new one from scratch.
+// A notification may reuse this window. Route immediately, except during a ceremony or account change.
 window.addEventListener("hashchange", () => {
+  if (signedIn && !busy && !offline && !location.hash.startsWith("#invite=")) return route();
   leaving = true;
   // Hide the whole page: a review or begin call still in flight may write the old request back into it.
   document.documentElement.hidden = true;
@@ -111,13 +111,12 @@ if (window.isSecureContext && navigator.serviceWorker) {
 
 const ua = navigator.userAgent;
 const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-if (ios && /Version\/[\d.]+.*Safari\//.test(ua) && !/(CriOS|FxiOS|EdgiOS|OPiOS)/.test(ua) &&
-    !navigator.standalone && !window.matchMedia("(display-mode: standalone)").matches) {
+if (ios && !navigator.standalone && !window.matchMedia("(display-mode: standalone)").matches) {
   const hint = byId("install-hint");
   hint.hidden = false;
   byId("dismiss-hint").addEventListener("click", () => {
     hint.hidden = true;
-    byId("signin").focus();
+    byId("alert-switch").focus();
   });
 }
 
@@ -142,7 +141,13 @@ async function restoreAlerts() {
   }
 }
 
-handle("enable-alerts", async () => {
+handle("alert-switch", async () => {
+  if (subscription) {
+    await api("push/unsubscribe", { endpoint: subscription.endpoint });
+    await subscription.unsubscribe();
+    subscription = undefined;
+    return;
+  }
   if (await Notification.requestPermission() !== "granted") {
     announce("Approval alerts need notification permission.");
     return;
@@ -157,16 +162,10 @@ handle("enable-alerts", async () => {
   subscription = sub;
 });
 
-handle("disable-alerts", async () => {
-  await api("push/unsubscribe", { endpoint: subscription.endpoint });
-  await subscription.unsubscribe();
-  subscription = undefined;
-});
-
 function announce(message) {
-  const status = byId("status");
+  const status = byId(editing ? "sheet-status" : "status");
   status.textContent = message;
-  status.focus();
+  if (!editing) status.focus();
 }
 
 function readCredential() {
@@ -226,14 +225,16 @@ async function api(endpoint, body) {
 }
 
 function updateControls() {
+  const denied = supportsAlerts && Notification.permission === "denied";
   byId("alerts").hidden = !signedIn && (!credentialId || !byId("account").hidden || !byId("access").hidden);
-  byId("alerts-off").hidden = Boolean(subscription);
-  byId("enable-alerts").hidden = Boolean(subscription);
-  byId("alerts-on").hidden = byId("disable-alerts").hidden = !subscription;
+  byId("alert-switch").setAttribute("aria-checked", String(Boolean(subscription)));
+  byId("alert-info").textContent = !supportsAlerts ? "Unavailable in this browser or mode." :
+    denied ? "Notifications blocked. Allow them in browser settings." :
+    subscription ? "On · Notify me about new requests" : "Off · Turn on alerts";
   const pending = proposalId ? reviewed?.status === "pending" : Boolean(proposal);
   validateRule();
   buttons.forEach(button => { button.disabled = busy || offline || leaving; });
-  if (!supportsAlerts || Notification.permission === "denied") byId("enable-alerts").disabled = true;
+  if (!supportsAlerts || denied) byId("alert-switch").disabled = true;
   for (const id of ["approve", "reject"]) {
     byId(id).hidden = !pending || leaving;
     byId(id).disabled = busy || offline || leaving || !credentialId || !pending;
@@ -320,13 +321,24 @@ byId("visibility").addEventListener("click", () => {
 });
 
 function showAccess() {
-  byId("preferences").hidden = !signedIn;
-  byId("intro").textContent = signedIn ? "Your passkey lets the agent run the approved action once." : explainer;
-  byId("intro").hidden = signedIn && !proposalId;
-  byId("choose").hidden = true;
+  byId("tabs").hidden = byId("inbox").hidden = !signedIn;
+  byId("welcome").hidden = signedIn;
+  byId("passkey-info").textContent = credentialId ? "Signed in with a passkey on this device." : "Sign in with your passkey to approve on this device.";
   if (!signedIn) {
-    byId("waiting").hidden = byId("inbox").hidden = true;
+    navigation++;
+    if (!byId("snack").hidden) dismissSnack();
+    byId("rules").replaceChildren();
+    byId("decisions").replaceChildren();
+    byId("requests").replaceChildren();
+    byId("badge").hidden = true;
+    byId("empty").hidden = true;
+    byId("skeleton").hidden = false;
+    for (const panel of Object.values(panels)) byId(panel).hidden = true;
+    if (editing) closeEditor();
     subscription = undefined;
+    waiting = [];
+    pendingLoaded = false;
+    decisions = [];
   }
   byId("practice").hidden = true;
   byId("account").hidden = signedIn && Boolean(credentialId);
@@ -361,36 +373,115 @@ async function updateBadge(count) {
   }
 }
 
+// Pending and history expose the action summary, without the proposal arguments.
+function keyFact({ summary }) {
+  const text = summary.replace(/ \(test only\)$/, "");
+  for (const pattern of [
+    /^(?:Send|Refund) (€[\d,.]+) /,
+    /^Delete (.+) in \S+$/,
+    /^Deploy (.+) to production$/,
+    /^Email .+ to ([\d,]+ recipients?)$/,
+    /^Grant (.+)$/,
+    /^Run "(.+)" in .+$/,
+  ]) {
+    const match = text.match(pattern);
+    if (match) return match[1];
+  }
+  return text;
+}
+
 function renderInbox() {
-  byId("waiting").hidden = !proposalId || !waiting.some(row => row.id !== proposalId);
-  byId("waiting").textContent = "Waiting requests (" + waiting.length + ")";
-  byId("inbox").hidden = !waiting.length;
+  const count = waiting.length;
+  byId("badge").textContent = String(count);
+  byId("badge").hidden = !count;
+  byId("waiting").textContent = count ? count + (count === 1 ? " request waiting" : " requests waiting") : "";
+  byId("empty").hidden = Boolean(count);
+  byId("choose").hidden = !count || Boolean(proposalId) || !byId("review").hidden;
+  byId("practice").hidden = Boolean(count || !credentialId || !byId("review").hidden);
+  const focused = document.activeElement;
+  let restore;
   byId("requests").replaceChildren(...waiting.map(row => {
     const button = document.createElement("button");
+    button.id = "card-" + row.id;
+    if (focused?.id === button.id) restore = button;
     if (row.id === proposalId) button.setAttribute("aria-current", "true");
     const risk = element("span", riskLabel(row.risk));
-    risk.className = "risk";
-    button.append(element("strong", row.title), element("span", row.summary), risk,
-      element("span", minutesLeft(row.expiresAt) + " min left"));
+    risk.className = "risk " + row.risk;
+    const agent = element("span", row.agentName || "An agent");
+    agent.className = "agent";
+    const bar = document.createElement("progress");
+    bar.max = 300000;
+    bar.value = Math.max(0, row.expiresAt - Date.now());
+    bar.setAttribute("aria-hidden", "true");
+    button.append(agent, risk, element("span", row.title), element("strong", keyFact(row)),
+      bar, element("small", minutesLeft(row.expiresAt) + " min left"));
     button.addEventListener("click", () => {
-      if (!busy && !offline && !leaving) location.hash = "#approve=" + row.id;
+      if (busy || offline || leaving) return;
+      const hash = "#approve=" + row.id;
+      if (proposalId) history.replaceState(history.state, "", hash);
+      else history.pushState({ fromFeed: true }, "", hash);
+      void route();
     });
     return button;
   }));
+  restore?.focus({ preventScroll: true });
 }
 
 function removeReviewed() {
-  if (!signedIn || !waiting.length) return;
+  if (!signedIn) return;
+  pendingVersion++;
+  byId("skeleton").hidden = true;
   waiting = waiting.filter(row => row.id !== proposalId && row.expiresAt > Date.now());
   updateBadge(waiting.length);
   renderInbox();
 }
 
+function backToFeed() {
+  if (busy) return;
+  if (signedIn) history.back();
+  else location.hash = "#requests";
+}
+
+byId("back").addEventListener("click", backToFeed);
 window.addEventListener("keydown", event => {
-  if (event.key === "Escape" && !busy && !byId("review").hidden && waiting.length > 1) {
-    location.hash = "#pending";
-  }
+  if (event.key === "Escape" && !byId("review").hidden) backToFeed();
 });
+
+let dismissTimer;
+let undoRule;
+function dismissSnack() {
+  byId("snack").hidden = true;
+  undoRule = undefined;
+  window.clearTimeout(dismissTimer);
+}
+byId("dismiss").addEventListener("click", dismissSnack);
+
+function snack(message, rule) {
+  dismissSnack();
+  undoRule = rule;
+  byId("undo").hidden = !rule;
+  byId("snack").hidden = false;
+  byId("notice").textContent = message;
+  dismissTimer = window.setTimeout(dismissSnack, 4000);
+}
+
+function vibrate() {
+  try {
+    navigator.vibrate?.(10);
+  } catch {
+    // Haptics are optional.
+  }
+}
+
+function finishDecision(approved) {
+  if (leaving) return;
+  const fact = keyFact(reviewed);
+  const action = reviewed.title === "Send a payment" ? "Send " + fact : reviewed.title;
+  removeReviewed();
+  history.replaceState(null, "", "#requests");
+  void route();
+  snack(approved ? "Approved · " + action : "Rejected");
+}
 
 const euros = minor => "€" + (minor / 100).toFixed(2);
 
@@ -432,13 +523,19 @@ function ruleRow(action, rule) {
   const actions = element("div", "");
   actions.className = "rule-actions";
   if (kinds.has(action)) {
-    actions.append(ruleButton(rule ? "Edit" : "Turn on", () => openEditor(item, action, rule)));
+    actions.append(ruleButton(rule ? "Edit" : "Turn on", () => openEditor(action, rule)));
   }
   if (rule) {
     const off = ruleButton("Turn off", async () => {
+      const version = navigation;
       off.disabled = true;
       try {
         await api("policy", { revoke: rule.id });
+        if (version !== navigation) return;
+        const previous = { action, dailyLimitMinor: rule.dailyLimitMinor };
+        if (rule.agentId) previous.agentId = rule.agentId;
+        if (rule.maxAmountMinor != null) previous.maxAmountMinor = rule.maxAmountMinor;
+        snack(label + " rule turned off ·", previous);
         await loadRules();
       } catch (error) {
         off.disabled = false;
@@ -453,9 +550,10 @@ function ruleRow(action, rule) {
 
 async function loadRules() {
   const list = byId("rules");
+  const version = navigation;
   try {
     const rules = await api("policy");
-    closeEditor();
+    if (version !== navigation || !signedIn) return;
     list.replaceChildren();
     for (const action of kinds.keys()) {
       list.append(ruleRow(action, rules.find(rule => rule.action === action && !rule.agentId)));
@@ -464,22 +562,25 @@ async function loadRules() {
       if (rule.agentId || !kinds.has(rule.action)) list.append(ruleRow(rule.action, rule));
     }
   } catch {
-    closeEditor();
+    if (version !== navigation) return;
     list.textContent = "Could not load automatic approvals.";
   }
 }
 
 function closeEditor() {
   editor.hidden = true;
-  if (editing) byId("preferences").append(editor);
+  byId("sheet").close();
   editing = undefined;
 }
 byId("cancel-rule").addEventListener("click", closeEditor);
 
-function openEditor(item, action, rule) {
+function openEditor(action, rule) {
   editing = { action };
   if (rule?.agentId) editing.agentId = rule.agentId;
-  item.append(editor);
+  if (!byId("snack").hidden) dismissSnack();
+  byId("sheet-title").textContent = kinds.get(action);
+  byId("sheet-status").textContent = "";
+  byId("status").textContent = "";
   editor.hidden = false;
   const email = action === "email.send";
   const max = byId("maximum");
@@ -512,7 +613,12 @@ function openEditor(item, action, rule) {
     daily.value = email ? "5" : "50";
   }
   validateRule();
+  byId("sheet").showModal();
 }
+byId("sheet").addEventListener("cancel", closeEditor);
+byId("sheet").addEventListener("click", event => {
+  if (event.target === byId("sheet")) closeEditor();
+});
 
 function validateRule() {
   if (!editing) return;
@@ -539,7 +645,16 @@ editor.addEventListener("input", validateRule);
 
 handle("rule-form", async () => {
   const rule = validateRule();
-  if (!rule) return;
+  if (rule) await saveRule(rule);
+}, "submit");
+
+handle("undo", async () => {
+  const rule = undoRule;
+  dismissSnack();
+  if (rule) await saveRule(rule);
+});
+
+async function saveRule(rule) {
   try {
     await api("policy", rule);
   } catch (error) {
@@ -548,55 +663,223 @@ handle("rule-form", async () => {
     await signin(Boolean(credentialId), true);
     await api("policy", rule);
   }
-  announce("Automatic approval saved.");
+  closeEditor();
+  byId("status").textContent = "";
+  snack("Automatic approval saved.");
   await loadRules();
-}, "submit");
+}
 
-byId("history").addEventListener("toggle", async () => {
-  if (!signedIn || !byId("history").open) return;
+const filters = {
+  All: () => true,
+  You: row => row.decidedBy === "you",
+  Automatic: row => row.decidedBy?.startsWith("Automatic:"),
+  Rejected: row => row.status === "rejected",
+  Expired: row => row.status === "expired",
+};
+let decisions = [];
+let filter = "All";
+
+function renderHistory() {
   const list = byId("decisions");
-  try {
-    const decisions = await api("history");
-    list.replaceChildren();
-    if (!decisions.length) list.append(element("li", "No decisions yet."));
-    for (const d of decisions) {
+  list.replaceChildren();
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const groups = { Today: [], Yesterday: [], Earlier: [] };
+  for (const row of decisions.filter(filters[filter])) {
+    const group = row.decidedAt >= today ? "Today" : row.decidedAt >= yesterday ? "Yesterday" : "Earlier";
+    groups[group].push(row);
+  }
+  for (const [name, rows] of Object.entries(groups)) {
+    if (!rows.length) continue;
+    list.append(element("li", name));
+    for (const row of rows) {
       const item = element("li", "");
-      item.append(element("strong", d.title), element("span", d.summary),
-        element("small", [d.status, d.decidedBy, d.agentId, new Date(d.decidedAt).toLocaleString()].filter(Boolean).join(" · ")));
+      item.className = "record";
+      const chip = element("span", riskLabel(row.status));
+      chip.className = "chip " + row.status;
+      const when = new Date(row.decidedAt);
+      const time = when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      item.append(element("strong", row.title), element("span", keyFact(row)), chip,
+        element("small", name === "Earlier" ? when.toLocaleDateString() + " · " + time : time));
+      if (filters.Automatic(row)) item.append(element("small", row.decidedBy));
       list.append(item);
     }
-  } catch {
-    list.textContent = "Could not load recent decisions.";
   }
-});
+  if (!list.children.length) list.append(element("li", "No decisions yet."));
+}
 
-async function openPending() {
+async function loadHistory() {
+  const list = byId("decisions");
+  const version = navigation;
   try {
-    waiting = await api("pending", {});
+    const rows = await api("history");
+    if (version !== navigation || !signedIn) return;
+    decisions = rows;
+    renderHistory();
+  } catch {
+    if (version === navigation) list.textContent = "Could not load recent decisions.";
+  }
+}
+
+let navigation = 0;
+let pendingVersion = 0;
+let pendingLoaded = false;
+let tab;
+const panels = { requests: "workspace", rules: "preferences", history: "history", settings: "options" };
+
+// Handle tab taps directly so matching element IDs do not scroll the page.
+for (const name of Object.keys(panels)) {
+  byId("tab-" + name).addEventListener("click", event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    if (busy || offline || leaving) return;
+    const hash = "#" + name;
+    if (location.hash !== hash) history.pushState(null, "", hash);
+    return route();
+  });
+}
+
+async function refreshPending() {
+  const version = ++pendingVersion;
+  try {
+    const rows = await api("pending", {});
+    if (version !== pendingVersion || !signedIn) return;
+    pendingLoaded = true;
+    waiting = rows;
+    updateBadge(rows.length);
+    renderInbox();
   } catch (error) {
-    // Never fall back to the practice request when the inbox cannot load.
-    announce(error.message);
-    return;
+    if (version === pendingVersion) announce(error.message);
+  } finally {
+    if (version === pendingVersion) byId("skeleton").hidden = true;
   }
-  updateBadge(waiting.length);
-  if (!proposalId && waiting.length === 1) {
-    location.hash = "#approve=" + waiting[0].id;
-    reloadWhenIdle();
-    return;
+}
+
+async function route() {
+  const version = ++navigation;
+  if (!byId("snack").hidden) dismissSnack();
+  const next = location.hash.slice(1);
+  const id = linkedId();
+  // A push can open a fresh window or replace a different tab. Give it a feed to go back to.
+  if (id && !history.state?.fromFeed) {
+    history.replaceState(null, "", "#requests");
+    history.pushState({ fromFeed: true }, "", "#approve=" + id);
   }
+  tab = Object.hasOwn(panels, next) ? next : "requests";
+  for (const [name, panel] of Object.entries(panels)) {
+    byId(panel).hidden = name !== tab;
+    byId("tab-" + name).setAttribute("aria-current", name === tab ? "page" : "false");
+  }
+  if (editing) closeEditor();
+  hideBrowserRecovery();
   byId("status").textContent = "";
-  if (waiting.length) renderInbox();
-  if (proposalId && credentialId) {
-    await review();
-  } else if (waiting.length) {
-    byId("choose").hidden = false;
-  } else if (!proposalId) {
-    if (location.hash === "#pending") history.replaceState(null, "", location.pathname);
-    byId("status").textContent = "No requests waiting. You'll get a notification when an agent asks.";
-    byId("practice").hidden = !credentialId;
+  byId("review").hidden = true;
+  if (countdown) clearInterval(countdown);
+  reviewed = proposal = token = undefined;
+  linkedChallengePending = false;
+  proposalId = id;
+  updateControls();
+  window.scrollTo(0, 0);
+  if (tab === "rules") return loadRules();
+  if (tab === "history") {
+    byId("filters").replaceChildren(...Object.keys(filters).map(name => {
+      const button = ruleButton(name, () => {
+        filter = name;
+        for (const chip of byId("filters").children) chip.setAttribute("aria-pressed", String(button === chip));
+        renderHistory();
+      });
+      button.setAttribute("aria-pressed", String(name === filter));
+      return button;
+    }));
+    return loadHistory();
   }
-  if (signedIn) void loadRules();
+  if (tab !== "requests") return;
+  byId("inbox").hidden = false;
+  if (pendingLoaded) renderInbox();
+  // Fetch the full proposal immediately, independently of the feed.
+  const refresh = refreshPending();
+  if (id && credentialId) {
+    try {
+      await review();
+    } catch (error) {
+      if (version === navigation) announce(error.message);
+    }
+    updateControls();
+  }
+  await refresh;
+}
+
+let polling = false;
+async function openPending() {
+  await route();
+  if (signedIn && tab !== "requests") await refreshPending();
+  if (!signedIn) return;
   await restoreAlerts().catch(() => {});
+  updateControls();
+  if (polling) return;
+  polling = true;
+  setInterval(() => {
+    if (signedIn && !busy && !offline && !document.hidden && tab === "requests" && byId("review").hidden) {
+      void refreshPending();
+    }
+  }, 15000);
+}
+
+// Guard native button activation even when a drag ends inside its starting target.
+let press;
+window.addEventListener("pointerdown", event => { press = event; }, true);
+window.addEventListener("pointermove", event => {
+  if (press && press.pointerId === event.pointerId &&
+      Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > 12) press = null;
+}, true);
+window.addEventListener("click", event => {
+  if (press === null && event.detail) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+
+function gesture(node, direction, callback) {
+  let start;
+  node.addEventListener("pointerdown", event => {
+    if (busy || offline || event.isPrimary === false) return;
+    if (direction === "right" && (event.clientX > 28 || byId("review").hidden)) return;
+    if (direction === "pull" && (window.scrollY > 0 || node.scrollTop > 0)) return;
+    start = event;
+  });
+  node.addEventListener("pointercancel", () => {
+    start = undefined;
+    byId("spinner").hidden = true;
+  });
+  node.addEventListener("pointermove", event => {
+    if (!start || event.pointerId !== start.pointerId) return;
+    const x = event.clientX - start.clientX;
+    const y = event.clientY - start.clientY;
+    const vertical = y > Math.abs(x);
+    if (direction === "pull") byId("spinner").hidden = !vertical || y < 18;
+    if (direction === "right" ? x > 75 && x > Math.abs(y) : vertical && y > 70) {
+      start = undefined;
+      return callback();
+    }
+  });
+  node.addEventListener("pointerup", () => {
+    if (start) byId("spinner").hidden = true;
+    start = undefined;
+  });
+}
+
+gesture(window, "right", backToFeed);
+gesture(byId("sheet"), "down", closeEditor);
+for (const [id, refresh] of [["inbox", refreshPending], ["history", loadHistory]]) {
+  const allowPull = () => { byId(id).className = window.scrollY > 0 ? "" : "pullable"; };
+  allowPull();
+  window.addEventListener("scroll", allowPull, { passive: true });
+  gesture(byId(id), "pull", async () => {
+    await refresh();
+    byId("spinner").hidden = true;
+  });
 }
 
 async function enterAccount(id) {
@@ -656,12 +939,19 @@ function updateExpiry() {
 }
 
 async function review() {
-  reviewed = await api("proposal", { id: proposalId });
+  const version = navigation;
+  const result = await api("proposal", { id: proposalId });
+  if (version !== navigation || leaving) return;
+  reviewed = result;
+  byId("arguments").hidden = false;
+  byId("arguments").open = false;
+  byId("choose").hidden = true;
   if (reviewed.status !== "pending") removeReviewed();
   clearInterval(countdown);
   byId("requester").textContent = (reviewed.agentName || "An agent") + " wants to:";
   byId("title").textContent = reviewed.title;
   byId("risk").textContent = riskLabel(reviewed.risk);
+  byId("risk").className = "risk " + reviewed.risk;
   byId("facts").replaceChildren(...reviewed.facts.flatMap(([label, value]) => [element("dt", label), element("dd", value)]));
   byId("summary").textContent = reviewed.summary;
   byId("consequences").textContent = reviewed.consequence;
@@ -670,6 +960,7 @@ async function review() {
   byId("details").textContent = reviewed.title + "\n" + JSON.stringify(reviewed.args, null, 2);
   byId("settings").hidden = byId("access").hidden = true;
   byId("review").hidden = false;
+  byId("practice").hidden = true;
   byId("enrollment").hidden = !invite;
   byId("expiry").textContent = "";
   if (reviewed.status === "pending") {
@@ -704,6 +995,11 @@ async function begin() {
   token = undefined;
   byId("settings").hidden = byId("access").hidden = true;
   byId("enrollment").hidden = true;
+  if (signedIn && location.hash !== "#practice") history.pushState(null, "", "#practice");
+  byId("facts").replaceChildren();
+  byId("expiry").textContent = "";
+  byId("reason").hidden = true;
+  byId("risk").className = "risk high";
   byId("arguments").hidden = true;
   byId("requester").textContent = "Practice request (not from an agent)";
   byId("title").textContent = proposal.summary;
@@ -717,7 +1013,11 @@ async function begin() {
 
 handle("access", async () => {
   await begin();
-  if (credentialId) byId("account").hidden = true;
+  if (credentialId) {
+    byId("account").hidden = byId("welcome").hidden = true;
+    byId("workspace").hidden = byId("options").hidden = false;
+    byId("profile").hidden = true;
+  }
   if (credentialId) await restoreAlerts().catch(() => {});
 }, "submit");
 handle("practice", begin);
@@ -747,7 +1047,8 @@ handle("approve", async () => {
   ({ token } = await api("approval/finish", { id: proposal.id, response: passkey.toJSON() }));
   linkedChallengePending = false;
   proposal = undefined;
-  if (proposalId) return review();
+  vibrate();
+  if (proposalId) return signedIn ? finishDecision(true) : review();
   announce("Approved — the single-use receipt is ready.");
 });
 
@@ -756,7 +1057,8 @@ handle("reject", async () => {
   await api("approval/reject", { id: proposal.id });
   linkedChallengePending = false;
   proposal = token = undefined;
-  if (proposalId) return review();
+  vibrate();
+  if (proposalId) return signedIn ? finishDecision(false) : review();
   announce("Rejected. The test action did not run.");
 });
 
