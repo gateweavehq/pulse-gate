@@ -1313,3 +1313,41 @@ test("offline verification of Worker-issued receipts", async t => {
     assert.deepEqual(await verify((await issue(context)).token, "--issuer", origin), { valid: false, reason: "expired" });
   });
 });
+
+test("only the challenge owner can abandon, and another browser can approve the same proposal", async t => {
+  const { sql, request, agent, signin, publications } = await account(t);
+  const { response } = await signin();
+  await ok(response);
+  const cookie = response.headers.get("set-cookie").split(";")[0];
+  const owner = sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id;
+  const now = Date.now();
+  sql.prepare("INSERT INTO staging_approvers (id, name, created_at) VALUES ('other-owner','Other approver',?)").run(now);
+  const addSession = (accountId, marker) => {
+    const value = marker.repeat(43);
+    sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
+      .run(hash(value), accountId, now, now + 60_000);
+    return "__Host-pg_session=" + value;
+  };
+  const otherCookie = addSession("other-owner", "o");
+  const secondBrowser = addSession(owner, "b");
+  const { id } = await ok(await agent("propose", payment));
+  const start = cookie => request("approval/start", { cookie, key: null, body: { proposalId: id, credentialId: credential.id } });
+  const old = await ok(await start(cookie));
+  const body = { id: old.id, proposalId: id };
+  await refused(await start(secondBrowser), 409, "approval_unavailable");
+  await refused(await request("approval/abandon", { body }), 401, "unauthorized");
+  await refused(await request("approval/abandon", { cookie: otherCookie, key: null, body }), 409, "approval_unavailable");
+  await refused(await request("approval/abandon", { cookie, key: null, body: { ...body, proposalId: "unrelated" } }), 409, "approval_unavailable");
+  assert.deepEqual(await ok(await request("approval/abandon", { cookie, key: null, body })), { abandoned: true });
+  assert.equal((await ok(await agent("status", { id }))).status, "pending");
+  assert.deepEqual(publications.map(p => p.state.status), ["pending"]);
+  await refused(await request("approval/finish", { cookie, key: null, body: { id: old.id, response: fixture.withVerification.response } }), 409, "approval_unavailable");
+  const replacement = await ok(await start(secondBrowser));
+  assert.notEqual(replacement.id, old.id);
+  await refused(await request("approval/abandon", { cookie, key: null, body }), 409, "approval_unavailable");
+  sql.prepare("UPDATE challenges SET nonce = ? WHERE id = ?").run(fixture.withVerification.challenge, replacement.id);
+  sql.prepare("UPDATE approval_passkeys SET counter = ?").run(credential.counter);
+  assert.deepEqual(await ok(await request("approval/finish", { cookie: secondBrowser, key: null,
+    body: { id: replacement.id, response: fixture.withVerification.response } })), { approved: true });
+  assert.deepEqual(publications.map(p => p.state.status), ["pending", "approved"]);
+});

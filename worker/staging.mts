@@ -555,6 +555,22 @@ export default {
             .bind(id, digest, summary, options.challenge, now, now + lifetimeMs, credential.id, audience).run();
           return json({ id, summary, options });
         }
+        case "/api/approval/abandon": {
+          if (!session) return json({ error: "unauthorized" }, 401);
+          const now = Date.now();
+          const abandoned = await db.prepare(`UPDATE challenges SET expires_at = 0
+            WHERE id = ? AND approval_audience = ? AND status = 'pending' AND expires_at > ?
+            AND EXISTS (SELECT 1 FROM staging_proposals s WHERE s.id = ? AND s.challenge_id = challenges.id
+              AND s.action_hash = challenges.action_hash AND s.status = 'pending' AND s.expires_at > ?)
+            AND EXISTS (SELECT 1 FROM approval_passkeys p
+              JOIN staging_approvers a ON a.id = p.approver_id
+              JOIN staging_sessions session ON session.approver_id = a.id
+              WHERE p.id = challenges.approval_credential_id AND p.revoked_at IS NULL AND a.revoked_at IS NULL
+                AND session.token_hash = ? AND session.expires_at > ? AND session.revoked_at IS NULL)
+            RETURNING id`).bind(field(body.id), audience, now, field(body.proposalId), now, session.token_hash, now)
+            .first<{ id: string }>();
+          return abandoned ? json({ abandoned: true }) : unavailable();
+        }
         case "/api/approval/finish": {
           const id = field(body.id);
           const snapshot = await db.prepare(`SELECT c.nonce, c.action_hash AS actionHash, s.id AS proposalId, p.id, p.user_handle AS userHandle, p.public_key AS publicKey, p.counter

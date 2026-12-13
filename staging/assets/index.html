@@ -54,6 +54,18 @@
         <button id="redeem" hidden>Run simulated action</button>
       </div>
     </section>
+    <section class="panel" id="passkey-recovery" aria-labelledby="passkey-recovery-title" hidden>
+      <h2 id="passkey-recovery-title">Continue in your browser</h2>
+      <p>Use the browser where you registered your passkey.</p>
+      <p id="passkey-recovery-detail"></p>
+      <div id="approval-recovery-link" hidden>
+        <label for="approval-recovery-url">Approval link</label>
+        <div class="field">
+          <input id="approval-recovery-url" type="url" readonly>
+          <button id="copy-approval-link" type="button">Copy link</button>
+        </div>
+      </div>
+    </section>
     <p id="status" role="status" tabindex="-1"></p>
     <button id="again" hidden>Review another test action</button>
   </main>
