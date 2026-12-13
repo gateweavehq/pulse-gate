@@ -36,7 +36,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -467,6 +467,9 @@ test("only an expired pending challenge can be replaced and rejection publishes 
   await refused(await request("approval/reject", { body: { id: challenge.id } }), 409, "approval_unavailable");
   await ok(await request("approval/reject", { body: { id: replacement.id } }));
   const status = await ok(await agent("status", { id }));
+  const decision = sql.prepare("SELECT decided_by, decided_at FROM staging_proposals WHERE id = ?").get(id);
+  assert.equal(decision.decided_by, "rejected");
+  assert.ok(decision.decided_at > 0);
   assert.deepEqual(publications.map(p => [p.id, p.state.status]), [[id, "pending"], [id, "rejected"]]);
   assert.deepEqual(queueCalls, [["upsert", { id, ...payment, summary: publications[0].state.summary, expiresAt: status.expiresAt }], ["remove", id]]);
   assert.deepEqual(status, { status: "rejected", expiresAt: status.expiresAt });
@@ -490,7 +493,10 @@ async function finishProposal({ sql, request }, challenge) {
 }
 
 test("finish verifies the stored proposal digest", async t => {
-  const { agent, id } = await approveProposal(t);
+  const { agent, id, sql } = await approveProposal(t);
+  const decision = sql.prepare("SELECT decided_by, decided_at FROM staging_proposals WHERE id = ?").get(id);
+  assert.equal(decision.decided_by, "passkey");
+  assert.ok(decision.decided_at > 0);
   const { token } = await ok(await agent("status", { id }));
   assert.equal(JSON.parse(Buffer.from(token.split(".")[1], "base64url")).act, await actionHash(payment.tool, payment.args));
 });
@@ -1538,3 +1544,167 @@ for (const mode of ["success", "live key", "402", "exception"]) {
     });
   });
 }
+
+const limits = { action: payment.tool, maxAmountMinor: 1234, dailyLimitMinor: 2000 };
+const shell = { tool: "shell.command", args: { command: "rm -rf /tmp/x", cwd: "/tmp", agent: "claude-code" } };
+
+async function policyAccount(t) {
+  const ctx = await account(t);
+  const cookie = (await ctx.signin()).response.headers.get("set-cookie").split(";")[0];
+  const policy = body => ctx.request("policy", { cookie, key: null, method: body ? "POST" : "GET", body });
+  const history = () => ctx.request("history", { cookie, key: null, method: "GET" });
+  const propose = async (action = payment) => ok(await ctx.agent("propose", action));
+  const pending = async action => {
+    const { id } = await propose(action);
+    assert.equal((await ok(await ctx.agent("status", { id }))).status, "pending");
+  };
+  return { ...ctx, policy, history, propose, pending };
+}
+
+test("policy issues a distinguishable receipt without push, redeemable once and counted for 24 hours", async t => {
+  const { policy, agent, propose, pending, sql, env, background } = await policyAccount(t);
+  env.STAGING_VAPID_PRIVATE_JWK = "{}";
+  const { id: rule } = await ok(await policy(limits));
+  const result = await propose();
+  assert.equal(result.status, "approved");
+  assert.equal(result.autoApproved, true);
+  assert.deepEqual(result.rule, { id: rule, maxAmountMinor: 1234 });
+  assert.equal(background.length, 0);
+  const { id } = result;
+  const { token } = await ok(await agent("status", { id }));
+  assert.equal(decodeJwt(token).policy, rule);
+  assert.equal((await ok(await agent("status", { id }))).token, undefined);
+  const redeem = () => agent("redeem", { ...payment, id, token });
+  assert.deepEqual(await ok(await redeem()), paymentResult);
+  await refused(await redeem(), 409, "receipt_refused");
+  assert.equal((await ok(await policy()))[0].usedMinor, 1234);
+  await pending(payment);
+  assert.equal(background.length, 1);
+  sql.exec("UPDATE staging_proposals SET decided_at = 1 WHERE status = 'redeemed'");
+  assert.equal((await propose()).autoApproved, true);
+});
+
+test("policy over maximum pushes, agent restriction and revocation leave requests pending", async t => {
+  const { env, background, policy, pending } = await policyAccount(t);
+  env.STAGING_VAPID_PRIVATE_JWK = "{}";
+  const { id } = await ok(await policy(limits));
+  await pending({ ...payment, args: { ...payment.args, amountMinor: 1235 } });
+  assert.equal(background.length, 1);
+  await ok(await policy({ revoke: id }));
+  await pending(payment);
+  await ok(await policy({ ...limits, agentId: "another" }));
+  await pending(payment);
+});
+
+test("concurrent policy proposals cannot exceed the rolling daily limit", async t => {
+  const { policy, propose, sql } = await policyAccount(t);
+  await ok(await policy(limits));
+  const results = await Promise.all([propose(), propose()]);
+  assert.equal(results.filter(p => p.autoApproved).length, 1);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM approval_receipts").get().n, 1);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM challenges").get().n, 1);
+  assert.equal((await ok(await policy()))[0].usedMinor, 1234);
+});
+
+test("policy step-up for creation only, rule cap and ownership", async t => {
+  const { sql, policy, request } = await policyAccount(t);
+  await refused(await request("policy", { body: limits }), 401, "unauthorized");
+  await refused(await request("policy", { method: "GET" }), 401, "unauthorized");
+  sql.exec("UPDATE staging_sessions SET created_at = created_at - 601000");
+  await refused(await policy(limits), 403, "step_up_required");
+  sql.prepare("UPDATE staging_sessions SET created_at = ?").run(Date.now());
+  for (let i = 0; i < 10; i++) await ok(await policy(limits));
+  await refused(await policy(limits), 409, "too_many_rules");
+  const rules = await ok(await policy());
+  assert.equal(rules.length, 10);
+  const revoke = rules[0].id;
+  sql.exec("INSERT INTO staging_approvers VALUES ('other','Other',1,NULL); UPDATE staging_sessions SET approver_id = 'other'");
+  assert.deepEqual(await ok(await policy()), []);
+  await refused(await policy({ revoke }), 404, "not_found");
+  sql.prepare("UPDATE staging_sessions SET approver_id = ?, created_at = 1").run(fixture.userHandle);
+  await ok(await policy({ revoke }));
+  assert.equal((await ok(await policy())).length, 9);
+});
+
+test("policy ceilings apply both on creation and to stored rules", async t => {
+  const { policy, sql, pending } = await policyAccount(t);
+  for (const patch of [{ maxAmountMinor: 10001 }, { dailyLimitMinor: 50001 }]) {
+    const rule = { ...limits, ...patch };
+    await refused(await policy(rule), 400, "invalid_rule");
+    sql.prepare("INSERT INTO staging_policy_rules VALUES (?, ?, ?, ?, ?, NULL, 1, NULL)")
+      .run(crypto.randomUUID(), fixture.userHandle, rule.action, rule.maxAmountMinor, rule.dailyLimitMinor);
+    await pending(payment);
+  }
+  await ok(await policy({ ...limits, maxAmountMinor: 10000, dailyLimitMinor: 50000 }));
+});
+
+test("critical and excluded actions stay pending even with injected rules", async t => {
+  const { policy, sql, pending, propose } = await policyAccount(t);
+  for (const [tool, args] of [...catalogCases.slice(3), [shell.tool, shell.args]]) {
+    await refused(await policy({ ...limits, action: tool }), 400, "invalid_rule");
+    sql.prepare("INSERT INTO staging_policy_rules VALUES (?, ?, ?, 10000, 50000, NULL, 1, NULL)")
+      .run(crypto.randomUUID(), fixture.userHandle, tool);
+    await pending({ tool, args });
+  }
+  await ok(await policy({ action: "email.send" }));
+  const [, [refund, refundArgs], [tool, args]] = catalogCases;
+  await pending({ tool, args });
+  assert.equal((await propose({ tool, args: { ...args, recipientsCount: 1 } })).autoApproved, true);
+  await ok(await policy({ ...limits, action: refund, agentId: "legacy" }));
+  assert.equal((await propose({ tool: refund, args: refundArgs })).autoApproved, true);
+});
+
+test("autoApprovable refuses a payment if its catalog risk becomes critical", async () => {
+  // All currently critical tools are independently excluded. Exercise the risk
+  // guard in isolation with a private copy of the catalog upgraded to critical.
+  const url = new URL("../dist/worker/actions.mjs?critical", import.meta.url);
+  const hook = registerHooks({
+    load(specifier, context, next) {
+      if (specifier !== url.href) return next(specifier, context);
+      return { format: "module", shortCircuit: true,
+        source: readFileSync(url, "utf8").replaceAll('risk: "high"', 'risk: "critical"') };
+    },
+  });
+  try {
+    const { autoApprovable, describeAction } = await import(url.href);
+    assert.equal(describeAction(payment.tool, payment.args).risk, "critical");
+    assert.equal(autoApprovable(payment.tool, payment.args), false);
+  } finally { hook.deregister(); }
+});
+
+test("shell.command validates visible command and folder text and never qualifies for policy", async () => {
+  const { autoApprovable, describeAction } = await import("../dist/worker/actions.mjs");
+  const view = patch => describeAction(shell.tool, { ...shell.args, ...patch });
+  assert.equal(view({}).risk, "critical");
+  assert.equal(view({ command: "ls" }).risk, "high");
+  assert.equal(view({ command: "a\n\tb" }).facts[0][1], "a\n\tb");
+  assert.equal(view({}).summary, 'Run "rm -rf /tmp/x" in /tmp');
+  for (const char of ["\u202e", "\u200b", "\x1b", "\ud800", "\r"]) {
+    assert.equal(view({ command: "ls" + char }), null);
+    assert.equal(view({ cwd: "/" + char }), null);
+  }
+  for (const patch of [{ command: "\ud800\n\udc00" }, { command: "" }, { command: "x".repeat(2001) }, { cwd: "x".repeat(301) },
+    { cwd: "/\n" }, { agent: "other" }, { extra: true }]) assert.equal(view(patch), null);
+  assert.equal(autoApprovable(shell.tool, { ...shell.args, command: "ls" }), false);
+});
+
+test("history requires a session, orders decisions and survives invalid stored actions", async t => {
+  const { request, sql, history, policy, propose, pending } = await policyAccount(t);
+  await refused(await request("history", { method: "GET" }), 401, "unauthorized");
+  await pending(payment);
+  await ok(await policy(limits));
+  const { id } = await propose();
+  const insert = sql.prepare(`INSERT INTO staging_proposals
+    (id, tool, args_json, action_hash, summary, status, created_at, expires_at, decided_by, decided_at)
+    VALUES (?, 'payments.send', ?, 'hash', 'summary', ?, 1, 2, ?, ?)`);
+  insert.run("broken", "{", "expired", null, 4);
+  insert.run("no", JSON.stringify(payment.args), "rejected", "rejected", 3);
+  insert.run("yes", JSON.stringify(payment.args), "redeemed", "passkey", 2);
+  const rows = await ok(await history());
+  assert.deepEqual(rows.map(r => [r.id, r.decidedBy]), [[id, "automatic rule"], ["broken", "expired"], ["no", "rejected"], ["yes", "you"]]);
+  assert.equal(rows[1].title, "Unknown action");
+  assert.equal(rows[0].agentId, "legacy");
+  assert.equal(rows[0].title, "Send a payment");
+  for (let i = 0; i < 31; i++) insert.run(String(i), "{}", "expired", null, 10 + i);
+  assert.equal((await ok(await history())).length, 30);
+});

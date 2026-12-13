@@ -1,3 +1,21 @@
+interface Statement {
+  bind(...values: (string | number | null)[]): Statement;
+  first<T>(): Promise<T | null>;
+  all<T>(): Promise<{ results: T[] }>;
+  run(): Promise<WriteResult>;
+}
+export interface WriteResult { success: boolean; meta: { changes: number } }
+
+export interface PolicyDatabase {
+  prepare(sql: string): Statement;
+  batch(statements: Statement[]): Promise<WriteResult[]>;
+}
+export interface PolicyApproval {
+  challenge: VerifiedApproval["challenge"];
+  approverId: string;
+  proposal: Statement;
+}
+
 interface IssuanceDatabase {
   prepare(sql: string): {
     bind(...values: (string | number)[]): {
@@ -14,13 +32,33 @@ export interface VerifiedApproval {
 
 export const approvalReceiptLifetimeMs = 120_000;
 
-/** Commit the same challenge and credential snapshot used by the verifier. */
+/** Commit a guarded policy proposal or the exact snapshot verified by the passkey ceremony. */
 export async function issueApprovalReceipt(
-  db: IssuanceDatabase,
-  { challenge, credential, newCounter }: VerifiedApproval,
+  db: IssuanceDatabase | PolicyDatabase,
+  approval: VerifiedApproval | PolicyApproval,
   jti: string,
   nowMs: number,
 ): Promise<boolean> {
+  if ("proposal" in approval) {
+    const { proposal, challenge, approverId } = approval;
+    if (!("batch" in db)) throw new Error("Policy issuance requires a transaction");
+    // The deferred proposal FK allows the guarded insert to run first. A lost
+    // race leaves both following SELECTs empty, and any error rolls back all three.
+    const [, , receipt] = await db.batch([
+      proposal,
+      db.prepare(`INSERT INTO challenges
+        (id, action_hash, summary, nonce, prompt, status, created_at, expires_at, approval_audience)
+        SELECT challenge_id, action_hash, summary, ?, 'policy', 'approved', ?, ?, ?
+        FROM staging_proposals WHERE challenge_id = ?`)
+        .bind(challenge.nonce, nowMs, nowMs + approvalReceiptLifetimeMs, challenge.audience, challenge.id),
+      db.prepare(`INSERT INTO approval_receipts
+        (jti, challenge_id, audience, action_hash, issued_at, expires_at, approver_id)
+        SELECT ?, id, approval_audience, action_hash, created_at, expires_at, ? FROM challenges WHERE id = ?`)
+        .bind(jti, approverId, challenge.id),
+    ]);
+    return receipt.meta.changes === 1;
+  }
+  const { challenge, credential, newCounter } = approval;
   const receipt = await db.prepare(
     `INSERT INTO approval_receipts
        (jti, challenge_id, audience, action_hash, issued_at, expires_at, credential_id, verified_counter)

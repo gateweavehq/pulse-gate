@@ -67,7 +67,7 @@ test("install caches only static shell files and activation removes only old she
     "/fonts/fraunces.woff2", "/icon-192.png", "/icon-512.png", "/icon-maskable.png",
   ].sort());
   await dispatch("activate");
-  assert.deepEqual(calls.slice(1), [["delete", "pulsegate-root-shell-v0"], ["claim"]]);
+  assert.deepEqual(calls.slice(1), [["delete", "pulsegate-root-shell-v0"], ["delete", "pulsegate-root-shell-v1"], ["claim"]]);
 });
 
 test("root and legacy API, socket and MCP paths use only the network", async () => {

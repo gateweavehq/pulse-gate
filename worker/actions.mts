@@ -1,3 +1,4 @@
+import { isRisky } from "../integrations/claude-code/patterns.mjs";
 import { z } from "zod";
 
 const email = z.string().max(254).regex(/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/);
@@ -14,16 +15,26 @@ interface Presentation {
   risk: "medium" | "high" | "critical";
 }
 
-function define<T>(title: string, schema: z.ZodType<T>, describe: (args: T) => Presentation) {
+function define<T>(title: string, schema: z.ZodType<T>, describe: (args: T) => Presentation, simulated = true) {
   return (args: unknown) => {
     const result = schema.safeParse(args);
     if (!result.success) return null;
     const view = describe(result.data);
-    return { ...view, title, summary: view.summary + " (test only)" };
+    return { ...view, title, summary: view.summary + (simulated ? " (test only)" : "") };
   };
 }
 
 const catalog = {
+  "shell.command": define("Run a shell command", z.strictObject({
+    command: z.string().min(1).max(2000).refine(value => !/(?![\n\t])[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)),
+    cwd: z.string().min(1).max(300).regex(/^[^\p{Cc}\p{Cf}\p{Cs}]+$/u),
+    agent: z.literal("claude-code"),
+  }), a => ({
+    summary: `Run "${Array.from(a.command).slice(0, 80).join("")}" in ${a.cwd}`,
+    facts: [["Command", a.command], ["Folder", a.cwd]],
+    consequence: "Claude Code will run this command on your computer once you approve.",
+    risk: isRisky(a.command) ? "critical" : "high",
+  }), false),
   "payments.send": define("Send a payment", z.strictObject({ amountMinor, currency, recipient: email }), a => ({
     summary: `Send ${money(a.amountMinor)} to ${a.recipient}`,
     facts: [["Amount", money(a.amountMinor)], ["Recipient", a.recipient]],
@@ -65,4 +76,11 @@ const catalog = {
 export const actionNames = Object.keys(catalog) as (keyof typeof catalog)[];
 export function describeAction(tool: unknown, args: unknown) {
   return typeof tool === "string" && Object.hasOwn(catalog, tool) ? catalog[tool as keyof typeof catalog](args) : null;
+}
+
+export function autoApprovable(tool: string, args: unknown) {
+  const view = describeAction(tool, args);
+  if (!view || view.risk === "critical") return false;
+  return tool === "payments.send" || tool === "payments.refund" ||
+    (tool === "email.send" && (args as { recipientsCount: number }).recipientsCount === 1);
 }

@@ -53,7 +53,8 @@ export function serveMcp(request: Request, agentId: string, operation: Operation
         "email.send {to: email, subject: string 1..120, recipientsCount: integer 1..100000}; " +
         "data.delete {resource: customers|orders|invoices|files, count: integer 1..10000000, environment: staging|production}; " +
         "deploy.production {service: /^[a-z0-9-]{1,40}$/, version: /^[A-Za-z0-9._-]{1,40}$/}; " +
-        "access.grant {user: email, role: viewer|editor|admin}. Optional reason: 1..200 characters.",
+        "access.grant {user: email, role: viewer|editor|admin}; " +
+        "shell.command {command: string 1..2000, cwd: string 1..300, agent: 'claude-code'}. Optional reason: 1..200 characters.",
       inputSchema: z.strictObject({ action: z.enum(actionNames), args: z.record(z.string(), z.unknown()), reason: z.string().optional() }),
     }, ({ action, args, reason }) => call("propose", { tool: action, args, reason }, "Approval requested."));
     server.registerTool("redeem_approved_action", {

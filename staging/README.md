@@ -258,3 +258,5 @@ Approve the proposal on the staging page while the agent polls. The agent prints
 In Sentry’s staging environment, open `invoke_agent pulsegate-payments` to see the model, token counts, tool names and durations. The agent sends trace headers to the configured MCP origin so each Worker tool call appears on the same trace. A successful CLI exit requires a confirmed simulated redemption, in addition to a normal model stop. Sentry excludes prompts, responses, tool arguments and results, receipts and keys. The agent holds each claimed receipt in memory for redemption and gives OpenRouter a placeholder.
 
 To turn tracing off, unset `SENTRY_DSN` in the agent shell and remove the Worker secret with `wrangler secret delete SENTRY_DSN --config "$config"`.
+
+See [Claude Code PreToolUse setup](../integrations/claude-code/README.md) to review risky shell commands on your phone.

@@ -199,3 +199,23 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   .approve-app .action-bar button { width: auto; }
   .approve-app .hero { padding-block: 36px 24px; }
 }
+
+.approve-app #facts dd { white-space: pre-wrap; }
+.approve-app #preferences { margin-top: 24px; font-size: 1rem; }
+.approve-app #automatic { font-size: 1.4rem; }
+.approve-app #preferences ul { padding: 0; list-style: none; }
+.approve-app #preferences li {
+  display: grid; gap: 6px; padding-block: 12px; border-top: 1px solid var(--border);
+}
+.approve-app #preferences li button { justify-self: start; }
+.approve-app #preferences small, .approve-app #rules span { color: var(--muted); }
+.approve-app #rule-form { display: grid; gap: 12px; }
+.approve-app #limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.approve-app #rule-form input, .approve-app #rule-form select {
+  width: 100%; min-height: 44px; font: inherit; color: inherit; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px;
+}
+.approve-app #history { margin-top: 20px; border-top: 1px solid var(--border); padding-top: 16px; }
+@media (min-width: 960px) {
+  .approve-app:has(#inbox:not([hidden])) #preferences { width: 340px; }
+}
