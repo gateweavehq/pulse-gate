@@ -1,6 +1,6 @@
 const byId = id => document.getElementById(id);
 const credentialStorageKey = "pulsegate.staging.credential";
-const buttons = ["enroll", "begin", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "enable-alerts", "disable-alerts"].map(byId);
+const buttons = ["enroll", "begin", "practice", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "enable-alerts", "disable-alerts"].map(byId);
 const messages = {
   unauthorized: "Sign in to continue.",
   invite_refused: "This invite is unavailable. Request a new invite.",
@@ -304,43 +304,51 @@ function updateWaitingLink() {
 }
 
 async function openPending() {
-  const rows = await api("pending", {});
-  waiting = rows;
+  try {
+    waiting = await api("pending", {});
+  } catch (error) {
+    if (!signedIn || proposalId) return false;
+    byId("inbox").hidden = false;
+    byId("inbox-status").textContent = error.message;
+    return false;
+  }
   updateWaitingLink();
-  if (!wantsPending) return false;
-  if (rows.length === 1) {
-    location.hash = "#approve=" + rows[0].id;
+  if (proposalId) return false;
+  if (wantsPending && waiting.length === 1) {
+    location.hash = "#approve=" + waiting[0].id;
     location.reload();
     return true;
   }
-  if (rows.length) {
-    byId("inbox").hidden = false;
-    byId("requests").replaceChildren(...rows.map(row => {
-      const button = document.createElement("button");
-      const risk = element("span", riskLabel(row.risk));
-      risk.className = "risk";
-      button.append(element("strong", row.title), element("span", row.summary), risk,
-        element("span", minutesLeft(row.expiresAt) + " min left"));
-      button.addEventListener("click", () => { location.hash = "#approve=" + row.id; });
-      return button;
-    }));
-    return true;
-  }
-  history.replaceState(null, "", location.pathname);
-  return "none";
+  byId("inbox").hidden = false;
+  byId("waiting").hidden = true;
+  byId("practice").hidden = !credentialId;
+  byId("inbox-status").textContent = waiting.length ? "" : "No agent request is waiting right now.";
+  byId("requests").replaceChildren(...waiting.map(row => {
+    const button = document.createElement("button");
+    const risk = element("span", riskLabel(row.risk));
+    risk.className = "risk";
+    button.append(element("strong", row.title), element("span", row.summary), risk,
+      element("span", minutesLeft(row.expiresAt) + " min left"));
+    button.addEventListener("click", () => { location.hash = "#approve=" + row.id; });
+    return button;
+  }));
+  if (wantsPending && !waiting.length) history.replaceState(null, "", location.pathname);
+  return false;
 }
 
-const noPendingMessage = "No agent request is waiting right now. The request below is the built-in demo.";
+async function openAccountPage() {
+  if (await openPending() || !signedIn) return;
+  if (credentialId) {
+    if (proposalId) await review();
+    await restoreAlerts().catch(() => {});
+  }
+}
 
 async function enterAccount(id) {
   rememberCredential(id);
   signedIn = true;
   showAccess();
-  const pending = await openPending();
-  if (pending === true) return;
-  await begin();
-  await restoreAlerts().catch(() => {});
-  if (pending === "none") announce(noPendingMessage);
+  await openAccountPage();
 }
 
 async function signin(remembered) {
@@ -427,6 +435,8 @@ async function begin() {
   }
   proposal = await api("approval/start", { credentialId });
   token = undefined;
+  byId("inbox").hidden = true;
+  if (signedIn) byId("waiting").hidden = false;
   byId("access").hidden = true;
   byId("enrollment").hidden = true;
   byId("arguments").hidden = true;
@@ -445,6 +455,7 @@ handle("access", async () => {
   if (credentialId) byId("account").hidden = true;
   if (credentialId) await restoreAlerts().catch(() => {});
 }, "submit");
+handle("practice", begin);
 handle("again", begin);
 handle("approve", async () => {
   requirePasskey("get");
@@ -497,15 +508,8 @@ async function loadSession() {
   keyPathEnabled = status.keyPathEnabled;
   signedIn = status.signedIn;
   showAccess();
-  const pending = signedIn && !invite ? await openPending() : false;
-  if (pending === true) return;
-  if (signedIn && credentialId && !invite) {
-    await begin();
-    await restoreAlerts().catch(() => {});
-  }
+  if (signedIn && !invite) await openAccountPage();
   updateControls();
-  // Without a remembered passkey the demo was not started: say only that nothing waits.
-  if (pending === "none") announce(credentialId ? noPendingMessage : "No agent request is waiting right now.");
 }
 if (!offline) loadSession().catch(() => announce("Could not load staging access. Reload to try again."));
 updateConnection();

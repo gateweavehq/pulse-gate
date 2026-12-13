@@ -26,8 +26,13 @@
       <button id="signin">Sign in with passkey</button>
       <button id="remembered" hidden>Use the remembered passkey</button>
     </div>
-    <a href="#pending" id="waiting" hidden></a>
-    <section id="inbox" hidden aria-label="Waiting requests"><h2>Waiting requests</h2><div id="requests"></div></section>
+    <a href="/" id="waiting" hidden></a>
+    <section id="inbox" hidden aria-labelledby="inbox-title">
+      <h2 id="inbox-title">Waiting requests</h2>
+      <p id="inbox-status" role="status"></p>
+      <div id="requests"></div>
+      <button id="practice" type="button" hidden>Try a practice request</button>
+    </section>
     <section class="request" id="review" aria-labelledby="title" hidden>
       <p class="caption" id="requester"></p>
       <h2 id="title" tabindex="-1"></h2>
