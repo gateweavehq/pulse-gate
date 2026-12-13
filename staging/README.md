@@ -140,7 +140,7 @@ Add the binding and append the SQLite migration in the external hosted Wrangler 
 ```
 
 Build with `npm run build:site`. Deploy `site-staging/` on the staging host and `site/` on the marketing host.
-Migration aliases (remove after clients move) serve the old API, agent sockets and MCP directly. The two legacy page routes redirect to `/`. Keep `/staging/sw.js` available for installed phones to retire the old service worker.
+Migration aliases (remove after clients move) serve the old API, agent sockets and MCP directly. The two legacy page routes redirect to `/`. Keep `/staging/sw.js` available for installed phones to retire the old service worker. Each alias request logs `{"event":"staging_legacy_path","kind":"api|agents|mcp"}` to Workers Logs (`observability` is on in the config). Remove the aliases once that event stays at zero for a week.
 
 Set the hosted config's `STAGING_ENABLED` to `"true"` and `STAGING_ORIGIN` to the exact HTTPS origin. Keep the Ed25519 `STAGING_SIGNING_JWK` configured. The optional `STAGING_ACCESS_KEY` enables bearer access during the transition. The existing `STAGING_AGENT_KEY` stays active as agent ID `legacy` during the migration. Proposals created before migration 0007 have a NULL owner and belong to `legacy`.
 
