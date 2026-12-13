@@ -36,7 +36,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -392,6 +392,12 @@ test("agent key is independent of tester key and Origin", async t => {
   }
 });
 
+const paymentView = {
+  title: "Send a payment", risk: "high", facts: [["Amount", "€12.34"], ["Recipient", payment.args.recipient]],
+  consequence: "€12.34 will be sent to vendor@gateweave.com. Test only — no money moves.", agentName: null, reason: null,
+};
+const paymentResult = { simulated: true, executed: "simulated", action: "payments.send" };
+
 test("allowlist validates exact payment arguments and constructs the summary", async t => {
   const { request, agent } = await setup(t);
   for (const body of [{ ...payment, tool: "other" }, { args: {} }, ...[
@@ -404,9 +410,9 @@ test("allowlist validates exact payment arguments and constructs the summary", a
   assert.equal(result.summary, "Send €12.34 to vendor@gateweave.com (test only)");
   assert.equal(result.approvalUrl, origin + "/#approve=" + result.id);
   const [pending] = await ok(await agent("pending"));
-  assert.deepEqual(pending, { ...payment, ...result, expiresAt: pending.expiresAt });
+  assert.deepEqual(pending, { ...payment, ...result, ...paymentView, expiresAt: pending.expiresAt });
   assert.deepEqual(await ok(await request("proposal", { body: { id: result.id } })),
-    { ...payment, summary: result.summary, expiresAt: pending.expiresAt, status: "pending" });
+    { ...payment, ...paymentView, summary: result.summary, expiresAt: pending.expiresAt, status: "pending" });
 });
 
 test("pending cap excludes expired proposals and lists newest first", async t => {
@@ -502,7 +508,7 @@ test("redemption binds the executor's amount and consumes the receipt once", asy
   const { token } = await ok(await agent("status", { id }));
   const redeem = args => agent("redeem", { id, token, tool: payment.tool, args });
   await refused(await redeem({ ...payment.args, amountMinor: 1235 }), 409, "receipt_refused");
-  assert.deepEqual(await ok(await redeem(payment.args)), { simulated: true });
+  assert.deepEqual(await ok(await redeem(payment.args)), paymentResult);
   await refused(await redeem(payment.args), 409, "receipt_refused");
   assert.equal((await ok(await agent("status", { id }))).status, "redeemed");
   assert.deepEqual(publications.map(p => [p.id, p.state.status]), [[id, "pending"], [id, "approved"], [id, "redeemed"]]);
@@ -931,7 +937,7 @@ test("approvers can observe foreign proposals but only owners can claim or redee
     assert.equal(await (await connect(key, "approver/staging")).text(), "connected");
     assert.equal(await (await connect(key, "approval-live/" + id)).text(), "connected");
     await refused(await connect(key, "approval-live/missing"), 404, "unavailable");
-    assert.deepEqual(await ok(await post(key, "pending")), [{ ...proposal, ...payment }]);
+    assert.deepEqual(await ok(await post(key, "pending")), [{ ...proposal, ...payment, ...paymentView, agentName: "executor" }]);
     assert.deepEqual(await ok(await post(key, "status", { id, observeOnly: true })), { status: "pending", expiresAt });
   }
   assert.equal(await (await connect(owner.key, "approval-live/" + id)).text(), "connected");
@@ -954,7 +960,7 @@ test("approvers can observe foreign proposals but only owners can claim or redee
       await refused(await post(key, "redeem", { ...payment, id: target, token, observeOnly: true }), 404, "unavailable");
     }
   }
-  assert.deepEqual(await ok(await post(owner.key, "redeem", { ...payment, id, token })), { simulated: true });
+  assert.deepEqual(await ok(await post(owner.key, "redeem", { ...payment, id, token })), paymentResult);
 });
 
 test("NULL proposal owners belong to legacy", async t => {
@@ -962,7 +968,7 @@ test("NULL proposal owners belong to legacy", async t => {
   sql.prepare("UPDATE staging_proposals SET agent_id = NULL WHERE id = ?").run(id);
   await refused(await request("agent/status", { body: { id }, key: newAgent(sql, "other").key }), 404, "unavailable");
   const { token } = await ok(await agent("status", { id }));
-  assert.deepEqual(await ok(await agent("redeem", { ...payment, token, id })), { simulated: true });
+  assert.deepEqual(await ok(await agent("redeem", { ...payment, token, id })), paymentResult);
 });
 
 function mcp(env, key, path = "/mcp") {
@@ -1013,7 +1019,7 @@ test("MCP caps streamed bodies at 16 KiB regardless of Content-Length", async t 
   }
 });
 
-test("MCP advertises exactly three tools and no resources", async t => {
+test("MCP advertises five tools and no resources", async t => {
   const { env } = await setup(t);
   await refused(await mcp(env).post("tools/list", {}), 401, "unauthorized");
   const client = mcp(env, env.STAGING_AGENT_KEY);
@@ -1021,7 +1027,7 @@ test("MCP advertises exactly three tools and no resources", async t => {
   assert.ok(init.capabilities.tools);
   assert.equal(init.capabilities.resources, undefined);
   const { tools } = await client.rpc("tools/list", {});
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ["get_approval_status", "redeem_simulated_payment", "request_payment_approval"]);
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ["get_approval_status", "redeem_approved_action", "redeem_simulated_payment", "request_human_approval", "request_payment_approval"]);
   env.STAGING_ENABLED = "false";
   await refused(await client.post("tools/list", {}), 404, "not_found");
 });
@@ -1412,3 +1418,123 @@ test("traced MCP tool continues the incoming trace and excludes payment argument
     assert.ok(!sent.includes(value));
   }
 });
+
+const catalogCases = [
+  [payment.tool, payment.args, "high", [{ amountMinor: "1" }, { amountMinor: 0 }, { currency: "USD" }]],
+  ["payments.refund", { chargeId: "ch_AB1234", amountMinor: 1, currency: "EUR" }, "medium",
+    [{ chargeId: 123 }, { amountMinor: 1000001 }, { currency: "usd" }, { chargeId: "ch_short" }]],
+  ["email.send", { to: "list@example.test", subject: "December newsletter", recipientsCount: 12480 }, "high",
+    [{ recipientsCount: "1" }, { recipientsCount: 100001 }, { to: "bad" }, { subject: "x".repeat(121) }]],
+  ["data.delete", { resource: "orders", count: 1999, environment: "production" }, "critical",
+    [{ count: "1" }, { count: 10000001 }, { environment: "dev" }, { resource: "agents" }]],
+  ["deploy.production", { service: "checkout-api", version: "v1.2" }, "high",
+    [{ service: 1 }, { version: "v".repeat(41) }, { service: "Web" }, { version: "a/b" }]],
+  ["access.grant", { user: "ops@example.test", role: "admin" }, "critical",
+    [{ user: 1 }, { user: "x".repeat(250) + "@example.test" }, { role: "owner" }]],
+];
+
+for (const [tool, args, risk, invalid] of catalogCases) {
+  test(tool + " validates exact arguments and calculates risk", async () => {
+    const { describeAction } = await import("../dist/worker/actions.mjs");
+    assert.equal(describeAction(tool, args).risk, risk);
+    for (const patch of [{ extra: true }, ...invalid]) assert.equal(describeAction(tool, { ...args, ...patch }), null);
+    if (tool === "email.send") assert.equal(describeAction(tool, { ...args, recipientsCount: 1 }).risk, "medium");
+    if (tool === "email.send") {
+      // A subject must not hide text from the approver.
+      for (const subject of ["Invoice\u202Efdp.exe", "Line one\nLine two", "Tab\there", "Zero\u200Bwidth"]) {
+        assert.equal(describeAction(tool, { ...args, subject }), null, JSON.stringify(subject));
+      }
+      assert.equal(describeAction(tool, { ...args, subject: "Rechnung für Dezember — 50 % Rabatt" }).risk, "high");
+    }
+    if (tool === "data.delete") assert.equal(describeAction(tool, { ...args, environment: "staging" }).risk, "high");
+    if (tool === "access.grant") assert.equal(describeAction(tool, { ...args, role: "viewer" }).risk, "medium");
+  });
+}
+
+test("generic MCP proposals expose review details and bind only action arguments", async t => {
+  const context = await setup(t);
+  const { sql, env, request, seedPasskey, agent } = context;
+  const owner = newAgent(sql, "Operations");
+  const client = mcp(env, owner.key);
+  seedPasskey();
+  for (const [action, args, risk] of catalogCases) {
+    const propose = reason => client.tool("request_human_approval", { action, args, reason });
+    const { id, digest, title } = (await propose("  Scheduled work  ")).structuredContent;
+    assert.equal(digest, await actionHash(action, args));
+    const detail = await ok(await request("proposal", { body: { id } }));
+    assert.ok(title && detail.title === title);
+    assert.equal(detail.risk, risk);
+    assert.ok(detail.facts.length >= 2 && detail.consequence);
+    assert.equal(detail.reason, "Scheduled work");
+    assert.equal(detail.agentName, "Operations");
+    assert.match(detail.summary, /\(test only\)$/);
+    if (action === "email.send") assert.match(detail.summary, /12,480 recipients/);
+    if (action !== "data.delete") continue;
+    assert.equal((await propose("Different reason")).structuredContent.digest, digest);
+    await finishProposal(context, await ok(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } })));
+    const { receipt } = (await client.tool("get_approval_status", { id })).structuredContent;
+    const redeem = () => client.tool("redeem_approved_action", { id, receipt });
+    assert.deepEqual((await redeem()).structuredContent, { action, simulated: true, executed: "simulated" });
+    assert.equal((await redeem()).content[0].text, "receipt_refused");
+    await refused(await request("agent/redeem", { key: owner.key, body: { tool: action, args, id, token: receipt } }), 409, "receipt_refused");
+  }
+  for (const reason of ["x".repeat(201), "end\n", "bad\u0000reason", " ", 1, null]) {
+    await refused(await agent("propose", { ...payment, reason }), 400, "action_not_allowed");
+  }
+});
+
+test("session inbox limits newest unexpired pending requests to twenty", async t => {
+  const { request, signin, sql } = await account(t);
+  await refused(await request("pending", { key: null }), 401, "unauthorized");
+  await refused(await request("pending"), 401, "unauthorized");
+  const cookie = (await signin()).response.headers.get("set-cookie").split(";")[0];
+  const add = sql.prepare(`INSERT INTO staging_proposals (id, tool, args_json, action_hash, summary, created_at, expires_at, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  const future = Date.now() + 300000;
+  for (let n = 0; n < 24; n++) add.run(String(n), payment.tool, JSON.stringify(payment.args), digest, summary, n,
+    n === 23 ? 0 : future, n === 22 ? "approved" : "pending");
+  const list = await ok(await request("pending", { cookie, key: null }));
+  assert.deepEqual(list.map(p => p.id), Array.from({ length: 20 }, (_, i) => String(21 - i)));
+  assert.deepEqual(list[0], { id: "21", title: "Send a payment", risk: "high", agentName: null, expiresAt: future, summary });
+});
+
+for (const mode of ["success", "live key", "402", "exception"]) {
+  test("Stripe sandbox " + mode + " consumes once and uses at most one request", async t => {
+    const { agent, env, id } = await approveProposal(t);
+    const key = mode === "live key" ? "rk_live_x" : "sk_test_x";
+    env.STRIPE_SANDBOX_KEY = key;
+    const calls = [];
+    const warn = t.mock.method(console, "warn", () => {});
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      calls.push({ url, init });
+      if (mode === "exception") throw new Error(key);
+      return mode === "402" ? new Response(key, { status: 402 }) : Response.json({ id: "pi_123", status: "succeeded" });
+    });
+    const { token } = await ok(await agent("status", { id }));
+    const redeem = () => agent("redeem", { ...payment, token, id });
+    const stripe = mode === "success" ? { stripePaymentIntent: "pi_123", stripeStatus: "succeeded" }
+      : mode === "live key" ? {} : { stripeError: mode === "402" ? "402" : "request_failed" };
+    const body = await ok(await redeem());
+    assert.ok(!JSON.stringify(body).includes(key));
+    assert.deepEqual(body, { ...paymentResult, ...stripe });
+    await refused(await redeem(), 409, "receipt_refused");
+    assert.equal(calls.length, mode === "live key" ? 0 : 1);
+    if (mode === "live key") {
+      assert.deepEqual(warn.mock.calls.map(c => c.arguments), [["stripe live key refused"]]);
+      return;
+    }
+    const [{ url, init }] = calls;
+    assert.equal(url, "https://api.stripe.com/v1/payment_intents");
+    assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "manual");
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("Authorization"), "Bearer " + key);
+    assert.equal(headers.get("Idempotency-Key"), "pulsegate-" + id);
+    assert.equal(headers.get("Content-Type"), "application/x-www-form-urlencoded");
+    assert.deepEqual(Object.fromEntries(init.body), {
+      amount: "1234", currency: "eur", payment_method: "pm_card_visa", confirm: "true",
+      "automatic_payment_methods[enabled]": "true", "automatic_payment_methods[allow_redirects]": "never",
+      description: "PulseGate approved payment to vendor@gateweave.com", "metadata[proposal_id]": id, "metadata[agent_id]": "legacy",
+    });
+  });
+}

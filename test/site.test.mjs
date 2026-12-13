@@ -90,3 +90,11 @@ test("homepage example switches between both decisions", () => {
     assert.ok(nodes.get("state").textContent.startsWith(outcome));
   }
 });
+
+test("built approval page fits safe areas and keeps decision buttons within reach", () => {
+  const css = read("styles.css", staging);
+  assert.match(read("index.html", staging), /name="viewport" content="[^"]*viewport-fit=cover/);
+  assert.match(css, /\.approve-app \.action-bar\s*\{[^}]*position: sticky; bottom: 0;[^}]*padding-bottom: env\(safe-area-inset-bottom\)/);
+  assert.match(css, /\.approve-app \.action-bar button\s*\{[^}]*min-height: 48px/);
+  assert.match(css, /@media \(max-width: 430px\)[\s\S]*?#approve \{ grid-row: 1/);
+});

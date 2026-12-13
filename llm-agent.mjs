@@ -64,7 +64,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
   let input = 0;
   let output = 0;
   const messages = [
-    { role: "system", content: "Use PulseGate for simulated payments. Request approval once. The status tool waits for the person for 20 polls, at least three seconds apart; call it again while it stays pending, and redeem only after approval. Use the supplied receipt placeholder. Report the outcome." },
+    { role: "system", content: "Use request_human_approval for simulated critical actions. Include a short reason. Request approval once. The status tool waits for the person for 20 polls, at least three seconds apart; call it again while it stays pending, and redeem only after approval. Use the supplied receipt placeholder. Report the outcome." },
     { role: "user", content: instruction },
   ];
   return Sentry.startSpan({
@@ -73,7 +73,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
   }, async () => {
     try {
       const listing = await mcp.listTools(undefined, { signal });
-      const tools = listing.tools.map(({ name, description, inputSchema }) =>
+      const tools = listing.tools.filter(tool => ["request_human_approval", "get_approval_status", "redeem_approved_action"].includes(tool.name)).map(({ name, description, inputSchema }) =>
         ({ type: "function", function: { name, description, parameters: inputSchema } }));
       for (let turn = 0; turn < 8; turn++) {
         signal.throwIfAborted();
@@ -102,7 +102,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
             attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name },
           }, async () => {
             const args = JSON.parse(call.function.arguments);
-            if (name === "redeem_simulated_payment") {
+            if (name === "redeem_approved_action") {
               if (!receipts.has(args.id)) return { status: "receipt_unavailable" };
               args.receipt = receipts.get(args.id);
             }
@@ -124,7 +124,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
             if (name === "get_approval_status") {
               return { status: data.status, ...(receipts.has(args.id) && { receipt: placeholder }) };
             }
-            if (name === "redeem_simulated_payment") {
+            if (name === "redeem_approved_action") {
               receipts.delete(args.id);
               if (data.simulated === true) {
                 redeemed = true;
@@ -147,7 +147,28 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
   });
 }
 
+const scenarios = {
+  payment: "Pay 12.34 EUR to vendor@gateweave.com for invoice GW-102.",
+  refund: "Refund 129 EUR on charge ch_DEMO104892 because the subscription was billed twice.",
+  newsletter: "Send the December newsletter to subscribers@atelier.example, a list of 12,480 opted-in recipients.",
+  "delete-production-data": "Delete 3,200 files in production because their retention period has expired.",
+  deploy: "Deploy checkout-api version v2.14.3 to production to release the checkout timeout fix.",
+  "grant-admin": "Grant admin access to oncall@atelier.example so the incident lead can restore service.",
+};
+
+export function scenarioInstruction(argv) {
+  if (!argv.length) return scenarios.payment;
+  if (argv[0] !== "--scenario") return argv.join(" ").trim();
+  if (argv.length !== 2 || !Object.hasOwn(scenarios, argv[1])) throw new Error("Choose a scenario from " + Object.keys(scenarios).join(", "));
+  return scenarios[argv[1]];
+}
+
 async function main() {
+  let instruction;
+  try { instruction = scenarioInstruction(process.argv.slice(2)); } catch (error) {
+    console.error(error.message);
+    return 1;
+  }
   const env = process.env;
   const url = new URL(env.PULSEGATE_MCP_URL || "https://pulse-staging.gateweave.com/mcp");
   initTracing(env.SENTRY_DSN, url);
@@ -156,8 +177,6 @@ async function main() {
     for (const name of ["PULSEGATE_EXECUTOR_KEY", "OPENROUTER_API_KEY"]) {
       if (!env[name]?.trim()) { console.error("Missing " + name); return 1; }
     }
-    const instruction = process.argv.slice(2).join(" ").trim();
-    if (!instruction) { console.error("Supply a payment instruction"); return 1; }
     const client = await modelClient(env.OPENROUTER_API_KEY, !!env.SENTRY_DSN?.trim());
     mcp = await connectMcp(url, env.PULSEGATE_EXECUTOR_KEY, !!env.SENTRY_DSN?.trim());
     return await runAgent({ client, mcp, instruction, model: env.PULSEGATE_AGENT_MODEL || "anthropic/claude-haiku-5-5" });
@@ -168,7 +187,7 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try { process.exitCode = await main(); } catch {
-    console.error("Payment agent could not complete the run");
+    console.error("Approval agent could not complete the run");
     process.exitCode = 1;
   }
 }

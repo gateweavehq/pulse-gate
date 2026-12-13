@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as Sentry from "@sentry/node";
-import { connectMcp, initTracing, modelClient, runAgent, statusPolls } from "../llm-agent.mjs";
+import { connectMcp, initTracing, modelClient, runAgent, scenarioInstruction, statusPolls } from "../llm-agent.mjs";
 
-const names = ["request_payment_approval", "get_approval_status", "redeem_simulated_payment"];
+const names = ["request_human_approval", "get_approval_status", "redeem_approved_action"];
 const recipient = "vendor@gateweave.com";
 const executorKey = "executor-key-fixture";
 const receipt = "rcpt-SECRET";
 const model = "test/model";
 const url = new URL("https://mcp.invalid/mcp");
-const payment = { amountMinor: 1234, recipient };
+const payment = { action: "payments.send", args: { currency: "EUR", amountMinor: 1234, recipient } };
 const id = "proposal";
 const script = [[names[0], payment], [names[1], { id }], [names[1], { id }], [names[2], { id, receipt: "garbage" }]];
 
-async function simulate({ steps = script, tracing = false, redeemed = true, pending = 1 } = {}) {
+async function simulate({ steps = script, tracing = false, redeemed = true, pending = 1, instruction = "Pay " + recipient } = {}) {
   const requests = [], calls = [], logs = [], delays = [];
   const listing = names.map(name => ({ name, description: name, inputSchema: { type: "object" } }));
   const client = await modelClient("model-key-fixture", tracing, async (_url, init) => {
@@ -57,7 +57,7 @@ async function simulate({ steps = script, tracing = false, redeemed = true, pend
     return Response.json({ jsonrpc: "2.0", id, result });
   });
   try {
-    const code = await runAgent({ model, client, mcp: transportClient || mcp, instruction: "Pay " + recipient,
+    const code = await runAgent({ model, client, mcp: transportClient || mcp, instruction,
       wait: async ms => delays.push(ms), now: () => 0, log: line => logs.push(line) });
     return { code, calls, requests, logs, delays, headers };
   } finally {
@@ -165,4 +165,17 @@ test("ESM OpenAI client emits one chat span per call with usage and private payl
     });
     for (const value of [receipt, recipient, executorKey, "model-key-fixture", "Final response"]) assert.ok(!JSON.stringify(events).includes(value));
   } finally { await Sentry.close(5000); }
+});
+
+test("deploy scenario sends its instruction to the model", async () => {
+  const { requests } = await simulate({ steps: [], instruction: scenarioInstruction(["--scenario", "deploy"]) });
+  assert.match(requests[0].messages[1].content, /Deploy checkout-api version v2.14.3 to production/);
+  assert.match(scenarioInstruction([]), /Pay 12.34 EUR/);
+});
+
+test("unknown CLI scenario lists all choices and exits one", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const result = spawnSync(process.execPath, ["llm-agent.mjs", "--scenario", "missing"], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /payment, refund, newsletter, delete-production-data, deploy, grant-admin/);
 });
