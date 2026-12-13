@@ -201,7 +201,7 @@ Set the Worker secret with the config for your staging Worker. Wrangler prompts 
 wrangler secret put SENTRY_DSN --config "$config"
 ```
 
-In the agent shell, set `PULSEGATE_EXECUTOR_KEY` from the executor key file and `OPENROUTER_API_KEY` from your secret store. Set `SENTRY_DSN` to enable agent tracing. `PULSEGATE_MCP_URL` defaults to `https://pulse.gateweave.com/mcp`. Set it to your staging endpoint if it differs. `PULSEGATE_AGENT_MODEL` defaults to `anthropic/claude-haiku-5-5`.
+In the agent shell, set `PULSEGATE_EXECUTOR_KEY` from the executor key file and `OPENROUTER_API_KEY` from your secret store. Set `SENTRY_DSN` to enable agent tracing. `PULSEGATE_MCP_URL` defaults to `https://pulse-staging.gateweave.com/mcp`. Set it to your staging endpoint if it differs. `PULSEGATE_AGENT_MODEL` defaults to `anthropic/claude-haiku-5-5`.
 
 ```sh
 npm run agent:llm -- "Pay 12.34 EUR to vendor@gateweave.com"
@@ -209,6 +209,6 @@ npm run agent:llm -- "Pay 12.34 EUR to vendor@gateweave.com"
 
 Approve the proposal in the staging companion while the agent polls. The agent prints each tool name and status, followed by the total input and output tokens. It allows eight model turns and up to five minutes for the payment loop.
 
-In Sentry’s staging environment, open `invoke_agent pulsegate-payments` to see the model, token counts, tool names and durations. The agent sends trace headers to the configured MCP origin so each Worker tool call appears on the same trace. Sentry excludes prompts, responses, tool arguments and results, receipts and keys. The agent holds each claimed receipt in memory for redemption and gives OpenRouter a placeholder.
+In Sentry’s staging environment, open `invoke_agent pulsegate-payments` to see the model, token counts, tool names and durations. The agent sends trace headers to the configured MCP origin so each Worker tool call appears on the same trace. A successful CLI exit requires a confirmed simulated redemption, in addition to a normal model stop. Sentry excludes prompts, responses, tool arguments and results, receipts and keys. The agent holds each claimed receipt in memory for redemption and gives OpenRouter a placeholder.
 
 To turn tracing off, unset `SENTRY_DSN` in the agent shell and remove the Worker secret with `wrangler secret delete SENTRY_DSN --config "$config"`.
