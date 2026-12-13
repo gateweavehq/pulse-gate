@@ -12,6 +12,10 @@ self.addEventListener("install", event => {
     cache.addAll(assets.map(path => new Request(new URL(path, self.location.origin), { cache: "reload" })))));
 });
 
+self.addEventListener("message", event => {
+  if (event.data?.type === "SKIP_WAITING") event.waitUntil(self.skipWaiting());
+});
+
 self.addEventListener("activate", event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys
     .filter(key => key.startsWith(cachePrefix) && key !== cacheName)
@@ -34,7 +38,9 @@ self.addEventListener("fetch", event => {
   const { request } = event;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (request.method !== "GET" || /[?#]/.test(request.url) ||
+  // Chromium can include the installed app's start fragment in a navigation request.
+  const pendingHome = request.mode === "navigate" && request.url === self.location.origin + "/#pending";
+  if (request.method !== "GET" || (!pendingHome && /[?#]/.test(request.url)) ||
       /^\/(?:staging\/)?(?:api|agents|mcp)(?:\/|$)/.test(url.pathname)) {
     event.respondWith(fetch(request, { cache: "no-store" }));
   } else if (request.mode === "navigate" && (url.pathname === index || url.pathname === "/index.html")) {
@@ -58,9 +64,11 @@ self.addEventListener("push", event => {
     return;
   }
   if (event.data && payload?.type !== "approval-waiting") return;
-  event.waitUntil(self.registration.showNotification("A request is waiting for your approval", {
+  const badge = Promise.resolve().then(() => self.registration.setAppBadge?.()).catch(() => {});
+  const notification = self.registration.showNotification("A request is waiting for your approval", {
     data: { id: validId(payload?.id) ? payload.id : null },
-  }));
+  });
+  event.waitUntil(Promise.all([notification, badge]));
 });
 
 self.addEventListener("notificationclick", event => {

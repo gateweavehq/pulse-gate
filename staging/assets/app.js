@@ -1,6 +1,6 @@
 const byId = id => document.getElementById(id);
 const credentialStorageKey = "pulsegate.staging.credential";
-const buttons = ["enroll", "begin", "practice", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "enable-alerts", "disable-alerts"].map(byId);
+const buttons = ["practice", "show-invite", "enroll", "begin", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "enable-alerts", "disable-alerts"].map(byId);
 const messages = {
   unauthorized: "Sign in to continue.",
   invite_refused: "This invite is unavailable. Request a new invite.",
@@ -16,7 +16,7 @@ if (invite !== null) history.replaceState(history.state, "", location.pathname +
 let keyPathEnabled = false;
 let signedIn = false;
 const proposalId = location.hash.match(/^#approve=([A-Za-z0-9_-]{8,64})$/)?.[1];
-const wantsPending = location.hash === "#pending";
+const explainer = byId("intro").textContent;
 let reviewed;
 let waiting = [];
 let credentialId = readCredential();
@@ -28,6 +28,12 @@ let busy = false;
 let leaving = false;
 let offline = navigator.onLine === false || document.documentElement.hasAttribute("data-offline");
 
+let reloadPending = false;
+function reloadWhenIdle() {
+  reloadPending = busy;
+  if (!busy) location.reload();
+}
+
 function updateConnection() {
   byId("offline").hidden = !offline;
   updateControls();
@@ -38,7 +44,7 @@ window.addEventListener("offline", () => {
   updateConnection();
 });
 window.addEventListener("online", () => {
-  if (offline) location.reload();
+  if (offline) reloadWhenIdle();
 });
 
 // The online event does not fire when the device stayed connected and only PulseGate was unreachable, so an
@@ -47,7 +53,7 @@ async function retryLive() {
   if (!offline) return;
   try {
     const response = await fetch("/", { method: "HEAD", cache: "no-store" });
-    if (response.ok) location.reload();
+    if (response.ok) reloadWhenIdle();
   } catch {
     // Still offline.
   }
@@ -64,11 +70,36 @@ window.addEventListener("hashchange", () => {
   document.documentElement.hidden = true;
   byId("review").hidden = true;
   updateControls();
-  location.reload();
+  reloadWhenIdle();
 });
 
+function watchUpdates(registration) {
+  let nextWorker;
+  byId("reload").addEventListener("click", () => nextWorker.postMessage({ type: "SKIP_WAITING" }));
+  function offer(worker) {
+    nextWorker = worker;
+    byId("update").hidden = false;
+  }
+  function watchInstalling() {
+    const worker = registration.installing;
+    worker?.addEventListener("statechange", () => {
+      if (worker.state === "installed" && navigator.serviceWorker.controller) offer(worker);
+    });
+  }
+  if (registration.waiting) offer(registration.waiting);
+  watchInstalling();
+  registration.addEventListener("updatefound", watchInstalling);
+}
+
 if (window.isSecureContext && navigator.serviceWorker) {
-  navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
+  const service = navigator.serviceWorker;
+  let controlled = Boolean(service.controller);
+  service.addEventListener?.("controllerchange", () => {
+    // clients.claim() also fires on the very first install.
+    if (controlled) reloadWhenIdle();
+    controlled = true;
+  });
+  service.register("/sw.js", { scope: "/" }).then(watchUpdates).catch(() => {
     // Online approval is still available if the shell cannot be installed.
   });
 }
@@ -184,11 +215,13 @@ async function api(endpoint, body) {
 }
 
 function updateControls() {
-  byId("alerts").hidden = !supportsAlerts || Notification.permission === "denied" || !credentialId || !byId("account").hidden || !byId("access").hidden;
+  byId("alerts").hidden = !signedIn && (!credentialId || !byId("account").hidden || !byId("access").hidden);
+  byId("alerts-off").hidden = Boolean(subscription);
   byId("enable-alerts").hidden = Boolean(subscription);
   byId("alerts-on").hidden = byId("disable-alerts").hidden = !subscription;
   const pending = proposalId ? reviewed?.status === "pending" : Boolean(proposal);
   buttons.forEach(button => { button.disabled = busy || offline || leaving; });
+  if (!supportsAlerts || Notification.permission === "denied") byId("enable-alerts").disabled = true;
   for (const id of ["approve", "reject"]) {
     byId(id).hidden = !pending || leaving;
     byId(id).disabled = busy || offline || leaving || !credentialId || !pending;
@@ -261,6 +294,7 @@ function handle(id, callback, eventName = "click") {
     } finally {
       busy = false;
       updateControls();
+      if (reloadPending) reloadWhenIdle();
     }
   });
 }
@@ -274,12 +308,20 @@ byId("visibility").addEventListener("click", () => {
 });
 
 function showAccess() {
-  byId("settings").open = Boolean(invite);
-  if (!signedIn) byId("waiting").hidden = byId("inbox").hidden = true;
+  byId("intro").textContent = signedIn ? "Your passkey lets the agent run the approved action once." : explainer;
+  byId("intro").hidden = signedIn && !proposalId;
+  byId("choose").hidden = true;
+  if (!signedIn) {
+    byId("waiting").hidden = byId("inbox").hidden = true;
+    subscription = undefined;
+  }
+  byId("practice").hidden = true;
   byId("account").hidden = signedIn && Boolean(credentialId);
   byId("remembered").hidden = !credentialId;
   byId("enrollment").hidden = !invite;
-  byId("access").hidden = signedIn || !keyPathEnabled;
+  byId("invite").value = invite || "";
+  byId("show-invite").hidden = Boolean(invite);
+  byId("settings").hidden = byId("access").hidden = signedIn || !keyPathEnabled;
   byId("signout").hidden = !signedIn;
 }
 
@@ -297,58 +339,80 @@ function element(tag, text) {
   return node;
 }
 
-function updateWaitingLink() {
-  waiting = waiting.filter(row => row.expiresAt > Date.now() && (row.id !== proposalId || !reviewed || reviewed.status === "pending"));
-  byId("waiting").hidden = !signedIn || waiting.length === 0;
-  byId("waiting").textContent = "Waiting requests (" + waiting.length + ")";
+async function updateBadge(count) {
+  try {
+    if (count) await navigator.setAppBadge?.(count);
+    else await navigator.clearAppBadge?.();
+  } catch {
+    // Badge permissions must not block review.
+  }
 }
+
+function renderInbox() {
+  byId("waiting").hidden = !proposalId || !waiting.some(row => row.id !== proposalId);
+  byId("waiting").textContent = "Waiting requests (" + waiting.length + ")";
+  byId("inbox").hidden = !waiting.length;
+  byId("requests").replaceChildren(...waiting.map(row => {
+    const button = document.createElement("button");
+    if (row.id === proposalId) button.setAttribute("aria-current", "true");
+    const risk = element("span", riskLabel(row.risk));
+    risk.className = "risk";
+    button.append(element("strong", row.title), element("span", row.summary), risk,
+      element("span", minutesLeft(row.expiresAt) + " min left"));
+    button.addEventListener("click", () => {
+      if (!busy && !offline && !leaving) location.hash = "#approve=" + row.id;
+    });
+    return button;
+  }));
+}
+
+function removeReviewed() {
+  if (!signedIn || !waiting.length) return;
+  waiting = waiting.filter(row => row.id !== proposalId && row.expiresAt > Date.now());
+  updateBadge(waiting.length);
+  renderInbox();
+}
+
+window.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !busy && !byId("review").hidden && waiting.length > 1) {
+    location.hash = "#pending";
+  }
+});
 
 async function openPending() {
   try {
     waiting = await api("pending", {});
   } catch (error) {
-    if (!signedIn || proposalId) return false;
-    byId("inbox").hidden = false;
-    byId("inbox-status").textContent = error.message;
-    return false;
+    // Never fall back to the practice request when the inbox cannot load.
+    announce(error.message);
+    return;
   }
-  updateWaitingLink();
-  if (proposalId) return false;
-  if (wantsPending && waiting.length === 1) {
+  updateBadge(waiting.length);
+  if (!proposalId && waiting.length === 1) {
     location.hash = "#approve=" + waiting[0].id;
-    location.reload();
-    return true;
+    reloadWhenIdle();
+    return;
   }
-  byId("inbox").hidden = false;
-  byId("waiting").hidden = true;
-  byId("practice").hidden = !credentialId;
-  byId("inbox-status").textContent = waiting.length ? "" : "No agent request is waiting right now.";
-  byId("requests").replaceChildren(...waiting.map(row => {
-    const button = document.createElement("button");
-    const risk = element("span", riskLabel(row.risk));
-    risk.className = "risk";
-    button.append(element("strong", row.title), element("span", row.summary), risk,
-      element("span", minutesLeft(row.expiresAt) + " min left"));
-    button.addEventListener("click", () => { location.hash = "#approve=" + row.id; });
-    return button;
-  }));
-  if (wantsPending && !waiting.length) history.replaceState(null, "", location.pathname);
-  return false;
-}
-
-async function openAccountPage() {
-  if (await openPending() || !signedIn) return;
-  if (credentialId) {
-    if (proposalId) await review();
-    await restoreAlerts().catch(() => {});
+  byId("status").textContent = "";
+  if (waiting.length) renderInbox();
+  if (proposalId && credentialId) {
+    await review();
+  } else if (waiting.length) {
+    byId("choose").hidden = false;
+  } else if (!proposalId) {
+    if (location.hash === "#pending") history.replaceState(null, "", location.pathname);
+    byId("status").textContent = "No requests waiting. You'll get a notification when an agent asks.";
+    byId("practice").hidden = !credentialId;
   }
+  await restoreAlerts().catch(() => {});
 }
 
 async function enterAccount(id) {
+  invite = null;
   rememberCredential(id);
   signedIn = true;
   showAccess();
-  await openAccountPage();
+  await openPending();
 }
 
 async function signin(remembered) {
@@ -362,15 +426,24 @@ handle("signin", () => signin(false));
 handle("remembered", () => signin(true));
 handle("signout", async () => {
   await api("session/end", {});
-  location.reload();
+  updateBadge(0);
+  reloadWhenIdle();
+});
+
+byId("show-invite").addEventListener("click", () => {
+  byId("enrollment").hidden = false;
+  byId("show-invite").setAttribute("aria-expanded", "true");
+  byId("invite").focus();
 });
 
 async function enroll() {
+  const value = byId("invite").value.trim();
+  invite = value.includes("#invite=") ? new URLSearchParams(value.split("#")[1]).get("invite") : value;
+  if (!invite) return announce("Enter an invite code or link.");
   requirePasskey("create");
   const { id, options } = await api("enroll/start", { invite });
   const passkey = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
   const enrollment = await api("enroll/finish", { invite, id, response: passkey.toJSON() });
-  invite = null;
   await enterAccount(enrollment.credentialId);
 }
 handle("enroll", enroll);
@@ -381,7 +454,7 @@ function updateExpiry() {
   if (!seconds) {
     clearInterval(countdown);
     reviewed.status = "expired";
-    updateWaitingLink();
+    removeReviewed();
     hideBrowserRecovery();
     byId("enrollment").hidden = true;
     updateControls();
@@ -391,7 +464,7 @@ function updateExpiry() {
 
 async function review() {
   reviewed = await api("proposal", { id: proposalId });
-  updateWaitingLink();
+  if (reviewed.status !== "pending") removeReviewed();
   clearInterval(countdown);
   byId("requester").textContent = (reviewed.agentName || "An agent") + " wants to:";
   byId("title").textContent = reviewed.title;
@@ -402,7 +475,7 @@ async function review() {
   byId("reason").hidden = !reviewed.reason;
   byId("reason").textContent = reviewed.reason ? "Reason: " + reviewed.reason : "";
   byId("details").textContent = reviewed.tool + "\n" + JSON.stringify(reviewed.args, null, 2);
-  byId("access").hidden = true;
+  byId("settings").hidden = byId("access").hidden = true;
   byId("review").hidden = false;
   byId("enrollment").hidden = !invite;
   byId("expiry").textContent = "";
@@ -434,10 +507,9 @@ async function begin() {
     return;
   }
   proposal = await api("approval/start", { credentialId });
+  byId("practice").hidden = true;
   token = undefined;
-  byId("inbox").hidden = true;
-  if (signedIn) byId("waiting").hidden = false;
-  byId("access").hidden = true;
+  byId("settings").hidden = byId("access").hidden = true;
   byId("enrollment").hidden = true;
   byId("arguments").hidden = true;
   byId("requester").textContent = "Practice request (not from an agent)";
@@ -508,7 +580,7 @@ async function loadSession() {
   keyPathEnabled = status.keyPathEnabled;
   signedIn = status.signedIn;
   showAccess();
-  if (signedIn && !invite) await openAccountPage();
+  if (signedIn && !invite) await openPending();
   updateControls();
 }
 if (!offline) loadSession().catch(() => announce("Could not load staging access. Reload to try again."));
@@ -520,9 +592,4 @@ async function startLinked() {
     proposal = await api("approval/start", { credentialId, proposalId });
     proposal.expiresAt = Math.min(started + 120000, reviewed.expiresAt);
   }
-}
-
-if (proposalId) {
-  byId("redeem").hidden = true;
-  byId("intro").textContent = "Your passkey lets the agent run the approved action once.";
 }

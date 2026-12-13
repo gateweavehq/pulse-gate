@@ -96,7 +96,7 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   --badge: #f0e3c7;
   --badge-ink: #523907;
   --focus: #2163ae;
-  max-width: 36em;
+  max-width: 672px;
   padding: env(safe-area-inset-top) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   font-size: 17px;
   overflow-wrap: anywhere;
@@ -107,7 +107,7 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
 .approve-app .request, .approve-app .panel, .approve-app #status:not(:empty) {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px;
 }
-.approve-app .request h2, .approve-app #status:not(:empty) { font-size: 1.65rem; line-height: 1.2; }
+.approve-app .request h2 { font-size: 1.65rem; line-height: 1.2; }
 .approve-app .caption, .approve-app #expiry { color: var(--muted); }
 .approve-app .risk {
   display: inline-block; padding: 3px 10px; margin-block: 8px; border-radius: 1em;
@@ -129,6 +129,8 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
 .approve-app #requests button {
   display: grid; width: 100%; min-height: 56px; margin-block: 10px; text-align: left;
   background: var(--surface); justify-items: start; font-weight: 400; overflow-wrap: anywhere;
+  grid-template-columns: auto 1fr; align-items: center; column-gap: 12px; padding: 14px 16px 6px;
+  border-color: var(--border); border-radius: var(--radius); font-size: .94rem; color: var(--muted);
 }
 .approve-app :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 @media (max-width: 430px) {
@@ -144,4 +146,56 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
 }
 @media (prefers-reduced-motion: reduce) {
   .approve-app * { animation: none; transition: none; scroll-behavior: auto; }
+}
+
+.approve-app .mast, .approve-app #alerts, .approve-app #update {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+}
+.approve-app .mast button, .approve-app #alerts button {
+  color: var(--accent); border: none; padding-inline: 8px;
+}
+.approve-app #account { display: flex; flex-wrap: wrap; gap: 10px; }
+.approve-app #invite { display: block; width: 100%; margin-block: 10px; }
+.approve-app #alerts { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 12px; }
+.approve-app #alerts-on { color: var(--accent); font-weight: 700; }
+.approve-app #alerts-off, .approve-app #choose { color: var(--muted); }
+.approve-app #alerts button:disabled { background: transparent; color: var(--muted); opacity: .7; }
+.approve-app #update, .approve-app #offline {
+  margin-block: 14px; padding: 10px 14px; border-radius: 10px; font-weight: 650; background: var(--tint);
+}
+.approve-app #offline { background: var(--badge); color: var(--badge-ink); }
+.approve-app #practice, .approve-app #again { margin-top: 16px; }
+.approve-app #status:not(:empty) { margin-top: 0; font-size: 1.25rem; line-height: 1.45; }
+.approve-app #review:not([hidden]) ~ #status:not(:empty) { margin-top: 16px; }
+.approve-app #title:focus, .approve-app #status:focus { outline: none; }
+.approve-app #status:focus-visible { outline: 3px solid var(--focus); }
+.approve-app #inbox h2 { font-size: 1.45rem; }
+.approve-app #requests strong, .approve-app #requests span:nth-child(2) { grid-column: 1 / -1; }
+.approve-app #requests strong { color: var(--ink); font-size: 1.08rem; }
+.approve-app #requests button:is(:hover, :focus-visible, [aria-current]) {
+  background: var(--tint); border-color: var(--accent);
+}
+.approve-app .approve:hover { filter: brightness(.92); }
+.approve-app #choose { display: none; }
+@media (max-width: 959px) {
+  .approve-app .workspace:has(#review:not([hidden])) #inbox { display: none; }
+}
+@media (max-width: 520px) {
+  .approve-app #account button { width: 100%; }
+  .approve-app #signout { font-size: .9rem; }
+}
+@media (min-width: 960px) {
+  .approve-app:has(#inbox:not([hidden])) { max-width: 1040px; }
+  .approve-app .workspace:has(#inbox:not([hidden])) {
+    display: grid; grid-template-columns: 340px minmax(0, 640px); gap: 28px; align-items: start;
+  }
+  .approve-app #inbox { max-height: calc(100vh - 220px); overflow-y: auto; padding: 6px; }
+  .approve-app #choose {
+    display: grid; place-items: center; min-height: 240px; margin: 0;
+    border: 1px dashed var(--border); border-radius: var(--radius);
+  }
+  .approve-app #waiting { display: none; }
+  .approve-app .action-bar { position: static; display: flex; justify-content: flex-end; }
+  .approve-app .action-bar button { width: auto; }
+  .approve-app .hero { padding-block: 36px 24px; }
 }
