@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -36,7 +36,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -779,6 +779,51 @@ test("propose sends empty pushes only to active approvers and removes legacy and
   }
   assert.deepEqual(sql.prepare("SELECT endpoint FROM staging_push_subscriptions ORDER BY endpoint").all().map(r => r.endpoint),
     [endpoints[0], endpoints[3], endpoints[4], endpoints[5], revoked]);
+});
+
+test("two simultaneous approvals send encrypted, distinct request IDs to a registered device", async t => {
+  const { signin, request, agent, env, background } = await account(t);
+  const { response } = await signin();
+  const cookie = response.headers.get("set-cookie").split(";")[0];
+  const endpoint = "https://web.push.apple.com/encrypted";
+  const device = createECDH("prime256v1");
+  const devicePublic = device.generateKeys();
+  const auth = randomBytes(16);
+  const keys = { p256dh: devicePublic.toString("base64url"), auth: auth.toString("base64url") };
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  await refused(await request("push/subscribe", { cookie, body: { endpoint, keys: { ...keys, auth: "invalid" } } }), 400, "invalid_push_keys");
+  await ok(await request("push/subscribe", { cookie, body: { endpoint, keys } }));
+  await ok(await request("push/subscribe", { cookie, body: { endpoint } }));
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (destination, options) => {
+    assert.equal(destination, endpoint);
+    assert.equal(options.redirect, "manual");
+    assert.equal(options.headers["Content-Encoding"], "aes128gcm");
+    sent.push(Buffer.from(options.body));
+    return new Response(null, { status: 201 });
+  });
+  const first = await ok(await agent("propose", payment));
+  const second = await ok(await agent("propose", payment));
+  await Promise.all(background);
+  assert.equal(sent.length, 2);
+  const decoded = sent.reverse().map(record => {
+    assert.equal(record.includes(Buffer.from(first.id)), false);
+    assert.equal(record.includes(Buffer.from(second.id)), false);
+    const salt = record.subarray(0, 16);
+    const serverPublic = record.subarray(21, 21 + record[20]);
+    const info = Buffer.concat([Buffer.from("WebPush: info\0"), devicePublic, serverPublic]);
+    const material = hkdfSync("sha256", device.computeSecret(serverPublic), auth, info, 32);
+    const key = Buffer.from(hkdfSync("sha256", material, salt, "Content-Encoding: aes128gcm\0", 16));
+    const nonce = Buffer.from(hkdfSync("sha256", material, salt, "Content-Encoding: nonce\0", 12));
+    const decipher = createDecipheriv("aes-128-gcm", key, nonce);
+    decipher.setAuthTag(record.subarray(-16));
+    const plaintext = Buffer.concat([decipher.update(record.subarray(21 + record[20], -16)), decipher.final()]);
+    const end = plaintext.lastIndexOf(2);
+    assert.ok(end > 0);
+    return JSON.parse(plaintext.subarray(0, end).toString("utf8"));
+  });
+  assert.deepEqual(decoded.map(value => value.id).sort(), [first.id, second.id].sort());
+  for (const value of decoded) assert.deepEqual(value, { type: "approval-waiting", id: value.id });
 });
 
 test("Worker fetches never ask for redirect: error, which the Workers runtime rejects", async () => {

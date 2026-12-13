@@ -1,5 +1,5 @@
 const cachePrefix = "pulsegate-root-shell-";
-const cacheName = cachePrefix + "v2";
+const cacheName = cachePrefix + "v3";
 const index = "/";
 const assets = [
   index, "/app.js", "/styles.css", "/logo-light.svg",
@@ -61,12 +61,11 @@ self.addEventListener("push", event => {
   try {
     payload = event.data?.json();
   } catch {
-    return;
+    // Unknown data still opens the authenticated inbox without a request ID.
   }
-  if (event.data && payload?.type !== "approval-waiting") return;
   const badge = Promise.resolve().then(() => self.registration.setAppBadge?.()).catch(() => {});
   const notification = self.registration.showNotification("A request is waiting for your approval", {
-    data: { id: validId(payload?.id) ? payload.id : null },
+    data: { id: payload?.type === "approval-waiting" && validId(payload.id) ? payload.id : null },
   });
   event.waitUntil(Promise.all([notification, badge]));
 });
