@@ -194,19 +194,66 @@ function updateControls() {
   byId("again").hidden = Boolean(proposalId) || byId("review").hidden || pending || Boolean(token);
 }
 
+class PasskeyUnavailable extends Error {}
+
+function requirePasskey(method) {
+  const credential = globalThis.PublicKeyCredential;
+  if (typeof navigator.credentials?.[method] !== "function" ||
+      typeof credential?.parseRequestOptionsFromJSON !== "function" ||
+      (method === "create" && typeof credential.parseCreationOptionsFromJSON !== "function")) {
+    throw new PasskeyUnavailable("Open this page in a current browser with passkey support.");
+  }
+}
+
+function hideBrowserRecovery() {
+  const recovery = byId("passkey-recovery");
+  if (recovery) recovery.hidden = true;
+}
+
+function showBrowserRecovery() {
+  const recovery = byId("passkey-recovery");
+  if (!recovery || (proposalId && reviewed && reviewed.status !== "pending")) return;
+  const link = byId("approval-recovery-url");
+  byId("passkey-recovery-detail").textContent = invite
+    ? "Open the original invitation from your message in that browser."
+    : "If you opened this page inside another app, use its Open in browser option.";
+  const showLink = Boolean(proposalId);
+  byId("approval-recovery-link").hidden = !showLink;
+  if (showLink) link.value = location.origin + "/#approve=" + proposalId;
+  recovery.hidden = false;
+}
+
+byId("copy-approval-link")?.addEventListener("click", async () => {
+  if (!proposalId || leaving) return;
+  const link = byId("approval-recovery-url");
+  try {
+    await navigator.clipboard.writeText(link.value);
+    announce("Approval link copied. Paste it into the browser with your passkey.");
+  } catch {
+    // Embedded browsers can block Clipboard API access. Keep the link selectable.
+    byId("status").textContent = "Select and copy the approval link, then paste it into your browser.";
+    link.focus();
+    link.select();
+  }
+});
+
 function handle(id, callback, eventName = "click") {
   byId(id).addEventListener(eventName, async event => {
     event.preventDefault();
     if (busy || offline || leaving) return;
+    const passkeyControl = ["signin", "remembered", "enroll", "approve"].includes(id);
+    if (passkeyControl) hideBrowserRecovery();
     busy = true;
     updateControls();
     try {
       await callback();
     } catch (error) {
-      const alertControl = id === "enable-alerts" || id === "disable-alerts";
-      const message = !alertControl && error.name === "NotAllowedError" ? "Passkey request cancelled or timed out."
-        : error.message;
-      announce(message);
+      if (passkeyControl && (error instanceof PasskeyUnavailable || error.name === "NotAllowedError")) {
+        showBrowserRecovery();
+        announce(error instanceof PasskeyUnavailable ? error.message : "The passkey request did not complete.");
+      } else {
+        announce(error.message);
+      }
     } finally {
       busy = false;
       updateControls();
@@ -239,6 +286,7 @@ async function enterAccount(id) {
 }
 
 async function signin(remembered) {
+  requirePasskey("get");
   const { id, options } = await api("session/start", remembered ? { credentialId } : {});
   const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
   const result = await api("session/finish", { id, response: passkey.toJSON() });
@@ -252,9 +300,7 @@ handle("signout", async () => {
 });
 
 async function enroll() {
-  if (!window.PublicKeyCredential?.parseCreationOptionsFromJSON || !PublicKeyCredential.parseRequestOptionsFromJSON) {
-    throw new Error("Open this page in a current browser with passkey support.");
-  }
+  requirePasskey("create");
   const { id, options } = await api("enroll/start", { invite });
   const passkey = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
   const enrollment = await api("enroll/finish", { invite, id, response: passkey.toJSON() });
@@ -269,6 +315,7 @@ function updateExpiry() {
   if (!seconds) {
     clearInterval(countdown);
     reviewed.status = "expired";
+    hideBrowserRecovery();
     byId("enrollment").hidden = true;
     updateControls();
     announce("Expired");
@@ -293,6 +340,7 @@ async function review() {
     countdown = setInterval(updateExpiry, 1000);
     updateExpiry();
   } else {
+    hideBrowserRecovery();
     const outcomes = {
       approved: "Approved — the agent receives a single-use receipt.",
       rejected: "Rejected",
@@ -329,11 +377,23 @@ handle("access", async () => {
 }, "submit");
 handle("again", begin);
 handle("approve", async () => {
-  if (!globalThis.PublicKeyCredential?.parseRequestOptionsFromJSON) {
-    throw new Error("Open this page in a current browser with passkey support.");
-  }
+  requirePasskey("get");
   if (proposalId) await startLinked();
-  const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(proposal.options) });
+  let passkey;
+  try {
+    passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(proposal.options) });
+  } catch (error) {
+    if (proposalId && proposal && signedIn && error.name === "NotAllowedError") {
+      // Release only this unused assertion. The original proposal remains pending.
+      try {
+        await api("approval/abandon", { id: proposal.id, proposalId });
+        proposal = undefined;
+      } catch {
+        // A failed handoff leaves the original challenge subject to its normal expiry.
+      }
+    }
+    throw error;
+  }
   ({ token } = await api("approval/finish", { id: proposal.id, response: passkey.toJSON() }));
   proposal = undefined;
   if (proposalId) return review();

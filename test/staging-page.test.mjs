@@ -295,3 +295,75 @@ test("passkey sign-in opens the review without a shared key", async () => {
   assert.equal(node("review").hidden, false);
   assert.deepEqual(calls, ["session", "session/start", "session/finish", "approval/start"]);
 });
+
+for (const mode of ["unavailable", "refused", "clipboard-blocked"]) {
+  test(`recovers the exact approval URL with browser scenario ${mode}`, async () => {
+    const id = crypto.randomUUID();
+    const nodes = new Map(), routes = [], copied = [];
+    let focused, selected;
+    let status = "pending";
+    const node = key => {
+      if (!nodes.has(key)) nodes.set(key, {
+        focus() { focused = key; },
+        select() { selected = key; },
+        addEventListener(event, callback) { this[event] = callback; },
+      });
+      return nodes.get(key);
+    };
+    const get = async () => { throw Object.assign(new Error("Embedded browser refusal"), { name: "NotAllowedError" }); };
+    const context = {
+      window: { addEventListener() {} },
+      setInterval: () => 1, clearInterval() {},
+      location: { origin: "https://pulse.example.test", pathname: "/staging/", search: "?private=ignore", hash: "#approve=" + id },
+      document: { getElementById: node, documentElement: { hasAttribute: () => false } },
+      localStorage: { getItem: () => "registered" },
+      PublicKeyCredential: mode === "unavailable" ? undefined : { parseRequestOptionsFromJSON: x => x },
+      navigator: {
+        credentials: { get },
+        clipboard: {
+          async writeText(value) {
+            if (mode === "clipboard-blocked") throw new Error("Clipboard unavailable");
+            copied.push(value);
+          },
+        },
+      },
+      async fetch(path) {
+        const route = path.replace("/api/", "");
+        routes.push(route);
+        if (route === "session") return Response.json({ signedIn: true, keyPathEnabled: false });
+        if (route === "proposal") return Response.json({ status, tool: "payments.send",
+          summary: "Review simulated payment", args: { amountMinor: 1234, recipient: "test@example.test", currency: "EUR" },
+          expiresAt: Date.now() + 60000,
+        });
+        if (route === "approval/start") return Response.json({ id: "fresh-challenge", options: {} });
+        if (route === "approval/abandon") return Response.json({ abandoned: true });
+        if (route === "approval/reject") {
+          status = "rejected";
+          return Response.json({ rejected: true });
+        }
+        assert.fail("Approval must not continue after a refused passkey: " + route);
+      },
+    };
+    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+    await new Promise(resolve => setImmediate(resolve));
+    await node("approve").click({ preventDefault() {} });
+    assert.equal(node("passkey-recovery").hidden, false);
+    assert.equal(node("approval-recovery-link").hidden, false);
+    const canonical = "https://pulse.example.test/#approve=" + id;
+    assert.equal(node("approval-recovery-url").value, canonical);
+    assert.equal(node("approve").disabled, false);
+    assert.deepEqual(routes, mode === "unavailable" ? ["session", "proposal"] : ["session", "proposal", "approval/start", "approval/abandon"]);
+    await node("copy-approval-link").click();
+    if (mode === "clipboard-blocked") {
+      assert.equal(focused, "approval-recovery-url");
+      assert.equal(selected, "approval-recovery-url");
+      assert.match(node("status").textContent, /Select and copy/);
+      await node("reject").click({ preventDefault() {} });
+      assert.deepEqual(routes.slice(-3), ["approval/start", "approval/reject", "proposal"]);
+      assert.equal(node("passkey-recovery").hidden, true);
+    } else {
+      assert.deepEqual(copied, [canonical]);
+      assert.match(node("status").textContent, /Approval link copied/);
+    }
+  });
+}
