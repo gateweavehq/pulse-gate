@@ -331,7 +331,11 @@ export default {
     }
     const legacy = url.pathname.startsWith("/staging/api/") || url.pathname.startsWith("/staging/agents/") || url.pathname === "/staging/mcp";
     const pagePath = legacy ? "/staging/" : "/";
-    if (legacy) url.pathname = url.pathname.slice("/staging".length);
+    if (legacy) {
+      // Count alias use so the aliases can be removed once this stays at zero.
+      console.log(JSON.stringify({ event: "staging_legacy_path", kind: url.pathname.split("/")[2] }));
+      url.pathname = url.pathname.slice("/staging".length);
+    }
     if (env.STAGING_ENABLED !== "true") return json({ error: "not_found" }, 404);
     try {
       if (url.pathname === "/.well-known/jwks.json" && request.method === "GET" && url.origin === env.STAGING_ORIGIN) {
