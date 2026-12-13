@@ -457,7 +457,8 @@ async function loadSession() {
     await restoreAlerts().catch(() => {});
   }
   updateControls();
-  if (pending === "none") announce(noPendingMessage);
+  // Without a remembered passkey the demo was not started: say only that nothing waits.
+  if (pending === "none") announce(credentialId ? noPendingMessage : "No agent request is waiting right now.");
 }
 if (!offline) loadSession().catch(() => announce("Could not load staging access. Reload to try again."));
 updateConnection();
