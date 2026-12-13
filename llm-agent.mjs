@@ -54,6 +54,8 @@ export async function connectMcp(url, executorKey, tracing, send = fetch) {
   }
 }
 
+export const statusPolls = 20;
+
 export async function runAgent({ instruction, model, client, mcp, log = console.log, wait = sleep,
   now = Date.now, signal = AbortSignal.timeout(300_000) }) {
   const receipts = new Map();
@@ -62,7 +64,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
   let input = 0;
   let output = 0;
   const messages = [
-    { role: "system", content: "Use PulseGate for simulated payments. Request approval once, poll pending approvals, and redeem only after approval. Use the supplied receipt placeholder. Report the outcome." },
+    { role: "system", content: "Use PulseGate for simulated payments. Request approval once. The status tool waits up to a minute for the person; call it again while it stays pending, and redeem only after approval. Use the supplied receipt placeholder. Report the outcome." },
     { role: "user", content: instruction },
   ];
   return Sentry.startSpan({
@@ -100,18 +102,24 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
             attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name },
           }, async () => {
             const args = JSON.parse(call.function.arguments);
-            if (name === "get_approval_status") {
-              const delay = lastStatus + 3000 - now();
-              if (delay > 0) await wait(delay, undefined, { signal });
-              lastStatus = now();
-            }
             if (name === "redeem_simulated_payment") {
               if (!receipts.has(args.id)) return { status: "receipt_unavailable" };
               args.receipt = receipts.get(args.id);
             }
-            const reply = await mcp.callTool({ name, arguments: args }, { signal });
-            if (reply.isError || !reply.structuredContent) return { status: "failed" };
-            const data = reply.structuredContent;
+            // A person needs time to approve: one status call polls until the
+            // proposal leaves "pending" or statusPolls calls have been made.
+            let data;
+            for (let poll = 1; ; poll++) {
+              if (name === "get_approval_status") {
+                const delay = lastStatus + 3000 - now();
+                if (delay > 0) await wait(delay, undefined, { signal });
+                lastStatus = now();
+              }
+              const reply = await mcp.callTool({ name, arguments: args }, { signal });
+              if (reply.isError || !reply.structuredContent) return { status: "failed" };
+              data = reply.structuredContent;
+              if (name !== "get_approval_status" || data.status !== "pending" || poll >= statusPolls) break;
+            }
             if (name === "get_approval_status") {
               if (data.receipt) receipts.set(args.id, data.receipt);
               return { status: data.status, ...(receipts.has(args.id) && { receipt: placeholder }) };

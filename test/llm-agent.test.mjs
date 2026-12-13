@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as Sentry from "@sentry/node";
-import { connectMcp, initTracing, modelClient, runAgent } from "../llm-agent.mjs";
+import { connectMcp, initTracing, modelClient, runAgent, statusPolls } from "../llm-agent.mjs";
 
 const names = ["request_payment_approval", "get_approval_status", "redeem_simulated_payment"];
 const recipient = "vendor@gateweave.com";
@@ -13,7 +13,7 @@ const payment = { amountMinor: 1234, recipient };
 const id = "proposal";
 const script = [[names[0], payment], [names[1], { id }], [names[1], { id }], [names[2], { id, receipt: "garbage" }]];
 
-async function simulate({ steps = script, tracing = false, redeemed = true } = {}) {
+async function simulate({ steps = script, tracing = false, redeemed = true, pending = 1 } = {}) {
   const requests = [], calls = [], logs = [], delays = [];
   const listing = names.map(name => ({ name, description: name, inputSchema: { type: "object" } }));
   const client = await modelClient("model-key-fixture", tracing, async (_url, init) => {
@@ -31,7 +31,7 @@ async function simulate({ steps = script, tracing = false, redeemed = true } = {
     async callTool(call) {
       calls.push(call);
       let data = { id };
-      if (call.name === names[1]) data = ++polls === 1 ? { status: "pending" } : { status: "approved", receipt };
+      if (call.name === names[1]) data = ++polls <= pending ? { status: "pending" } : { status: "approved", receipt };
       if (call.name === names[2]) data = { simulated: redeemed };
       return { structuredContent: data, content: [{ type: "text", text: receipt }] };
     },
@@ -68,12 +68,25 @@ async function simulate({ steps = script, tracing = false, redeemed = true } = {
 test("payment loop substitutes the claimed receipt and waits between status calls", async () => {
   const { code, calls, logs, requests, delays } = await simulate();
   assert.equal(code, 0);
-  assert.deepEqual(calls.map(call => call.name), script.map(([name]) => name));
+  assert.deepEqual(calls.map(call => call.name), [names[0], names[1], names[1], names[1], names[2]]);
   assert.deepEqual(calls.at(-1).arguments, { id, receipt });
-  assert.deepEqual(delays, [3000]);
+  assert.deepEqual(delays, [3000, 3000]);
   assert.equal(logs.at(-1), "Tokens: 600 input, 75 output");
   assert.ok(!logs.join(" ").includes(receipt));
   assert.deepEqual(requests[0].tools.map(tool => tool.function.name), names);
+});
+
+test("one status call keeps polling while the approval is pending, up to the poll limit", async () => {
+  const waited = await simulate({ steps: script.slice(0, 2), pending: 4 });
+  assert.deepEqual(waited.calls.map(call => call.name), [names[0], ...Array(5).fill(names[1])]);
+  assert.deepEqual(waited.delays, Array(4).fill(3000));
+  assert.match(waited.logs.join("\n"), /get_approval_status approved/);
+
+  const capped = await simulate({ steps: script.slice(0, 2), pending: Infinity });
+  assert.equal(capped.calls.filter(call => call.name === names[1]).length, statusPolls);
+  assert.deepEqual(capped.delays, Array(statusPolls - 1).fill(3000));
+  assert.match(capped.logs.join("\n"), /get_approval_status pending/);
+  assert.equal(capped.code, 1);
 });
 
 test("a normal model stop does not pass without confirmed redemption", async () => {
@@ -141,10 +154,14 @@ test("ESM OpenAI client emits one chat span per call with usage and private payl
     }
     assert.deepEqual(byOp("gen_ai.execute_tool").map(span =>
       [span.name, span.attributes["gen_ai.tool.name"].value]), script.map(([name]) => ["execute_tool " + name, name]));
-    assert.equal(headers.length, script.length);
-    byOp("gen_ai.execute_tool").forEach((span, i) => {
-      assert.equal(headers[i].get("sentry-trace"), roots[0].trace_id + "-" + span.span_id + "-1");
-      assert.ok(headers[i].get("baggage").includes(roots[0].trace_id));
+    // The first status call polls twice (pending, then approved), so both MCP
+    // calls carry that execute_tool span.
+    const tools = byOp("gen_ai.execute_tool");
+    const owner = [0, 1, 1, 2, 3];
+    assert.equal(headers.length, owner.length);
+    headers.forEach((header, i) => {
+      assert.equal(header.get("sentry-trace"), roots[0].trace_id + "-" + tools[owner[i]].span_id + "-1");
+      assert.ok(header.get("baggage").includes(roots[0].trace_id));
     });
     for (const value of [receipt, recipient, executorKey, "model-key-fixture", "Final response"]) assert.ok(!JSON.stringify(events).includes(value));
   } finally { await Sentry.close(5000); }
