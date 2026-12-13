@@ -423,6 +423,11 @@ const handler = {
           await expireProposal(env, p);
           return json({ status: p.status, expiresAt: p.expires_at, summary: p.summary, tool: p.tool, args: JSON.parse(p.args_json) });
         }
+        case "/api/pending/latest": {
+          const row = await db.prepare(`SELECT id FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
+            ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(Date.now()).first<{ id: string }>();
+          return json({ id: row?.id ?? null });
+        }
         case "/api/enroll/start": {
           const hash = keyHash(field(body.invite));
           const invite = await db.prepare("SELECT approver_name FROM staging_invites WHERE code_hash = ? AND expires_at > ? AND used_at IS NULL")

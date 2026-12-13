@@ -109,7 +109,7 @@ test("notification clicks validate opaque ids before opening an approval", async
   const { dispatch, calls } = worker();
   for (const id of ["opaque_123-A", "../x", "<script>", null, "a".repeat(65)]) {
     await dispatch("notificationclick", { notification: { close() {}, data: { id } } });
-    assert.deepEqual(calls.pop(), ["openWindow", id === "opaque_123-A" ? "/#approve=opaque_123-A" : "/"]);
+    assert.deepEqual(calls.pop(), ["openWindow", id === "opaque_123-A" ? "/#approve=opaque_123-A" : "/#pending"]);
   }
 });
 
@@ -124,7 +124,7 @@ test("static shell files come from the network while online and from the cache o
   assert.deepEqual(calls.map(([action]) => action), ["fetch", "open", "match"]);
 });
 
-test("empty push shows the generic notice and opens staging", async () => {
+test("empty push shows the generic notice and opens the waiting request", async () => {
   const { dispatch, calls } = worker();
   await dispatch("push", { data: null });
   const [[action, title, options]] = calls;
@@ -132,7 +132,7 @@ test("empty push shows the generic notice and opens staging", async () => {
   assert.equal(title, "A request is waiting for your approval");
   assert.deepEqual(JSON.parse(JSON.stringify(options)), { data: { id: null } });
   await dispatch("notificationclick", { notification: { ...options, close() {} } });
-  assert.deepEqual(calls[1], ["openWindow", "/"]);
+  assert.deepEqual(calls[1], ["openWindow", "/#pending"]);
 });
 
 

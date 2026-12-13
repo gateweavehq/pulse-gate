@@ -66,5 +66,5 @@ self.addEventListener("push", event => {
 self.addEventListener("notificationclick", event => {
   event.notification.close();
   const id = event.notification.data?.id;
-  event.waitUntil(self.clients.openWindow(validId(id) ? index + "#approve=" + id : index));
+  event.waitUntil(self.clients.openWindow(index + (validId(id) ? "#approve=" + id : "#pending")));
 });

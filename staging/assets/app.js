@@ -16,6 +16,7 @@ if (invite !== null) history.replaceState(history.state, "", location.pathname +
 let keyPathEnabled = false;
 let signedIn = false;
 const proposalId = location.hash.match(/^#approve=([A-Za-z0-9_-]{8,64})$/)?.[1];
+const wantsPending = location.hash === "#pending";
 let reviewed;
 let credentialId = readCredential();
 let proposal;
@@ -279,12 +280,31 @@ function showAccess() {
   byId("signout").hidden = !signedIn;
 }
 
+// A tapped notification without an id opens #pending: show the newest waiting agent
+// request instead of the built-in demo action.
+async function openPending() {
+  if (!wantsPending || !signedIn) return false;
+  const { id } = await api("pending/latest", {});
+  if (typeof id === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+    location.hash = "#approve=" + id;
+    location.reload();
+    return true;
+  }
+  history.replaceState(null, "", location.pathname);
+  return "none";
+}
+
+const noPendingMessage = "No agent request is waiting right now. The request below is the built-in demo.";
+
 async function enterAccount(id) {
   rememberCredential(id);
   signedIn = true;
   showAccess();
+  const pending = await openPending().catch(() => false);
+  if (pending === true) return;
   await begin();
   await restoreAlerts().catch(() => {});
+  if (pending === "none") announce(noPendingMessage);
 }
 
 async function signin(remembered) {
@@ -430,11 +450,15 @@ async function loadSession() {
   keyPathEnabled = status.keyPathEnabled;
   signedIn = status.signedIn;
   showAccess();
+  const pending = signedIn && !invite ? await openPending().catch(() => false) : false;
+  if (pending === true) return;
   if (signedIn && credentialId && !invite) {
     await begin();
     await restoreAlerts().catch(() => {});
   }
   updateControls();
+  // Without a remembered passkey the demo was not started: say only that nothing waits.
+  if (pending === "none") announce(credentialId ? noPendingMessage : "No agent request is waiting right now.");
 }
 if (!offline) loadSession().catch(() => announce("Could not load staging access. Reload to try again."));
 updateConnection();
