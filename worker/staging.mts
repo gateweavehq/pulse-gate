@@ -198,7 +198,9 @@ async function routeLive(request: Request, env: Env, url: URL, prefix: string) {
 
 async function notifySubscribers(db: Env["DB"], secret: string) {
   const jwk = JSON.parse(secret);
-  const { results } = await db.prepare("SELECT endpoint FROM staging_push_subscriptions").all<{ endpoint: string }>();
+  await db.prepare("DELETE FROM staging_push_subscriptions WHERE approver_id IS NULL").run();
+  const { results } = await db.prepare(`SELECT s.endpoint FROM staging_push_subscriptions s
+    JOIN staging_approvers a ON a.id = s.approver_id WHERE a.revoked_at IS NULL`).all<{ endpoint: string }>();
   await Promise.allSettled(results.map(async ({ endpoint }) => {
     const response = await sendEmptyPush(endpoint, jwk);
     if (response.status === 404 || response.status === 410) {
@@ -415,19 +417,22 @@ export default {
           const { credential } = result.registrationInfo;
           const now = Date.now();
           const token = newSessionToken();
-          // Each write is conditional on the preceding write in the D1 transaction.
+          // Only this transaction can see the negative marker. Commit the usage timestamp after the gated writes.
+          const claim = -now;
+          const claimedInvite = "FROM staging_invites WHERE code_hash = ? AND used_at = ?";
           const [claimed] = await db.batch([
             db.prepare(`UPDATE staging_invites SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?
               AND EXISTS (SELECT 1 FROM staging_enrollments WHERE id = ? AND invite_hash = ? AND challenge = ? AND expires_at > ?)`)
-              .bind(now, hash, now, id, hash, pending.challenge, now),
+              .bind(claim, hash, now, id, hash, pending.challenge, now),
             db.prepare(`INSERT INTO staging_approvers (id, name, created_at)
-              SELECT ?, approver_name, ? FROM staging_invites WHERE code_hash = ? AND changes() = 1`).bind(id, now, hash),
+              SELECT ?, approver_name, ? ${claimedInvite}`).bind(id, now, hash, claim),
             db.prepare(`INSERT INTO approval_passkeys (id, user_handle, public_key, counter, approver_id)
-              SELECT ?, ?, ?, ?, ? WHERE changes() = 1`)
-              .bind(credential.id, base64url.encode(new TextEncoder().encode(id)), base64url.encode(credential.publicKey), credential.counter, id),
+              SELECT ?, ?, ?, ?, ? ${claimedInvite}`)
+              .bind(credential.id, base64url.encode(new TextEncoder().encode(id)), base64url.encode(credential.publicKey), credential.counter, id, hash, claim),
             db.prepare(`INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at)
-              SELECT ?, ?, ?, ? WHERE changes() = 1`).bind(keyHash(token), id, now, now + sessionSeconds * 1000),
-            db.prepare("DELETE FROM staging_enrollments WHERE id = ? AND changes() = 1").bind(id),
+              SELECT ?, ?, ?, ? ${claimedInvite}`).bind(keyHash(token), id, now, now + sessionSeconds * 1000, hash, claim),
+            db.prepare(`DELETE FROM staging_enrollments WHERE id = ? AND EXISTS (SELECT 1 ${claimedInvite})`).bind(id, hash, claim),
+            db.prepare("UPDATE staging_invites SET used_at = ? WHERE code_hash = ? AND used_at = ?").bind(now, hash, claim),
           ]);
           return changed(claimed) ? sessionResponse({ credentialId: credential.id }, token) : json({ error: "invite_refused" }, 403);
         }
@@ -437,10 +442,13 @@ export default {
             allowCredentials: remembered ? [{ id: remembered }] : undefined });
           const id = crypto.randomUUID();
           const now = Date.now();
-          await db.batch([
+          const [, inserted] = await db.batch([
             db.prepare("DELETE FROM staging_signins WHERE expires_at <= ?").bind(now),
-            db.prepare("INSERT INTO staging_signins (id, challenge, expires_at) VALUES (?, ?, ?)").bind(id, options.challenge, now + lifetimeMs),
+            db.prepare(`INSERT INTO staging_signins (id, challenge, expires_at)
+              SELECT ?, ?, ? WHERE (SELECT count(*) FROM staging_signins WHERE expires_at > ?) < 200`)
+              .bind(id, options.challenge, now + lifetimeMs, now),
           ]);
+          if (!changed(inserted)) return json({ error: "busy" }, 429);
           return json({ id, options });
         }
         case "/api/session/finish": {

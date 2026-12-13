@@ -660,11 +660,17 @@ test("VAPID signature verifies against the public key served without auth", asyn
   assert.ok(claims.exp > now / 1000 && claims.exp <= now / 1000 + 86400);
 });
 
-test("propose schedules an empty push per subscription and forgets only gone endpoints", async t => {
+test("propose sends empty pushes only to active approvers and removes legacy and gone endpoints", async t => {
   const { agent, env, sql, background } = await setup(t);
   const statuses = [201, 404, 410, 429, 500, 503];
   const endpoints = statuses.map(status => "https://web.push.apple.com/" + status);
-  for (const endpoint of endpoints) sql.prepare("INSERT INTO staging_push_subscriptions (endpoint, created_at) VALUES (?, 1)").run(endpoint);
+  sql.exec(`INSERT INTO staging_approvers (id, name, created_at, revoked_at)
+    VALUES ('active', 'Active', 1, NULL), ('revoked', 'Revoked', 1, 2)`);
+  const subscribe = sql.prepare("INSERT INTO staging_push_subscriptions (endpoint, created_at, approver_id) VALUES (?, 1, ?)");
+  for (const endpoint of endpoints) subscribe.run(endpoint, "active");
+  const revoked = "https://web.push.apple.com/revoked";
+  subscribe.run(revoked, "revoked");
+  subscribe.run("https://web.push.apple.com/legacy", null);
   const calls = [];
   t.mock.method(globalThis, "fetch", async (endpoint, options) => {
     calls.push({ endpoint, options });
@@ -687,7 +693,7 @@ test("propose schedules an empty push per subscription and forgets only gone end
     assert.match(options.headers.Authorization, /^vapid t=/);
   }
   assert.deepEqual(sql.prepare("SELECT endpoint FROM staging_push_subscriptions ORDER BY endpoint").all().map(r => r.endpoint),
-    [endpoints[0], endpoints[3], endpoints[4], endpoints[5]]);
+    [endpoints[0], endpoints[3], endpoints[4], endpoints[5], revoked]);
 });
 
 test("push failure preserves the propose response", async t => {
@@ -987,11 +993,17 @@ test("a single-use invite admits exactly one racing enrollment", async t => {
     const { id, options } = await ok(await post("enroll/start", { invite }));
     return { invite, id, response: registration(options.challenge, {}, randomBytes(32).toString("base64url")) };
   }));
+  // Model a stale changes() value between statements in the batch.
+  sql.function("changes", () => 1);
   const results = await Promise.all(attempts.map(body => post("enroll/finish", body)));
   assert.deepEqual(results.map(r => r.status).sort(), [200, 403]);
   await refused(results.find(r => !r.ok), 403, "invite_refused");
   await refused(await post("enroll/start", { invite }), 403, "invite_refused");
   await refused(await post("enroll/finish", attempts[0]), 403, "invite_refused");
+  const loser = attempts[results.findIndex(r => !r.ok)];
+  assert.equal(sql.prepare("SELECT id FROM staging_approvers WHERE id = ?").get(loser.id), undefined);
+  assert.equal(sql.prepare("SELECT id FROM approval_passkeys WHERE approver_id = ? OR id = ?").get(loser.id, loser.response.id), undefined);
+  assert.equal(sql.prepare("SELECT token_hash FROM staging_sessions WHERE approver_id = ?").get(loser.id), undefined);
   const success = results.find(r => r.ok);
   const { credentialId } = await ok(success);
   const cookie = success.headers.get("set-cookie").split(";")[0];
@@ -1126,6 +1138,22 @@ test("registration challenges stay bound to the invite that started them", async
   await refused(await request("enroll/finish", { body: { id, invite: second, response } }), 409, "enrollment_expired");
   assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_invites WHERE used_at IS NULL").get().n, 2);
   await ok(await request("enroll/finish", { body: { id, invite: first, response } }));
+});
+
+test("session start caps live sign-in challenges at 200 and prunes expired rows", async t => {
+  const { sql, request } = await setup(t);
+  const insert = sql.prepare("INSERT INTO staging_signins (id, challenge, expires_at) VALUES (?, ?, ?)");
+  const expiry = Date.now() + 120000;
+  for (let i = 0; i < 199; i++) insert.run(String(i), String(i), expiry);
+  const start = () => request("session/start", { key: null });
+  await ok(await start());
+  await refused(await start(), 429, "busy");
+  const count = () => sql.prepare("SELECT count(*) AS n FROM staging_signins").get().n;
+  assert.equal(count(), 200);
+  sql.exec("UPDATE staging_signins SET expires_at = 0");
+  const { id } = await ok(await start());
+  assert.equal(count(), 1);
+  assert.equal(sql.prepare("SELECT id FROM staging_signins").get().id, id);
 });
 
 test("a sign-in assertion cannot finish after its challenge expires", async t => {
