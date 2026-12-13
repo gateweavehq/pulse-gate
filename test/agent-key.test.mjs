@@ -50,6 +50,10 @@ test("key script writes a private file and prints only the hashed INSERT", t => 
   assert.equal(row.id, id);
   assert.equal(row.key_hash, keyHash(key));
   assert.equal(row.revoked_at, null);
+  const revoke = spawnSync(process.execPath, ["scripts/agent-key.mjs", "--revoke", id], { encoding: "utf8" });
+  assert.equal(revoke.status, 0);
+  db.exec(revoke.stdout);
+  assert.ok(db.prepare("SELECT revoked_at FROM staging_agents WHERE id = ?").get(id).revoked_at > 0);
   assert.notEqual(run().status, 0);
   assert.ok(readFileSync(path, "utf8") === key);
 });

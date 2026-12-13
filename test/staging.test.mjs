@@ -325,12 +325,34 @@ test("allowlist validates exact payment arguments and constructs the summary", a
 test("pending cap excludes expired proposals and lists newest first", async t => {
   const { sql, agent, queueCalls } = await setup(t);
   const ids = [];
-  for (let i = 0; i < 20; i++) ids.push((await ok(await agent("propose", payment))).id);
+  for (let i = 0; i < 10; i++) ids.push((await ok(await agent("propose", payment))).id);
   await refused(await agent("propose", payment), 409, "too_many_pending");
   assert.deepEqual((await ok(await agent("pending"))).map(p => p.id), ids.reverse());
   sql.prepare("UPDATE staging_proposals SET expires_at = 0 WHERE id = ?").run(ids[0]);
   assert.deepEqual(await ok(await agent("status", { id: ids[0] })), { expiresAt: 0, status: "expired" });
   assert.deepEqual(queueCalls.at(-1), ["remove", ids[0]]);
+  await ok(await agent("propose", payment));
+});
+
+test("an agent at its pending cap leaves room for another agent", async t => {
+  const { sql, request } = await setup(t);
+  const propose = key => request("agent/propose", { key, body: payment });
+  const first = newAgent(sql, "first");
+  for (let i = 0; i < 10; i++) await ok(await propose(first.key));
+  await refused(await propose(first.key), 409, "too_many_pending");
+  await ok(await propose(newAgent(sql, "second").key));
+});
+
+test("the global pending cap holds across agents", async t => {
+  const { sql, request, agent } = await setup(t);
+  for (let owner = 0; owner < 5; owner++) {
+    const { key } = newAgent(sql, String(owner));
+    for (let i = 0; i < 10; i++) await ok(await request("agent/propose", { key, body: payment }));
+  }
+  const pending = await ok(await agent("pending"));
+  assert.equal(pending.length, 50);
+  await refused(await agent("propose", payment), 409, "too_many_pending");
+  sql.prepare("UPDATE staging_proposals SET expires_at = 0 WHERE id = ?").run(pending[0].id);
   await ok(await agent("propose", payment));
 });
 
@@ -500,9 +522,9 @@ test("approver restores existing proposals, orders and caps updates, removes and
     expiresAt: queue.state.pending[0].expiresAt }]);
   await queue.remove(id);
   const now = Date.now() + 30000;
-  for (let i = 20; i >= 0; i--) await queue.upsert({ ...payment, id: String(i), summary: "test", expiresAt: now + i });
-  assert.equal(queue.state.pending.length, 20);
-  assert.deepEqual(queue.state.pending.map(p => p.expiresAt), Array.from({ length: 20 }, (_, i) => now + i));
+  for (let i = 50; i >= 0; i--) await queue.upsert({ ...payment, id: String(i), summary: "test", expiresAt: now + i });
+  assert.equal(queue.state.pending.length, 50);
+  assert.deepEqual(queue.state.pending.map(p => p.expiresAt), Array.from({ length: 50 }, (_, i) => now + i));
   await queue.upsert({ ...payment, id: "0", summary: "updated", expiresAt: now });
   assert.equal(queue.state.pending[0].summary, "updated");
   assert.equal(queue.alarm.method, "prune");
@@ -648,6 +670,114 @@ test("revoked agent keys return 401", async t => {
   await refused(await request("agent/pending", { key }), 401, "unauthorized");
 });
 
+for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approver"]]) {
+  test(path + " closes revoked sockets before sending the next state", async t => {
+    const { sql, env, agent } = await setup(t);
+    const { id } = await ok(await agent("propose", payment));
+    const name = Room === ApprovalLive ? id : "staging";
+    const room = new Room();
+    room.env = env;
+    room.state = room.initialState;
+    const tasks = [];
+    room.ctx = { blockConcurrencyWhile: fn => fn(), waitUntil: task => tasks.push(task) };
+    const sockets = [];
+    room.getConnections = () => sockets;
+    env[Room.name].get = () => ({
+      fetch(request) {
+        const socket = { id: String(sockets.length), messages: [], readyState: WebSocket.OPEN,
+          send(message) { this.messages.push(JSON.parse(message)); },
+          close(code) { this.closed = code; this.readyState = WebSocket.CLOSED; } };
+        socket.tags = [socket.id, ...room.getConnectionTags(socket, { request })];
+        sockets.push(socket);
+        return new Response();
+      },
+    });
+    const revoked = newAgent(sql, "companion");
+    for (const { key } of [revoked, newAgent(sql, "companion"), { key: env.STAGING_AGENT_KEY }]) {
+      const response = await staging.fetch(new Request(origin + "/staging/agents/" + path + "/" + name, {
+        headers: { Upgrade: "websocket", Authorization: "Bearer " + key, "x-pulsegate-agent-id": "legacy" },
+      }), env);
+      assert.equal(response.status, 200);
+    }
+    sql.prepare("UPDATE staging_agents SET revoked_at = ? WHERE id = ?").run(Date.now(), revoked.id);
+    env.STAGING_AGENT_KEY = randomBytes(32).toString("hex");
+    // A socket restored from before identity tagging must also reconnect.
+    sockets.push({ ...sockets[0], id: "old", tags: ["old"], messages: [] });
+    if (Room === ApprovalLive) room.publish(initial);
+    else await room.upsert({ ...payment, id, summary: "Review payment", expiresAt: Date.now() + 60000 });
+    await Promise.all(tasks);
+    assert.deepEqual(sockets.map(s => s.messages.length), [0, 1, 0, 0]);
+    assert.deepEqual(sockets.map(s => s.closed), [1008, undefined, 1008, 1008]);
+  });
+
+  test(path + " closes sockets instead of sending when the key check fails", async t => {
+    const { sql, env, agent } = await setup(t);
+    const { id } = await ok(await agent("propose", payment));
+    const name = Room === ApprovalLive ? id : "staging";
+    const room = new Room();
+    room.env = env;
+    room.state = room.initialState;
+    const tasks = [];
+    room.ctx = { blockConcurrencyWhile: fn => fn(), waitUntil: task => tasks.push(task) };
+    const sockets = [];
+    room.getConnections = () => sockets;
+    env[Room.name].get = () => ({
+      fetch(request) {
+        const socket = { id: String(sockets.length), messages: [], readyState: WebSocket.OPEN,
+          send(message) { this.messages.push(JSON.parse(message)); },
+          close(code) { this.closed = code; this.readyState = WebSocket.CLOSED; } };
+        socket.tags = [socket.id, ...room.getConnectionTags(socket, { request })];
+        sockets.push(socket);
+        return new Response();
+      },
+    });
+    const response = await staging.fetch(new Request(origin + "/staging/agents/" + path + "/" + name, {
+      headers: { Upgrade: "websocket", Authorization: "Bearer " + newAgent(sql, "companion").key },
+    }), env);
+    assert.equal(response.status, 200);
+    room.env = { ...env, DB: { prepare: () => ({ bind: () => ({ all: async () => { throw new Error("D1 unavailable"); } }) }) } };
+    if (Room === ApprovalLive) room.publish(initial);
+    else await room.upsert({ ...payment, id, summary: "Review payment", expiresAt: Date.now() + 60000 });
+    await Promise.all(tasks);
+    assert.deepEqual(sockets.map(s => s.messages.length), [0]);
+    assert.deepEqual(sockets.map(s => s.closed), [1011]);
+  });
+
+  test(path + " closes sockets when the key check hangs", async t => {
+    const { sql, env, agent } = await setup(t);
+    const { id } = await ok(await agent("propose", payment));
+    const name = Room === ApprovalLive ? id : "staging";
+    const room = new Room();
+    room.env = env;
+    room.state = room.initialState;
+    room.keyCheckTimeoutMs = 20;
+    const tasks = [];
+    room.ctx = { blockConcurrencyWhile: fn => fn(), waitUntil: task => tasks.push(task) };
+    const sockets = [];
+    room.getConnections = () => sockets;
+    env[Room.name].get = () => ({
+      fetch(request) {
+        const socket = { id: String(sockets.length), messages: [], readyState: WebSocket.OPEN,
+          send(message) { this.messages.push(JSON.parse(message)); },
+          close(code) { this.closed = code; this.readyState = WebSocket.CLOSED; } };
+        socket.tags = [socket.id, ...room.getConnectionTags(socket, { request })];
+        sockets.push(socket);
+        return new Response();
+      },
+    });
+    const response = await staging.fetch(new Request(origin + "/staging/agents/" + path + "/" + name, {
+      headers: { Upgrade: "websocket", Authorization: "Bearer " + newAgent(sql, "companion").key },
+    }), env);
+    assert.equal(response.status, 200);
+    room.env = { ...env, DB: { prepare: () => ({ bind: () => ({ all: () => new Promise(() => {}) }) }) } };
+    if (Room === ApprovalLive) room.publish(initial);
+    else await room.upsert({ ...payment, id, summary: "Review payment", expiresAt: Date.now() + 60000 });
+    await Promise.all(tasks);
+    assert.deepEqual(sockets.map(s => s.messages.length), [0]);
+    assert.deepEqual(sockets.map(s => s.closed), [1011]);
+  });
+}
+
 test("approvers can observe foreign proposals but only owners can claim or redeem", async t => {
   const context = await setup(t);
   const { sql, env, request, seedPasskey } = context;
@@ -721,6 +851,34 @@ function mcp(env, key) {
   }
   return { post, rpc, tool: (name, args) => rpc("tools/call", { name, arguments: args }) };
 }
+
+test("the MCP server is an exact direct dependency in both manifests", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url)));
+  const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url)));
+  const name = "@modelcontextprotocol/server";
+  const version = lock.packages["node_modules/" + name].version;
+  assert.equal(manifest.dependencies[name], version);
+  assert.equal(lock.packages[""].dependencies[name], version);
+});
+
+test("MCP caps streamed bodies at 16 KiB regardless of Content-Length", async t => {
+  const { env } = await setup(t);
+  const payload = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }).padEnd(16384);
+  for (const [extra, length] of [["", null], [" ", null], [" ", "1"]]) {
+    const response = await staging.fetch(new Request(origin + "/staging/mcp", {
+      method: "POST", duplex: "half",
+      headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json",
+        Authorization: "Bearer " + env.STAGING_AGENT_KEY, ...(length && { "Content-Length": length }) },
+      body: new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode(payload));
+        if (extra) controller.enqueue(new TextEncoder().encode(extra));
+        controller.close();
+      } }),
+    }), env, {});
+    if (extra) await refused(response, 413, "request_too_large");
+    else assert.equal(response.status, 200);
+  }
+});
 
 test("MCP advertises exactly three tools and no resources", async t => {
   const { env } = await setup(t);

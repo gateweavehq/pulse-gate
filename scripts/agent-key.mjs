@@ -5,8 +5,13 @@ import { keyHash } from "../shared/agent-key.mjs";
 
 async function main() {
   const { values, positionals } = parseArgs({
-    allowPositionals: true, options: { out: { type: "string" } },
+    allowPositionals: true, options: { revoke: { type: "string" }, out: { type: "string" } },
   });
+  if (values.revoke !== undefined) {
+    if (positionals.length || values.out !== undefined || !/^[a-z2-7]{12}$/.test(values.revoke)) throw Error();
+    console.log(`UPDATE staging_agents SET revoked_at = ${Date.now()} WHERE id = '${values.revoke}' AND revoked_at IS NULL;`);
+    return;
+  }
   const [name] = positionals;
   if (positionals.length !== 1 || !name || !values.out) throw Error();
   const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
@@ -18,6 +23,6 @@ async function main() {
 }
 
 main().catch(() => {
-  console.error("Usage: node scripts/agent-key.mjs <name> --out <new-file>");
+  console.error("Usage: node scripts/agent-key.mjs <name> --out <new-file> | --revoke <agent-id>");
   process.exitCode = 1;
 });
