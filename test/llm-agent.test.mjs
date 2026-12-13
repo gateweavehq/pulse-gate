@@ -13,7 +13,7 @@ const payment = { amountMinor: 1234, recipient };
 const id = "proposal";
 const script = [[names[0], payment], [names[1], { id }], [names[1], { id }], [names[2], { id, receipt: "garbage" }]];
 
-async function simulate({ steps = script, tracing = false } = {}) {
+async function simulate({ steps = script, tracing = false, redeemed = true } = {}) {
   const requests = [], calls = [], logs = [], delays = [];
   const listing = names.map(name => ({ name, description: name, inputSchema: { type: "object" } }));
   const client = await modelClient("model-key-fixture", tracing, async (_url, init) => {
@@ -32,7 +32,7 @@ async function simulate({ steps = script, tracing = false } = {}) {
       calls.push(call);
       let data = { id };
       if (call.name === names[1]) data = ++polls === 1 ? { status: "pending" } : { status: "approved", receipt };
-      if (call.name === names[2]) data = { simulated: true };
+      if (call.name === names[2]) data = { simulated: redeemed };
       return { structuredContent: data, content: [{ type: "text", text: receipt }] };
     },
   };
@@ -74,6 +74,20 @@ test("payment loop substitutes the claimed receipt and waits between status call
   assert.equal(logs.at(-1), "Tokens: 600 input, 75 output");
   assert.ok(!logs.join(" ").includes(receipt));
   assert.deepEqual(requests[0].tools.map(tool => tool.function.name), names);
+});
+
+test("a normal model stop does not pass without confirmed redemption", async () => {
+  for (const [label, options] of [
+    ["no tool call", { steps: [] }],
+    ["requested only", { steps: script.slice(0, 1) }],
+    ["approved with no redeem", { steps: script.slice(0, 3) }],
+    ["redeem declined", { redeemed: false }],
+    ["ambiguous redeem response", { redeemed: "true" }],
+  ]) {
+    const { code, logs } = await simulate(options);
+    assert.equal(code, 1, label);
+    assert.match(logs.join("\n"), /without a confirmed simulated redemption/, label);
+  }
 });
 
 test("every model request keeps the receipt private", async () => {

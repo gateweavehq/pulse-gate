@@ -58,6 +58,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
   now = Date.now, signal = AbortSignal.timeout(300_000) }) {
   const receipts = new Map();
   let lastStatus = -Infinity;
+  let redeemed = false;
   let input = 0;
   let output = 0;
   const messages = [
@@ -79,8 +80,16 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
         output += response.usage?.completion_tokens ?? 0;
         const { message, finish_reason } = response.choices[0];
         if (!message.tool_calls?.length) {
-          log(finish_reason === "stop" ? "Agent finished" : "Model stopped before completion");
-          return finish_reason === "stop" ? 0 : 1;
+          if (finish_reason !== "stop") {
+            log("Model stopped before completion");
+            return 1;
+          }
+          if (!redeemed) {
+            log("Agent stopped without a confirmed simulated redemption");
+            return 1;
+          }
+          log("Agent finished");
+          return 0;
         }
         messages.push(message);
         for (const call of message.tool_calls) {
@@ -109,7 +118,11 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
             }
             if (name === "redeem_simulated_payment") {
               receipts.delete(args.id);
-              return { status: data.simulated ? "redeemed" : "failed" };
+              if (data.simulated === true) {
+                redeemed = true;
+                return { status: "redeemed" };
+              }
+              return { status: "failed" };
             }
             return { status: "requested", id: data.id };
           });
@@ -128,7 +141,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
 
 async function main() {
   const env = process.env;
-  const url = new URL(env.PULSEGATE_MCP_URL || "https://pulse.gateweave.com/mcp");
+  const url = new URL(env.PULSEGATE_MCP_URL || "https://pulse-staging.gateweave.com/mcp");
   initTracing(env.SENTRY_DSN, url);
   let mcp;
   try {
