@@ -742,6 +742,40 @@ for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approve
     assert.deepEqual(sockets.map(s => s.messages.length), [0]);
     assert.deepEqual(sockets.map(s => s.closed), [1011]);
   });
+
+  test(path + " closes sockets when the key check hangs", async t => {
+    const { sql, env, agent } = await setup(t);
+    const { id } = await ok(await agent("propose", payment));
+    const name = Room === ApprovalLive ? id : "staging";
+    const room = new Room();
+    room.env = env;
+    room.state = room.initialState;
+    room.keyCheckTimeoutMs = 20;
+    const tasks = [];
+    room.ctx = { blockConcurrencyWhile: fn => fn(), waitUntil: task => tasks.push(task) };
+    const sockets = [];
+    room.getConnections = () => sockets;
+    env[Room.name].get = () => ({
+      fetch(request) {
+        const socket = { id: String(sockets.length), messages: [], readyState: WebSocket.OPEN,
+          send(message) { this.messages.push(JSON.parse(message)); },
+          close(code) { this.closed = code; this.readyState = WebSocket.CLOSED; } };
+        socket.tags = [socket.id, ...room.getConnectionTags(socket, { request })];
+        sockets.push(socket);
+        return new Response();
+      },
+    });
+    const response = await staging.fetch(new Request(origin + "/staging/agents/" + path + "/" + name, {
+      headers: { Upgrade: "websocket", Authorization: "Bearer " + newAgent(sql, "companion").key },
+    }), env);
+    assert.equal(response.status, 200);
+    room.env = { ...env, DB: { prepare: () => ({ bind: () => ({ all: () => new Promise(() => {}) }) }) } };
+    if (Room === ApprovalLive) room.publish(initial);
+    else await room.upsert({ ...payment, id, summary: "Review payment", expiresAt: Date.now() + 60000 });
+    await Promise.all(tasks);
+    assert.deepEqual(sockets.map(s => s.messages.length), [0]);
+    assert.deepEqual(sockets.map(s => s.closed), [1011]);
+  });
 }
 
 test("approvers can observe foreign proposals but only owners can claim or redeem", async t => {

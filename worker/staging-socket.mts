@@ -5,6 +5,9 @@ import { keyHash } from "../shared/agent-key.mjs";
 export const socketAgentHeader = "x-pulsegate-agent-id";
 
 export class StagingSocketAgent<State> extends Agent<{ DB: D1Database; STAGING_AGENT_KEY?: string }, State> {
+  // Well under the 30 s limit after which blockConcurrencyWhile resets the object.
+  keyCheckTimeoutMs = 5_000;
+
   getConnectionTags(_connection: Connection, { request }: ConnectionContext) {
     const agent = request.headers.get(socketAgentHeader);
     if (!agent) throw new Error("Missing socket identity");
@@ -24,9 +27,13 @@ export class StagingSocketAgent<State> extends Agent<{ DB: D1Database; STAGING_A
       const active = new Set<string>();
       try {
         if (ids.size) {
-          const { results } = await this.env.DB.prepare(
-            "SELECT id FROM staging_agents WHERE id IN (SELECT value FROM json_each(?)) AND revoked_at IS NULL"
-          ).bind(JSON.stringify([...ids])).all<{ id: string }>();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const { results } = await Promise.race([
+            this.env.DB.prepare(
+              "SELECT id FROM staging_agents WHERE id IN (SELECT value FROM json_each(?)) AND revoked_at IS NULL"
+            ).bind(JSON.stringify([...ids])).all<{ id: string }>(),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Key check timed out")), this.keyCheckTimeoutMs); }),
+          ]).finally(() => clearTimeout(timer));
           for (const row of results) active.add(row.id);
         }
       } catch {
