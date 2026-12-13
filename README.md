@@ -85,11 +85,13 @@ the phone, or `http://localhost:8787` for same-computer development.
 
 ```sh
 export PULSEGATE_STAGING_URL='https://<staging-host>'
-export PULSEGATE_AGENT_KEY='<staging-agent-key>'
-node demo-agent.mjs --staging --amount 12.34 --to vendor@gateweave.com
+key_dir="$HOME/.config/pulsegate"
+node demo-agent.mjs --staging --key-file "$key_dir/executor.key" --amount 12.34 --to vendor@gateweave.com
 ```
 
-Launch `npm start` in a second terminal with the same settings. The agent
+Launch the companion in a second terminal with the same staging URL and
+`PULSEGATE_AGENT_KEY="$(cat "$HOME/.config/pulsegate/companion.key")" npm start`.
+Key provisioning is documented in [Hosted deploy](staging/README.md#hosted-deploy). The agent
 waits for the receipt, checks its own action and redeems once. With no staging
 configuration, the companion shows the local €240 request.
 

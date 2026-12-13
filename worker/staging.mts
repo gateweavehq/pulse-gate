@@ -1,5 +1,6 @@
 import { getAgentByName, routeAgentRequest } from "agents";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
+import { serveMcp } from "./staging-mcp.mjs";
 import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
@@ -61,12 +62,32 @@ function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
 }
 
-function authorized(request: Request, env: Env, agent: boolean): boolean {
-  const key = agent ? env.STAGING_AGENT_KEY : env.STAGING_ACCESS_KEY;
-  if (!key || key.length < 32 || (!agent && request.headers.get("origin") !== env.STAGING_ORIGIN)) return false;
-  const offered = new TextEncoder().encode(request.headers.get("authorization") ?? "");
-  const expected = new TextEncoder().encode(`Bearer ${key}`);
-  return offered.length === expected.length && timingSafeEqual(offered, expected);
+function bearer(request: Request) {
+  const header = request.headers.get("authorization");
+  return header?.startsWith("Bearer ") ? header.slice(7) : "";
+}
+
+type AgentIdentity = { id: string; isApprover: boolean };
+
+async function agentFrom(request: Request, env: Env): Promise<AgentIdentity | null> {
+  const key = bearer(request);
+  const legacy = env.STAGING_AGENT_KEY;
+  if (legacy && legacy.length >= 32 && matchesHash(key, keyHash(legacy))) return { id: "legacy", isApprover: true };
+  const id = agentKeyId(key);
+  if (!id) return null;
+  const row = await env.DB.prepare("SELECT key_hash, name FROM staging_agents WHERE id = ? AND revoked_at IS NULL")
+    .bind(id).first<{ key_hash: string; name: string }>();
+  return row && matchesHash(key, row.key_hash) ? { id, isApprover: row.name === "companion" } : null;
+}
+
+function testerAuthorized(request: Request, env: Env) {
+  const key = env.STAGING_ACCESS_KEY;
+  return key && key.length >= 32 && request.headers.get("origin") === env.STAGING_ORIGIN
+    && matchesHash(bearer(request), keyHash(key));
+}
+
+function missingProposal() {
+  return json({ error: "unavailable" }, 404);
 }
 
 function field(value: unknown): string {
@@ -136,13 +157,10 @@ async function routeLive(request: Request, env: Env, url: URL) {
         && url.pathname === "/staging/agents/approver/staging";
       const proposal = route.className === "ApprovalLive" && url.pathname === "/staging/agents/approval-live/" + route.name;
       if (request.method !== "GET" || (!queue && !proposal)) return missing();
-      const offered = request.headers.get("authorization") ?? "";
-      const hash = (value: string) => createHash("sha256").update(value).digest();
-      const key = env.STAGING_AGENT_KEY;
-      if (url.origin !== env.STAGING_ORIGIN || !key || key.length < 32 || !timingSafeEqual(hash(offered), hash(`Bearer ${key}`))) {
-        return json({ error: "unauthorized" }, 401);
-      }
-      if (proposal && !await env.DB.prepare("SELECT id FROM staging_proposals WHERE id = ?").bind(route.name).first()) return missing();
+      const agent = url.origin === env.STAGING_ORIGIN && await agentFrom(request, env);
+      if (!agent) return json({ error: "unauthorized" }, 401);
+      if (queue && !agent.isApprover) return missing();
+      if (proposal && !await lookup(env.DB, route.name, agent.isApprover ? undefined : agent.id)) return missingProposal();
     },
   });
   return !response || response.status === 400 ? missing() : response;
@@ -159,38 +177,125 @@ async function notifySubscribers(db: Env["DB"], secret: string) {
   }));
 }
 
+function lookup(db: Env["DB"], id: unknown, owner?: string) {
+  const filter = owner === undefined ? "" : " AND coalesce(agent_id, 'legacy') = ?";
+  const values = owner === undefined ? [] : [owner];
+  return db.prepare(`SELECT id, tool, args_json, action_hash, summary, expires_at,
+    CASE WHEN status = 'pending' AND expires_at <= ? THEN 'expired' ELSE status END AS status
+    FROM staging_proposals WHERE id = ?${filter}`).bind(Date.now(), field(id), ...values).first<Proposal>();
+}
+
+async function expireProposal(env: Env, p: Proposal) {
+  if (p.status === "expired") {
+    const expired = await env.DB.prepare(`UPDATE staging_proposals SET status = 'expired'
+      WHERE id = ? AND status = 'pending' AND expires_at <= ?`).bind(p.id, Date.now()).run();
+    if (changed(expired)) await publish(env, "expired", p.id);
+  }
+}
+
+async function redeem(env: Env, token: string, digest: string) {
+  const { kty, crv, x } = JSON.parse(env.STAGING_SIGNING_JWK) as JWK;
+  const publicKey = await importJWK({ kty, crv, x } as JWK, "Ed25519");
+  if (publicKey instanceof Uint8Array || publicKey.type !== "public") return json({ error: "staging_unavailable" }, 503);
+  const used = await redeemSignedApproval(env.DB, token, { audience, actionHash: digest }, { issuer: env.STAGING_ORIGIN, keyId: "pulsegate-staging-1", publicKey });
+  return used ? json({ simulated: true }) : json({ error: "receipt_refused" }, 409);
+}
+
+async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdentity, route: string, body: Record<string, unknown>, storedAction = false) {
+  const db = env.DB;
+  const approvalUrl = (id: string) => env.STAGING_ORIGIN + "/staging/#approve=" + id;
+  switch (route) {
+    case "propose": {
+      const { tool, args } = body;
+      if (!allowed(tool, args)) return json({ error: "action_not_allowed" }, 400);
+      const id = crypto.randomUUID();
+      const digest = await actionHash(tool, args);
+      const summary = `Send €${(args.amountMinor / 100).toFixed(2)} to ${args.recipient} (test only)`;
+      const now = Date.now();
+      const result = await db.prepare(`INSERT INTO staging_proposals
+        (id, tool, args_json, action_hash, summary, status, created_at, expires_at, agent_id)
+        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ? WHERE
+        (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 20`)
+        .bind(id, "payments.send", canonicalJSON(args), digest, summary, now, now + 300_000, agent.id, now).run();
+      if (!changed(result)) return json({ error: "too_many_pending" }, 409);
+      if (env.STAGING_VAPID_PRIVATE_JWK) {
+        ctx.waitUntil(notifySubscribers(db, env.STAGING_VAPID_PRIVATE_JWK).catch(() => console.count("staging push failure")));
+      }
+      await publish(env, "pending", id);
+      return json({ id, digest, summary, approvalUrl: approvalUrl(id), expiresAt: now + 300_000 });
+    }
+    case "pending": {
+      const { results } = await db.prepare(`SELECT id, tool, args_json, action_hash, summary, expires_at
+        FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
+        AND (? = 1 OR coalesce(agent_id, 'legacy') = ?)
+        ORDER BY created_at DESC, rowid DESC LIMIT 20`).bind(Date.now(), Number(agent.isApprover), agent.id).all<Proposal>();
+      return json(results.map(p => ({ id: p.id, tool: p.tool, args: JSON.parse(p.args_json),
+        digest: p.action_hash, summary: p.summary, expiresAt: p.expires_at, approvalUrl: approvalUrl(p.id) })));
+    }
+    case "status":
+    case "redeem": {
+      const observeOnly = route === "status" && body.observeOnly === true;
+      const p = await lookup(db, body.id, agent.isApprover && observeOnly ? undefined : agent.id);
+      if (!p) return missingProposal();
+      if (route === "status") {
+        await expireProposal(env, p);
+        if (p.status === "approved" && !observeOnly) {
+          const claimed = await db.prepare(`UPDATE staging_proposals SET token_taken_at = ?
+            WHERE id = ? AND status = 'approved' AND token_taken_at IS NULL AND token IS NOT NULL
+            RETURNING status, expires_at AS expiresAt, token`).bind(Date.now(), field(body.id)).first();
+          if (claimed) return json(claimed);
+        }
+        return json({ status: p.status, expiresAt: p.expires_at });
+      }
+      const tool = storedAction ? p.tool : body.tool;
+      const args = storedAction ? JSON.parse(p.args_json) : body.args;
+      if (!allowed(tool, args)) return json({ error: "receipt_refused" }, 409);
+      const digest = await actionHash(tool, args);
+      const token = field(body.token);
+      const match = await db.prepare(`SELECT id FROM staging_proposals
+        WHERE id = ? AND action_hash = ? AND status = 'approved' AND token = ?`)
+        .bind(p.id, digest, token).first();
+      if (!match) return json({ error: "receipt_refused" }, 409);
+      const response = await redeem(env, token, digest);
+      if (response.ok) await publish(env, "redeemed", p.id);
+      return response;
+    }
+    default:
+      return json({ error: "not_found" }, 404);
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    if (env.STAGING_ENABLED === "true" && url.pathname.startsWith("/staging/agents/")) {
-      return routeLive(request, env, url);
-    }
-    if (env.STAGING_ENABLED !== "true" || !url.pathname.startsWith("/staging/api/")) {
-      return json({ error: "not_found" }, 404);
-    }
-    if (request.method === "GET" && url.pathname === "/staging/api/push/key" && url.origin === env.STAGING_ORIGIN) {
-      try {
-        return json({ publicKey: await publicKey(JSON.parse(env.STAGING_VAPID_PRIVATE_JWK ?? "")) });
-      } catch { return json({ error: "push_unavailable" }, 503); }
-    }
-    if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
-    if (url.origin !== env.STAGING_ORIGIN || !authorized(request, env, url.pathname.startsWith("/staging/api/agent/"))) {
-      return json({ error: "unauthorized" }, 401);
-    }
-
+    if (env.STAGING_ENABLED !== "true") return json({ error: "not_found" }, 404);
     try {
+      if (url.pathname.startsWith("/staging/agents/")) return await routeLive(request, env, url);
+      if (url.pathname === "/staging/mcp") {
+        const agent = url.origin === env.STAGING_ORIGIN && await agentFrom(request, env);
+        if (!agent) return json({ error: "unauthorized" }, 401);
+        return await serveMcp(request, agent.id, (route, body) => agentOperation(env, ctx, agent, route, body, true));
+      }
+      if (!url.pathname.startsWith("/staging/api/")) return json({ error: "not_found" }, 404);
+      if (request.method === "GET" && url.pathname === "/staging/api/push/key" && url.origin === env.STAGING_ORIGIN) {
+        try {
+          return json({ publicKey: await publicKey(JSON.parse(env.STAGING_VAPID_PRIVATE_JWK ?? "")) });
+        } catch { return json({ error: "push_unavailable" }, 503); }
+      }
+      if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+      if (url.origin !== env.STAGING_ORIGIN) return json({ error: "unauthorized" }, 401);
+      const agentRoute = url.pathname.startsWith("/staging/api/agent/");
+      const agent = agentRoute ? await agentFrom(request, env) : null;
+      if (agentRoute ? !agent : !testerAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
       const body = await readBody(request);
       if (body instanceof Response) return body;
+
+      if (agent) return await agentOperation(env, ctx, agent, url.pathname.slice("/staging/api/agent/".length), body);
 
       const rpID = url.hostname;
       const origin = env.STAGING_ORIGIN;
       const db = env.DB;
-      const approvalUrl = (id: string) => origin + "/staging/#approve=" + id;
-      const lookup = (id: unknown) => db.prepare(`SELECT id, tool, args_json, action_hash, summary, expires_at,
-        CASE WHEN status = 'pending' AND expires_at <= ? THEN 'expired' ELSE status END AS status
-        FROM staging_proposals WHERE id = ?`).bind(Date.now(), field(id)).first<Proposal>();
       const unavailable = () => json({ error: "approval_unavailable" }, 409);
-      const refused = () => json({ error: "receipt_refused" }, 409);
       const keyConfig = { issuer: origin, keyId: "pulsegate-staging-1" };
 
       switch (url.pathname) {
@@ -211,50 +316,11 @@ export default {
           }
           return json({ ok: true });
         }
-        case "/staging/api/agent/propose": {
-          const { tool, args } = body;
-          if (!allowed(tool, args)) return json({ error: "action_not_allowed" }, 400);
-          const id = crypto.randomUUID();
-          const digest = await actionHash(tool, args);
-          const summary = `Send €${(args.amountMinor / 100).toFixed(2)} to ${args.recipient} (test only)`;
-          const now = Date.now();
-          const result = await db.prepare(`INSERT INTO staging_proposals
-            (id, tool, args_json, action_hash, summary, status, created_at, expires_at)
-            SELECT ?, ?, ?, ?, ?, 'pending', ?, ? WHERE
-            (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 20`)
-            .bind(id, "payments.send", canonicalJSON(args), digest, summary, now, now + 300_000, now).run();
-          if (!changed(result)) return json({ error: "too_many_pending" }, 409);
-          if (env.STAGING_VAPID_PRIVATE_JWK) {
-            ctx.waitUntil(notifySubscribers(db, env.STAGING_VAPID_PRIVATE_JWK).catch(() => console.count("staging push failure")));
-          }
-          await publish(env, "pending", id);
-          return json({ id, digest, summary, approvalUrl: approvalUrl(id) });
-        }
-        case "/staging/api/agent/pending": {
-          const { results } = await db.prepare(`SELECT id, tool, args_json, action_hash, summary, expires_at
-            FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
-            ORDER BY created_at DESC, rowid DESC LIMIT 20`).bind(Date.now()).all<Proposal>();
-          return json(results.map(p => ({ id: p.id, tool: p.tool, args: JSON.parse(p.args_json),
-            digest: p.action_hash, summary: p.summary, expiresAt: p.expires_at, approvalUrl: approvalUrl(p.id) })));
-        }
-        case "/staging/api/proposal":
-        case "/staging/api/agent/status": {
-          const p = await lookup(body.id);
+        case "/staging/api/proposal": {
+          const p = await lookup(db, body.id);
           if (!p) return unavailable();
-          if (p.status === "expired") {
-            const expired = await db.prepare(`UPDATE staging_proposals SET status = 'expired'
-              WHERE id = ? AND status = 'pending' AND expires_at <= ?`).bind(p.id, Date.now()).run();
-            if (changed(expired)) await publish(env, "expired", p.id);
-          }
-          if (p.status === "approved" && url.pathname.endsWith("/status") && body.observeOnly !== true) {
-            const claimed = await db.prepare(`UPDATE staging_proposals SET token_taken_at = ?
-              WHERE id = ? AND status = 'approved' AND token_taken_at IS NULL AND token IS NOT NULL
-              RETURNING status, expires_at AS expiresAt, token`).bind(Date.now(), field(body.id)).first();
-            if (claimed) return json(claimed);
-          }
-          const state = { status: p.status, expiresAt: p.expires_at };
-          return json(url.pathname.endsWith("/status") ? state
-            : { ...state, summary: p.summary, tool: p.tool, args: JSON.parse(p.args_json) });
+          await expireProposal(env, p);
+          return json({ status: p.status, expiresAt: p.expires_at, summary: p.summary, tool: p.tool, args: JSON.parse(p.args_json) });
         }
         case "/staging/api/enroll/start": {
           const options = await generateRegistrationOptions({
@@ -305,7 +371,7 @@ export default {
           const id = crypto.randomUUID();
           const now = Date.now();
           if (body.proposalId !== undefined) {
-            const p = await lookup(body.proposalId);
+            const p = await lookup(db, body.proposalId);
             if (!p || p.status !== "pending") return unavailable();
             const [linked, inserted] = await db.batch([
               db.prepare(`UPDATE staging_proposals SET challenge_id = ? WHERE id = ? AND status = 'pending'
@@ -361,26 +427,8 @@ export default {
           if (rejected) await publish(env, "rejected", rejected.id, true);
           return rejected ? json({ rejected: true }) : json({ error: "approval_unavailable" }, 409);
         }
-        case "/staging/api/agent/redeem":
-        case "/staging/api/redeem": {
-          let digest: string;
-          if (url.pathname.includes("/agent/")) {
-            if (!allowed(body.tool, body.args)) return refused();
-            digest = await actionHash(body.tool, body.args);
-            const match = await db.prepare(`SELECT id FROM staging_proposals
-              WHERE id = ? AND action_hash = ? AND status = 'approved' AND token = ?`)
-              .bind(field(body.id), digest, field(body.token)).first();
-            if (!match) return refused();
-          } else {
-            digest = await actionHash(action.tool, action.args);
-          }
-          const { kty, crv, x } = JSON.parse(env.STAGING_SIGNING_JWK) as JWK;
-          const publicKey = await importJWK({ kty, crv, x } as JWK, "Ed25519");
-          if (publicKey instanceof Uint8Array || publicKey.type !== "public") return json({ error: "staging_unavailable" }, 503);
-          const used = await redeemSignedApproval(db, field(body.token), { audience, actionHash: digest }, { ...keyConfig, publicKey });
-          if (used && url.pathname.includes("/agent/")) await publish(env, "redeemed", field(body.id));
-          return used ? json({ simulated: true }) : json({ error: "receipt_refused" }, 409);
-        }
+        case "/staging/api/redeem":
+          return redeem(env, field(body.token), await actionHash(action.tool, action.args));
         default:
           return json({ error: "not_found" }, 404);
       }

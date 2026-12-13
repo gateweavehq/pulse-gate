@@ -1,0 +1,40 @@
+import { McpServer } from "@modelcontextprotocol/server";
+import { createMcpHandler } from "agents/mcp/server";
+import { z } from "zod";
+
+type Operation = (route: "propose" | "status" | "redeem", body: Record<string, unknown>) => Promise<Response>;
+
+export function serveMcp(request: Request, agentId: string, operation: Operation) {
+  const handler = createMcpHandler(() => {
+    const server = new McpServer({ name: "pulsegate-staging", version: "1.0.0" });
+    const id = z.string().max(2048);
+    async function call(route: Parameters<Operation>[0], body: Record<string, unknown>, text: string) {
+      const failure = (message: string) => ({ isError: true, content: [{ type: "text" as const, text: message }] });
+      try {
+        const response = await operation(route, body);
+        const data = await response.json() as Record<string, unknown>;
+        if (!response.ok) return failure(String(data.error));
+        const structuredContent = route === "status"
+          ? { status: data.status, ...(data.token ? { receipt: data.token } : {}) }
+          : data;
+        return { structuredContent, content: [{ type: "text" as const, text }] };
+      } catch {
+        return failure("staging_unavailable");
+      }
+    }
+    server.registerTool("request_payment_approval", {
+      description: "Request human approval for a simulated EUR payment.",
+      inputSchema: z.strictObject({ amountMinor: z.number().int().min(1).max(1_000_000), recipient: z.string().max(254) }),
+    }, args => call("propose", { tool: "payments.send", args: { ...args, currency: "EUR" } }, "Approval requested."));
+    server.registerTool("get_approval_status", {
+      description: "Check approval and claim the receipt once. The receipt is single use and must go straight to the executor.",
+      inputSchema: z.strictObject({ id }),
+    }, args => call("status", args, "Approval status retrieved."));
+    server.registerTool("redeem_simulated_payment", {
+      description: "Redeem the receipt against the stored payment arguments.",
+      inputSchema: z.strictObject({ id, receipt: z.string().max(2048) }),
+    }, ({ id, receipt }) => call("redeem", { id, token: receipt }, "Simulated payment redeemed."));
+    return server;
+  }, { route: "/staging/mcp", authContext: { props: { agentId } }, allowedOriginHostnames: [new URL(request.url).hostname] });
+  return handler.fetch(request);
+}

@@ -32,9 +32,9 @@ staging access key is supplied only to authorized testers.
 
 ## Agent handoff
 
-Apply all migrations through `0006_push_subscriptions.sql` before publishing
-the staging Worker and assets. Configure the Worker secret `STAGING_AGENT_KEY`
-and give that value to the demo agent and companion as `PULSEGATE_AGENT_KEY`.
+Apply all migrations through `0007_staging_agents.sql` before publishing
+the staging Worker and assets. Give each executor its own agent key and use a
+key named `companion` for the companion. See **Hosted deploy** below.
 The browser uses the separate tester access key. The public VAPID key uses GET. Other API requests use POST with JSON. Browser requests must also supply the matching Origin.
 
 The following shell example uses curl and jq. Keep the same local action
@@ -43,7 +43,7 @@ receipt lasts up to two minutes after issuance.
 
 ```sh
 origin='https://<staging-host>'
-agent_key='<staging-agent-key>'
+agent_key=$(cat "$HOME/.config/pulsegate/executor.key")
 agent() {
   curl --silent --show-error --fail-with-body "$origin/staging/api/agent/$1" \
     -H "Authorization: Bearer $agent_key" -H 'Content-Type: application/json' \
@@ -87,15 +87,44 @@ migration 0005 triggers.
 
 ### Hosted deploy
 
-Add the binding and append the SQLite migration in the external hosted Wrangler config. Preserve earlier migration entries. Include the socket route in the existing Worker-first asset routes.
+Add the binding and append the SQLite migration in the external hosted Wrangler config. Preserve earlier migration entries. Include the socket and MCP routes in the existing Worker-first asset routes.
 
 ```jsonc
 "durable_objects": { "bindings": [{ "name": "ApprovalLive", "class_name": "ApprovalLive" }, { "name": "Approver", "class_name": "Approver" }] },
 "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalLive"] }, { "tag": "v2", "new_sqlite_classes": ["Approver"] }],
 "assets": {
   // Keep the hosted asset directory and any other existing routes.
-  "run_worker_first": ["/staging/api/*", "/staging/agents/*"]
+  "run_worker_first": ["/staging/api/*", "/staging/agents/*", "/staging/mcp"]
 }
 ```
 
-Apply D1 migration `0006_push_subscriptions.sql` to the hosted staging database before deployment. Set `STAGING_VAPID_PRIVATE_JWK` with `wrangler secret put STAGING_VAPID_PRIVATE_JWK` against the hosted staging config. Supply a JSON EC private JWK with `kty` equal to `EC`, `crv` equal to `P-256`, and base64url-encoded 32-byte `x`, `y` and `d` values. Keep this key stable across deploys. Omitting the secret disables push. iOS requires a Home Screen web app on 16.4 or later.
+Set the hosted config's `STAGING_ENABLED` to `"true"` and `STAGING_ORIGIN` to the exact HTTPS origin. Keep the hosted tester secret `STAGING_ACCESS_KEY` and Ed25519 `STAGING_SIGNING_JWK` configured. The existing `STAGING_AGENT_KEY` stays active as agent ID `legacy` during the migration. Proposals created before migration 0007 have a NULL owner and belong to `legacy`.
+
+Run these commands from the repo root in a shell with access to the staging account. Substitute the external hosted config path and its D1 database name. The script creates a new mode-600 file and emits the INSERT containing the key hash. Use a fresh filename and name for each additional executor.
+
+```sh
+set -e
+config='/path/to/hosted/wrangler.jsonc'
+database='<hosted-staging-d1-name>'
+key_dir="$HOME/.config/pulsegate"
+install -d -m 700 "$key_dir"
+wrangler d1 migrations apply "$database" --remote --config "$config"
+companion_sql=$(node scripts/agent-key.mjs companion --out "$key_dir/companion.key")
+wrangler d1 execute "$database" --remote --config "$config" --command "$companion_sql"
+agent_sql=$(node scripts/agent-key.mjs executor --out "$key_dir/executor.key")
+wrangler d1 execute "$database" --remote --config "$config" --command "$agent_sql"
+wrangler deploy --config "$config"
+```
+
+The migration command must apply through `0007_staging_agents.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
+
+```sh
+export PULSEGATE_STAGING_URL='https://<staging-host>'
+PULSEGATE_AGENT_KEY="$(cat "$key_dir/companion.key")" npm start
+# In the executor shell with the same URL and key_dir
+node demo-agent.mjs --staging --key-file "$key_dir/executor.key" --amount 12.34 --to vendor@gateweave.com
+```
+
+Configure an MCP client for Streamable HTTP at `$PULSEGATE_STAGING_URL/staging/mcp` with an `Authorization: Bearer <executor key>` header. The status tool claims an approved receipt once. Pass it straight to the executor.
+
+For optional push, set `STAGING_VAPID_PRIVATE_JWK` with `wrangler secret put STAGING_VAPID_PRIVATE_JWK --config "$config"`. Supply a JSON EC private JWK with `kty` equal to `EC`, `crv` equal to `P-256`, and base64url-encoded 32-byte `x`, `y` and `d` values. Keep this key stable across deploys. Omitting the secret disables push. iOS requires a Home Screen web app on 16.4 or later.

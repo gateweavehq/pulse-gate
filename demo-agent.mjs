@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import live from "./shared/live.cjs";
@@ -74,13 +75,20 @@ export async function simulate(action, post, wait = sleep, log = console.log, co
 async function main() {
   if (process.argv[2] === "--staging") {
     const origin = new URL(process.env.PULSEGATE_STAGING_URL);
-    const key = process.env.PULSEGATE_AGENT_KEY;
+    const argv = process.argv.slice(3);
+    const index = argv.indexOf("--key-file");
+    let key = process.env.PULSEGATE_AGENT_KEY;
+    if (index >= 0) {
+      const [, path] = argv.splice(index, 2);
+      if (!path) throw new Error("Expected a path after --key-file");
+      key = (await readFile(path, "utf8")).trimEnd();
+    }
     if (!key || origin.href !== origin.origin + "/" || (origin.protocol !== "https:"
       && !(origin.protocol === "http:" && origin.hostname === "localhost" && origin.port))) {
       throw new Error("Set a valid staging origin and agent key");
     }
     const signal = AbortSignal.timeout(300_000);
-    return simulate(parseAction(process.argv.slice(3)), async (route, body) => {
+    return simulate(parseAction(argv), async (route, body) => {
       const response = await fetch(origin.origin + "/staging/api/agent/" + route, {
         method: "POST", redirect: "error", signal, body: JSON.stringify(body),
         headers: { authorization: "Bearer " + key, "content-type": "application/json" },
