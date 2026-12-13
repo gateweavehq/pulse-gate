@@ -1,8 +1,8 @@
 {
   "name": "PulseGate Approvals",
   "short_name": "PulseGate",
-  "start_url": "/staging/",
-  "scope": "/staging/",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "theme_color": "#0b7a45",
   "background_color": "#f7f5f1",

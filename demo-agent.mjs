@@ -89,7 +89,7 @@ async function main() {
     }
     const signal = AbortSignal.timeout(300_000);
     return simulate(parseAction(argv), async (route, body) => {
-      const response = await fetch(origin.origin + "/staging/api/agent/" + route, {
+      const response = await fetch(origin.origin + "/api/agent/" + route, {
         method: "POST", redirect: "error", signal, body: JSON.stringify(body),
         headers: { authorization: "Bearer " + key, "content-type": "application/json" },
       });

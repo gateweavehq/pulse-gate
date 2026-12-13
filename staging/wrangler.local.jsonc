@@ -7,8 +7,8 @@
   "preview_urls": false,
   "build": { "command": "npm run build:site" },
   "assets": {
-    "directory": "../site",
-    "run_worker_first": ["/staging/api/*", "/staging/agents/*", "/staging/mcp"]
+    "directory": "../site-staging",
+    "run_worker_first": ["/api/*", "/agents/*", "/mcp", "/staging/api/*", "/staging/agents/*", "/staging/mcp", "/staging/", "/staging/index.html"]
   },
   "durable_objects": { "bindings": [{ "name": "ApprovalLive", "class_name": "ApprovalLive" }, { "name": "Approver", "class_name": "Approver" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalLive"] }, { "tag": "v2", "new_sqlite_classes": ["Approver"] }],

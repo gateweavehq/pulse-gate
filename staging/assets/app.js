@@ -43,7 +43,7 @@ window.addEventListener("online", () => {
 async function retryLive() {
   if (!offline) return;
   try {
-    const response = await fetch("/staging/", { method: "HEAD", cache: "no-store" });
+    const response = await fetch("/", { method: "HEAD", cache: "no-store" });
     if (response.ok) location.reload();
   } catch {
     // Still offline.
@@ -65,7 +65,7 @@ window.addEventListener("hashchange", () => {
 });
 
 if (window.isSecureContext && navigator.serviceWorker) {
-  navigator.serviceWorker.register("/staging/sw.js").catch(() => {
+  navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
     // Online approval is still available if the shell cannot be installed.
   });
 }
@@ -103,7 +103,7 @@ handle("enable-alerts", async () => {
     announce("Approval alerts need notification permission.");
     return;
   }
-  const response = await fetch("/staging/api/push/key");
+  const response = await fetch("/api/push/key");
   if (!response.ok) throw new Error("Approval alerts are unavailable.");
   const { publicKey } = await response.json();
   const applicationServerKey = Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
@@ -148,7 +148,7 @@ async function api(endpoint, body) {
   if (offline) throw new Error("Offline, cannot approve.");
   let response, result;
   try {
-    response = await fetch("/staging/api/" + endpoint, {
+    response = await fetch("/api/" + endpoint, {
       method: "POST",
       headers: { "content-type": "application/json", ...(keyPathEnabled && !signedIn && byId("access-key").value
         ? { authorization: "Bearer " + byId("access-key").value } : {}) },
@@ -355,7 +355,7 @@ handle("redeem", async () => {
 });
 
 async function loadSession() {
-  const response = await fetch("/staging/api/session", { cache: "no-store" });
+  const response = await fetch("/api/session", { cache: "no-store" });
   if (!response.ok) throw new Error();
   const status = await response.json();
   keyPathEnabled = status.keyPathEnabled;

@@ -16,7 +16,7 @@ export function stagingOrigin(value?: string) {
 }
 
 export function validApproval(origin: string, id: unknown, url: unknown): id is string {
-  return typeof id === "string" && uuid.test(id) && url === origin + "/staging/#approve=" + id;
+  return typeof id === "string" && uuid.test(id) && url === origin + "/#approve=" + id;
 }
 
 function pendingProposal(origin: string, item: unknown): StagingProposal | undefined {
@@ -40,7 +40,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
   let timer: ReturnType<typeof setTimeout>;
   const abort = new AbortController();
   async function post(route: string, body: unknown) {
-    const response = await fetch(origin + "/staging/api/agent/" + route, {
+    const response = await fetch(origin + "/api/agent/" + route, {
       method: "POST", redirect: "error", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(8000)]),
       headers: { authorization: "Bearer " + key, "content-type": "application/json" }, body: JSON.stringify(body),
     });
@@ -81,7 +81,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       cached = list.slice(0, 50).flatMap(item => {
         const entry = approverEntry(item);
         if (!entry || !uuid.test(entry.id) || !entry.summary || entry.summary.length > 512 || entry.expiresAt <= Date.now()) return [];
-        return [{ ...entry, approvalUrl: origin + "/staging/#approve=" + entry.id }];
+        return [{ ...entry, approvalUrl: origin + "/#approve=" + entry.id }];
       }).reverse(); // The renderer selects the oldest item from the end of the list.
       generation++;
       synced = true;

@@ -25,7 +25,7 @@ const summary = "Send €4,900.00 to vendor@gateweave.com (test only)";
 const digest = await actionHash("payments.send", {
   currency: "EUR", amountMinor: 490000, recipient: "vendor@gateweave.com",
 });
-const api = "/staging/api/";
+const api = "/api/";
 const routes = ["enroll/start", "enroll/finish", "approval/start", "approval/finish", "approval/reject", "redeem"];
 
 async function setup(t, beforeApprovers) {
@@ -134,9 +134,40 @@ test("disabled staging and non-API paths are hidden", async t => {
     await refused(await request(path), 404, "not_found");
   }
   env.STAGING_ENABLED = "true";
-  for (const path of ["/staging", "/staging/api", "/", "missing"]) {
+  for (const path of ["/staging", "/api", "/", "missing"]) {
     await refused(await request(path), 404, "not_found");
   }
+});
+
+test("legacy API alias accepts an authenticated proposal and returns a companion-compatible link", async t => {
+  const { request, env, agent } = await setup(t);
+  const result = await ok(await request("/staging/api/agent/propose", { key: env.STAGING_AGENT_KEY, body: payment }));
+  assert.equal(result.approvalUrl, origin + "/staging/#approve=" + result.id);
+  const [pending] = await ok(await agent("pending"));
+  assert.equal(pending.approvalUrl, origin + "/#approve=" + result.id);
+});
+
+test("legacy page URLs redirect permanently to root without a query or fragment", async t => {
+  const { request } = await setup(t);
+  for (const path of ["/staging/", "/staging/index.html"]) {
+    const response = await request(path + "?old=1#invite=example", { method: "GET" });
+    assert.equal(response.status, 301);
+    assert.equal(response.headers.get("Location"), "/");
+  }
+});
+
+test("legacy socket alias forwards an authenticated upgrade", async t => {
+  const { env } = await setup(t);
+  const response = await staging.fetch(new Request(origin + "/staging/agents/approver/staging", {
+    headers: { Upgrade: "websocket", Authorization: "Bearer " + env.STAGING_AGENT_KEY },
+  }), env);
+  assert.equal(await response.text(), "connected");
+});
+
+test("legacy MCP alias serves authenticated JSON-RPC requests", async t => {
+  const { env } = await setup(t);
+  const { tools } = await mcp(env, env.STAGING_AGENT_KEY, "/staging/mcp").rpc("tools/list", {});
+  assert.ok(tools.some(tool => tool.name === "request_payment_approval"));
 });
 
 test("API routes require POST", async t => {
@@ -331,7 +362,7 @@ test("allowlist validates exact payment arguments and constructs the summary", a
   }
   const result = await ok(await agent("propose", { ...payment, summary: "wrong" }));
   assert.equal(result.summary, "Send €12.34 to vendor@gateweave.com (test only)");
-  assert.equal(result.approvalUrl, origin + "/staging/#approve=" + result.id);
+  assert.equal(result.approvalUrl, origin + "/#approve=" + result.id);
   const [pending] = await ok(await agent("pending"));
   assert.deepEqual(pending, { ...payment, ...result, expiresAt: pending.expiresAt });
   assert.deepEqual(await ok(await request("proposal", { body: { id: result.id } })),
@@ -450,7 +481,7 @@ test("a failed live publish preserves successful linked finish and token claim",
 test("socket rejects query strings before forwarding", async t => {
   const { env, agent } = await setup(t);
   const { id } = await ok(await agent("propose", payment));
-  const url = origin + "/staging/agents/approval-live/" + id;
+  const url = origin + "/agents/approval-live/" + id;
   for (const [query, headers] of [
     ["?key=" + env.STAGING_AGENT_KEY, {}],
     ["?unrelated=1", { Authorization: "Bearer " + env.STAGING_AGENT_KEY }],
@@ -465,7 +496,7 @@ test("socket requires the agent key and an existing proposal", async t => {
   const { env, agent } = await setup(t);
   const { id } = await ok(await agent("propose", payment));
   const connect = (name, key, upgrade = true) => staging.fetch(new Request(
-    origin + "/staging/agents/approval-live/" + name,
+    origin + "/agents/approval-live/" + name,
     { headers: { ...(upgrade && { Upgrade: "websocket" }), ...(key && { Authorization: "Bearer " + key }) } }), env);
   for (const key of [undefined, "x".repeat(40)]) await refused(await connect(id, key), 401, "unauthorized");
   await refused(await connect("missing", env.STAGING_AGENT_KEY), 404, "unavailable");
@@ -552,7 +583,7 @@ test("approver restores existing proposals, orders and caps updates, removes and
 
 test("approver socket requires the agent key", async t => {
   const { env } = await setup(t);
-  const connect = (path, key) => staging.fetch(new Request(origin + "/staging/agents/approver/" + path,
+  const connect = (path, key) => staging.fetch(new Request(origin + "/agents/approver/" + path,
     { headers: { Upgrade: "websocket", ...(key && { Authorization: "Bearer " + key }) } }), env);
   for (const key of [undefined, env.STAGING_ACCESS_KEY]) await refused(await connect("staging", key), 401, "unauthorized");
   for (const path of ["staging?", "staging?q=1"]) await refused(await connect(path, env.STAGING_AGENT_KEY), 400, "invalid_request");
@@ -710,7 +741,7 @@ for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approve
     });
     const revoked = newAgent(sql, "companion");
     for (const { key } of [revoked, newAgent(sql, "companion"), { key: env.STAGING_AGENT_KEY }]) {
-      const response = await staging.fetch(new Request(origin + "/staging/agents/" + path + "/" + name, {
+      const response = await staging.fetch(new Request(origin + "/agents/" + path + "/" + name, {
         headers: { Upgrade: "websocket", Authorization: "Bearer " + key, "x-pulsegate-agent-id": "legacy" },
       }), env);
       assert.equal(response.status, 200);
@@ -747,7 +778,7 @@ for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approve
         return new Response();
       },
     });
-    const response = await staging.fetch(new Request(origin + "/staging/agents/" + path + "/" + name, {
+    const response = await staging.fetch(new Request(origin + "/agents/" + path + "/" + name, {
       headers: { Upgrade: "websocket", Authorization: "Bearer " + newAgent(sql, "companion").key },
     }), env);
     assert.equal(response.status, 200);
@@ -781,7 +812,7 @@ for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approve
         return new Response();
       },
     });
-    const response = await staging.fetch(new Request(origin + "/staging/agents/" + path + "/" + name, {
+    const response = await staging.fetch(new Request(origin + "/agents/" + path + "/" + name, {
       headers: { Upgrade: "websocket", Authorization: "Bearer " + newAgent(sql, "companion").key },
     }), env);
     assert.equal(response.status, 200);
@@ -801,7 +832,7 @@ test("approvers can observe foreign proposals but only owners can claim or redee
   const other = newAgent(sql, "Companion");
   const companion = newAgent(sql, "companion");
   const post = (key, route, body) => request("agent/" + route, { key, body });
-  const connect = (key, route) => staging.fetch(new Request(origin + "/staging/agents/" + route,
+  const connect = (key, route) => staging.fetch(new Request(origin + "/agents/" + route,
     { headers: { Upgrade: "websocket", Authorization: "Bearer " + key } }), env);
   const proposal = await ok(await post(owner.key, "propose", payment));
   const { id, expiresAt } = proposal;
@@ -848,10 +879,10 @@ test("NULL proposal owners belong to legacy", async t => {
   assert.deepEqual(await ok(await agent("redeem", { ...payment, token, id })), { simulated: true });
 });
 
-function mcp(env, key) {
+function mcp(env, key, path = "/mcp") {
   let sequence = 0;
   async function post(method, params) {
-    return staging.fetch(new Request(origin + "/staging/mcp", {
+    return staging.fetch(new Request(origin + path, {
       method: "POST", headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json",
         "MCP-Protocol-Version": "2025-11-25", ...(key && { Authorization: "Bearer " + key }) },
       body: JSON.stringify({ jsonrpc: "2.0", id: ++sequence, method, params }),
@@ -881,7 +912,7 @@ test("MCP caps streamed bodies at 16 KiB regardless of Content-Length", async t 
   const { env } = await setup(t);
   const payload = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }).padEnd(16384);
   for (const [extra, length] of [["", null], [" ", null], [" ", "1"]]) {
-    const response = await staging.fetch(new Request(origin + "/staging/mcp", {
+    const response = await staging.fetch(new Request(origin + "/mcp", {
       method: "POST", duplex: "half",
       headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json",
         Authorization: "Bearer " + env.STAGING_AGENT_KEY, ...(length && { "Content-Length": length }) },
