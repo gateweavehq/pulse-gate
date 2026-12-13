@@ -17,11 +17,11 @@ for (const decision of ["approve", "reject"]) {
     const context = {
       window: { addEventListener() {} },
       setInterval: () => 1, clearInterval() {},
-      location: { hash: "#approve=" + id }, document: { getElementById: node, documentElement: { hasAttribute: () => false } },
+      location: { pathname: "/", hash: "#approve=" + id }, document: { getElementById: node, documentElement: { hasAttribute: () => false } },
       localStorage: { getItem: () => "registered" }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
       navigator: { credentials: { get: async () => ({ toJSON: () => ({}) }) } },
       async fetch(path, init) {
-        const route = path.replace("/staging/api/", "");
+        const route = path.replace("/api/", "");
         if (route === "session") return Response.json({ signedIn: true, keyPathEnabled: false });
         const body = JSON.parse(init.body);
         routes.push(route);
@@ -39,7 +39,7 @@ for (const decision of ["approve", "reject"]) {
         return Response.json({ [status]: true });
       },
     };
-    vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
+    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
     const event = { preventDefault() {} };
     await new Promise(resolve => setImmediate(resolve));
     assert.match(node("summary").textContent, /€12.34/);
@@ -70,11 +70,11 @@ for (const expired of [false, true]) {
     const PublicKeyCredential = { parseCreationOptionsFromJSON: x => x, parseRequestOptionsFromJSON: x => x };
     const context = {
       URLSearchParams, history: { replaceState(...args) { redirects.push(args); } },
-      setInterval: () => 1, location: { pathname: "/staging/", search: "", hash: "#invite=" + invite }, document: { getElementById: node, documentElement: { hasAttribute: () => false } }, window: { PublicKeyCredential, addEventListener() {} }, PublicKeyCredential,
+      setInterval: () => 1, location: { pathname: "/", search: "", hash: "#invite=" + invite }, document: { getElementById: node, documentElement: { hasAttribute: () => false } }, window: { PublicKeyCredential, addEventListener() {} }, PublicKeyCredential,
       navigator: { credentials: { create: credential, get: credential } },
       localStorage: { getItem() {}, setItem(...entry) { stored.push(entry); } },
       async fetch(path, init) {
-        const route = path.replace("/staging/api/", "");
+        const route = path.replace("/api/", "");
         assert.ok(!path.includes(invite));
         if (route === "session") return Response.json({ signedIn: false, keyPathEnabled: false });
         routes.push(route);
@@ -93,9 +93,9 @@ for (const expired of [false, true]) {
         return expired ? Response.json({ error: "receipt_refused" }, { status: 409 }) : Response.json({ simulated: true });
       },
     };
-    vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
+    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(redirects, [[undefined, "", "/staging/"]]);
+    assert.deepEqual(redirects, [[undefined, "", "/"]]);
     assert.equal(node("access").hidden, true);
     assert.equal(node("account").hidden, false);
     assert.equal(node("enrollment").hidden, false);
@@ -129,12 +129,12 @@ test("offline shell blocks approvals and the install hint is dismissible in iOS 
       window: { isSecureContext: secure, matchMedia: () => ({ matches: standalone }), addEventListener() {} },
       navigator: {
         onLine: fallback, userAgent: (ios ? "iPhone " : "") + (safari ? "Version/17.0 " : "CriOS/120 ") + "Safari/605",
-        serviceWorker: { async register(url) { registrations.push(url); } },
+        serviceWorker: { async register(url, { scope }) { registrations.push([url, scope]); } },
       },
       fetch: assert.fail, setInterval: () => 1,
     };
-    vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
-    assert.deepEqual(registrations, secure ? ["/staging/sw.js"] : []);
+    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+    assert.deepEqual(registrations, secure ? [["/sw.js", "/"]] : []);
     assert.equal(node("offline").hidden, false);
     assert.equal(node("approve").disabled, true);
     await node("access").submit({ preventDefault() {} });
@@ -169,13 +169,13 @@ test("an offline shell reloads once the live page answers, and a new fragment re
       return new Response(null, { status: 200 });
     },
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
+  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
   await tick();
   assert.equal(reloads, 0);
   reachable = true;
   await listeners.focus();
   assert.equal(reloads, 1);
-  assert.deepEqual(requests, [["/staging/", "HEAD", "no-store"], ["/staging/", "HEAD", "no-store"]]);
+  assert.deepEqual(requests, [["/", "HEAD", "no-store"], ["/", "HEAD", "no-store"]]);
   node("review").hidden = false;
   listeners.hashchange();
   assert.equal(reloads, 2);
@@ -201,7 +201,7 @@ test("a fragment change disables every action before the reload", () => {
     setInterval: () => 1,
     fetch: async () => Response.json({ signedIn: false, keyPathEnabled: false }),
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
+  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
   for (const id of ["begin", "enroll"]) node(id).disabled = false;
   listeners.hashchange();
   for (const id of ["begin", "enroll", "approve", "reject"]) assert.equal(node(id).disabled, true, id);
@@ -234,7 +234,7 @@ test("a registered tester can turn approval alerts on and off", async () => {
     localStorage: { getItem: () => "registered" }, Notification, atob, setInterval() {},
     navigator: { serviceWorker: { ready: Promise.resolve({ pushManager }) } },
     async fetch(path, init) {
-      const route = path.replace("/staging/api/", "");
+      const route = path.replace("/api/", "");
       if (route === "session") return Response.json({ signedIn: false, keyPathEnabled: true });
       calls.push(route);
       if (route === "approval/start") return Response.json({ summary: "Fixed simulation" });
@@ -245,7 +245,7 @@ test("a registered tester can turn approval alerts on and off", async () => {
       return Response.json({ ok: true });
     },
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
+  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
   const event = { preventDefault() {} };
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(node("alerts").hidden, true);
@@ -275,7 +275,7 @@ test("passkey sign-in opens the review without a shared key", async () => {
     PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
     navigator: { credentials: { get: async () => ({ toJSON: () => ({ id: "credential" }) }) } },
     async fetch(path, init) {
-      const route = path.replace("/staging/api/", "");
+      const route = path.replace("/api/", "");
       calls.push(route);
       if (route === "session") return Response.json({ signedIn: false, keyPathEnabled: false });
       assert.equal(init.headers.authorization, undefined);
@@ -285,7 +285,7 @@ test("passkey sign-in opens the review without a shared key", async () => {
       return Response.json({ summary: "Fixed simulation" });
     },
   };
-  vm.runInNewContext(readFileSync(new URL("../staging/assets/staging/app.js", import.meta.url), "utf8"), context);
+  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(node("account").hidden, false);
   assert.equal(node("access").hidden, true);

@@ -222,7 +222,7 @@ test("Windows chrome removes the menu, main keeps the key private and enforces a
   const agentKey = randomUUID();
   const proposalId = randomUUID();
   const stagingOrigin = "https://staging.test";
-  const approvalUrl = stagingOrigin + "/staging/#approve=" + proposalId;
+  const approvalUrl = stagingOrigin + "/#approve=" + proposalId;
   const pending = { id: proposalId, tool: "payments.send", args: { currency: "EUR", amountMinor: 1, recipient: "v@example.com" },
     expiresAt: Date.now() + 300000, summary: "Test payment", digest: "a".repeat(64), approvalUrl };
   const foreign = { ...pending, id: randomUUID(), approvalUrl: "https://foreign.test/" };

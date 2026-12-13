@@ -1,5 +1,5 @@
 function openLive(origin, key, id, binding = "approval-live") {
-  const url = new URL("/staging/agents/" + binding + "/" + encodeURIComponent(id), origin);
+  const url = new URL("/agents/" + binding + "/" + encodeURIComponent(id), origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return new WebSocket(url, { headers: { Authorization: `Bearer ${key}` } });
 }

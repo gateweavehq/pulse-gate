@@ -27,7 +27,7 @@ proposal and reject it to verify the refusal path.
 For hosted testing, use a dedicated staging D1 binding and managed secrets.
 Use the exact HTTPS origin the tester opens. WebAuthn credentials in the
 local test belong to localhost. Serve the staging assets and API under the
-same origin. The public demo assets can be served alongside them. The
+same origin. The
 session cookie lasts up to 12 hours. Each approval requires a fresh assertion from a passkey belonging to the signed-in approver.
 
 ## Approver accounts
@@ -41,7 +41,7 @@ node scripts/approver-invite.mjs "Approver name" --out "$key_dir/approver.invite
 wrangler d1 execute "$database" --remote --config "$config" --file "$key_dir/approver-invite.sql"
 ```
 
-For local testing, use the local database and Wrangler configuration above with `--local`. Deliver the file contents privately to the approver in the fragment of `/staging/#invite=<code>` on the staging origin. The invite expires after 24 hours and admits one enrollment. Returning approvers use “Sign in with passkey”.
+For local testing, use the local database and Wrangler configuration above with `--local`. Deliver the file contents privately to the approver in the fragment of `/#invite=<code>` on the staging origin. The invite expires after 24 hours and admits one enrollment. Returning approvers use “Sign in with passkey”.
 
 After verifying account sign-in, remove `STAGING_ACCESS_KEY` from local configuration and delete the hosted secret with `wrangler secret delete STAGING_ACCESS_KEY --config "$config"`. Account sign-in needs no replacement secret. To revoke access, set `staging_approvers.revoked_at` for the account or `staging_sessions.revoked_at` for an individual session to the current Unix time in milliseconds.
 
@@ -60,7 +60,7 @@ receipt lasts up to two minutes after issuance.
 origin='https://<staging-host>'
 agent_key=$(cat "$HOME/.config/pulsegate/executor.key")
 agent() {
-  curl --silent --show-error --fail-with-body "$origin/staging/api/agent/$1" \
+  curl --silent --show-error --fail-with-body "$origin/api/agent/$1" \
     -H "Authorization: Bearer $agent_key" -H 'Content-Type: application/json' \
     --data-binary @-
 }
@@ -108,10 +108,13 @@ Add the binding and append the SQLite migration in the external hosted Wrangler 
 "durable_objects": { "bindings": [{ "name": "ApprovalLive", "class_name": "ApprovalLive" }, { "name": "Approver", "class_name": "Approver" }] },
 "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalLive"] }, { "tag": "v2", "new_sqlite_classes": ["Approver"] }],
 "assets": {
-  // Keep the hosted asset directory and any other existing routes.
-  "run_worker_first": ["/staging/api/*", "/staging/agents/*", "/staging/mcp"]
+  "directory": "<path-to-repo>/site-staging",
+  "run_worker_first": ["/api/*", "/agents/*", "/mcp", "/staging/api/*", "/staging/agents/*", "/staging/mcp", "/staging/", "/staging/index.html"]
 }
 ```
+
+Build with `npm run build:site`. Deploy `site-staging/` on the staging host and `site/` on the marketing host.
+Migration aliases (remove after clients move) serve the old API, agent sockets and MCP directly. The two legacy page routes redirect to `/`. Keep `/staging/sw.js` available for installed phones to retire the old service worker.
 
 Set the hosted config's `STAGING_ENABLED` to `"true"` and `STAGING_ORIGIN` to the exact HTTPS origin. Keep the Ed25519 `STAGING_SIGNING_JWK` configured. The optional `STAGING_ACCESS_KEY` enables bearer access during the transition. The existing `STAGING_AGENT_KEY` stays active as agent ID `legacy` during the migration. Proposals created before migration 0007 have a NULL owner and belong to `legacy`.
 
@@ -142,6 +145,6 @@ PULSEGATE_AGENT_KEY="$(cat "$key_dir/companion.key")" npm start
 node demo-agent.mjs --staging --key-file "$key_dir/executor.key" --amount 12.34 --to vendor@gateweave.com
 ```
 
-Configure an MCP client for Streamable HTTP at `$PULSEGATE_STAGING_URL/staging/mcp` with an `Authorization: Bearer <executor key>` header. The status tool claims an approved receipt once. Pass it straight to the executor.
+Configure an MCP client for Streamable HTTP at `https://pulse-staging.gateweave.com/mcp` with an `Authorization: Bearer <executor key>` header. The status tool claims an approved receipt once. Pass it straight to the executor.
 
 For optional push, set `STAGING_VAPID_PRIVATE_JWK` with `wrangler secret put STAGING_VAPID_PRIVATE_JWK --config "$config"`. Supply a JSON EC private JWK with `kty` equal to `EC`, `crv` equal to `P-256`, and base64url-encoded 32-byte `x`, `y` and `d` values. Keep this key stable across deploys. Omitting the secret disables push. iOS requires a Home Screen web app on 16.4 or later.

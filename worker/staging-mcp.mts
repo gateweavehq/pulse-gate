@@ -35,6 +35,6 @@ export function serveMcp(request: Request, agentId: string, operation: Operation
       inputSchema: z.strictObject({ id, receipt: z.string().max(2048) }),
     }, ({ id, receipt }) => call("redeem", { id, token: receipt }, "Simulated payment redeemed."));
     return server;
-  }, { route: "/staging/mcp", authContext: { props: { agentId } }, allowedOriginHostnames: [new URL(request.url).hostname] });
+  }, { route: new URL(request.url).pathname, authContext: { props: { agentId } }, allowedOriginHostnames: [new URL(request.url).hostname] });
   return handler.fetch(request);
 }

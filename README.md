@@ -19,7 +19,9 @@ The staging Worker ([worker/staging.mts](worker/staging.mts)) runs the full
 passkey flow behind an access key. Agents can propose EUR test payments and
 collect a single-use receipt after browser approval.
 The test payment is simulated and moves no money.
-[Hosted staging](https://pulse.gateweave.com/staging/)
+[Hosted staging](https://pulse-staging.gateweave.com/)
+
+Agents can connect over Streamable HTTP at `https://pulse-staging.gateweave.com/mcp`.
 
 ## How it works
 

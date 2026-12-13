@@ -5,18 +5,22 @@ import test from "node:test";
 import vm from "node:vm";
 
 const site = new URL("../site/", import.meta.url);
-const read = file => readFileSync(new URL(file, site), "utf8");
+const staging = new URL("../site-staging/", import.meta.url);
+const read = (file, output = site) => readFileSync(new URL(file, output), "utf8");
 execFileSync(process.execPath, ["scripts/build-site.cjs"], { cwd: new URL("../", import.meta.url) });
 
-test("site contains the pages, scripts, local fonts, licences and brand assets", () => {
-  const files = readdirSync(site, { recursive: true }).map(name => String(name).replaceAll("\\", "/"));
-  for (const file of ["index.html", "styles.css", "example.js", "staging/index.html", "staging/app.js",
-    "logo-light.svg", "logo-wordmark.svg", "fonts/dm-sans.woff2", "fonts/fraunces.woff2",
-    "fonts/dm-sans-LICENSE.txt", "fonts/fraunces-LICENSE.txt", "_headers"]) {
-    assert.ok(files.includes(file), file);
-  }
-  for (const file of files.filter(name => name.endsWith(".html"))) {
-    const html = read(file);
+for (const [host, output, required] of [
+  ["marketing", site, ["example.js", "logo-wordmark.svg"]],
+  ["staging", staging, ["app.js", "sw.js", "staging/sw.js"]],
+]) {
+  test(host + " root page and its assets are present in the deployment", () => {
+    const files = readdirSync(output, { recursive: true }).map(name => String(name).replaceAll("\\", "/"));
+    for (const file of [...required, "index.html", "styles.css", "logo-light.svg", "fonts/dm-sans.woff2",
+      "fonts/fraunces.woff2", "fonts/dm-sans-LICENSE.txt", "fonts/fraunces-LICENSE.txt", "_headers"]) {
+      assert.ok(files.includes(file), file);
+    }
+    const html = read("index.html", output);
+    if (host === "staging") assert.match(html, /<h1>Review an approval<\/h1>/);
     assert.doesNotMatch(html, /<style\b|\s(?:style|on\w+)\s*=/i);
     for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
       assert.match(script[1], /\bsrc="\/[^"]+"/);
@@ -25,15 +29,17 @@ test("site contains the pages, scripts, local fonts, licences and brand assets",
     for (const [, asset] of html.matchAll(/(?:href|src)="\/([^"]+)"/g)) {
       assert.ok(files.includes(asset), asset);
     }
-  }
-});
+  });
+}
 
 test("each matching path serves a single copy of each expected header", () => {
   const base = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-  for (const path of ["/", "/styles.css", "/staging/", "/staging/app.js", "/staging/sw.js"]) {
+  const paths = [[site, "/"], [staging, "/"], [staging, "/styles.css"], [staging, "/app.js"],
+    [staging, "/sw.js"], [staging, "/staging/sw.js"]];
+  for (const [output, path] of paths) {
     const headers = {};
     let matches = false;
-    for (const line of read("_headers").split("\n")) {
+    for (const line of read("_headers", output).split("\n")) {
       if (!line.trim() || line.trimStart().startsWith("#")) continue;
       if (line.startsWith("/")) {
         matches = line.endsWith("*") ? path.startsWith(line.slice(0, -1)) : path === line;
@@ -48,26 +54,26 @@ test("each matching path serves a single copy of each expected header", () => {
       }
     }
     assert.deepEqual(headers, {
-      "content-security-policy": [base + (path.startsWith("/staging/") ? "; worker-src 'self'; manifest-src 'self'" : "")],
+      "content-security-policy": [base + (output === staging ? "; worker-src 'self'; manifest-src 'self'" : "")],
       "permissions-policy": ["camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)"],
       "referrer-policy": ["no-referrer"],
       "x-content-type-options": ["nosniff"],
-      ...(path === "/staging/sw.js" && { "cache-control": ["no-cache"] }),
+      ...(path.endsWith("/sw.js") && { "cache-control": ["no-cache"] }),
     }, path);
   }
 });
 
 test("approval manifest points to installable PNG icons in the built site", () => {
-  const { icons, ...settings } = JSON.parse(read("staging/manifest.webmanifest"));
+  const { icons, ...settings } = JSON.parse(read("manifest.webmanifest", staging));
   assert.deepEqual(settings, {
-    name: "PulseGate Approvals", short_name: "PulseGate", start_url: "/staging/", scope: "/staging/",
+    name: "PulseGate Approvals", short_name: "PulseGate", start_url: "/", scope: "/",
     display: "standalone", theme_color: "#0b7a45", background_color: "#f7f5f1",
   });
   assert.deepEqual(icons.map(icon => [icon.sizes, icon.purpose ?? "any"]).sort(),
     [["192x192", "any"], ["512x512", "any"], ["512x512", "maskable"]]);
   for (const icon of icons) {
     assert.equal(icon.type, "image/png");
-    const png = readFileSync(new URL(icon.src, new URL("staging/", site)));
+    const png = readFileSync(new URL(icon.src, staging));
     assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
     assert.equal(png.readUInt32BE(16) + "x" + png.readUInt32BE(20), icon.sizes);
   }

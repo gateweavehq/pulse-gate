@@ -172,17 +172,17 @@ async function publish(env: Env, status: LiveState["status"], id: string, byChal
   }
 }
 
-async function routeLive(request: Request, env: Env, url: URL) {
+async function routeLive(request: Request, env: Env, url: URL, prefix: string) {
   // URL.search is empty even when the request target ends in a bare question mark.
   if (request.url.includes("?")) return json({ error: "invalid_request" }, 400);
   const missing = () => json({ error: "not_found" }, 404);
   const response = await routeAgentRequest(request, env, {
-    prefix: "staging/agents",
+    prefix,
     onBeforeRequest: missing,
     async onBeforeConnect(forwarded, route) {
       const queue = route.className === "Approver" && route.name === "staging"
-        && url.pathname === "/staging/agents/approver/staging";
-      const proposal = route.className === "ApprovalLive" && url.pathname === "/staging/agents/approval-live/" + route.name;
+        && url.pathname === "/agents/approver/staging";
+      const proposal = route.className === "ApprovalLive" && url.pathname === "/agents/approval-live/" + route.name;
       if (request.method !== "GET" || (!queue && !proposal)) return missing();
       const agent = url.origin === env.STAGING_ORIGIN && await agentFrom(request, env);
       if (!agent) return json({ error: "unauthorized" }, 401);
@@ -231,9 +231,9 @@ async function redeem(env: Env, token: string, digest: string) {
   return used ? json({ simulated: true }) : json({ error: "receipt_refused" }, 409);
 }
 
-async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdentity, route: string, body: Record<string, unknown>, storedAction = false) {
+async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdentity, route: string, body: Record<string, unknown>, pagePath: string, storedAction = false) {
   const db = env.DB;
-  const approvalUrl = (id: string) => env.STAGING_ORIGIN + "/staging/#approve=" + id;
+  const approvalUrl = (id: string) => env.STAGING_ORIGIN + pagePath + "#approve=" + id;
   switch (route) {
     case "propose": {
       const { tool, args } = body;
@@ -300,10 +300,17 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    // Migration aliases: remove after clients move. Old companions validate the legacy approval link.
+    if (url.pathname === "/staging/" || url.pathname === "/staging/index.html") {
+      return new Response(null, { status: 301, headers: { Location: "/" } });
+    }
+    const legacy = url.pathname.startsWith("/staging/api/") || url.pathname.startsWith("/staging/agents/") || url.pathname === "/staging/mcp";
+    const pagePath = legacy ? "/staging/" : "/";
+    if (legacy) url.pathname = url.pathname.slice("/staging".length);
     if (env.STAGING_ENABLED !== "true") return json({ error: "not_found" }, 404);
     try {
-      if (url.pathname.startsWith("/staging/agents/")) return await routeLive(request, env, url);
-      if (url.pathname === "/staging/mcp") {
+      if (url.pathname.startsWith("/agents/")) return await routeLive(request, env, url, legacy ? "staging/agents" : "agents");
+      if (url.pathname === "/mcp") {
         const agent = url.origin === env.STAGING_ORIGIN && await agentFrom(request, env);
         if (!agent) return json({ error: "unauthorized" }, 401);
         if (request.body) {
@@ -311,27 +318,27 @@ export default {
           if (bytes instanceof Response) return bytes;
           request = new Request(request, { body: bytes });
         }
-        return await serveMcp(request, agent.id, (route, body) => agentOperation(env, ctx, agent, route, body, true));
+        return await serveMcp(request, agent.id, (route, body) => agentOperation(env, ctx, agent, route, body, pagePath, true));
       }
-      if (!url.pathname.startsWith("/staging/api/")) return json({ error: "not_found" }, 404);
-      if (request.method === "GET" && url.pathname === "/staging/api/push/key" && url.origin === env.STAGING_ORIGIN) {
+      if (!url.pathname.startsWith("/api/")) return json({ error: "not_found" }, 404);
+      if (request.method === "GET" && url.pathname === "/api/push/key" && url.origin === env.STAGING_ORIGIN) {
         try {
           return json({ publicKey: await publicKey(JSON.parse(env.STAGING_VAPID_PRIVATE_JWK ?? "")) });
         } catch { return json({ error: "push_unavailable" }, 503); }
       }
-      if (request.method === "GET" && url.pathname === "/staging/api/session" && url.origin === env.STAGING_ORIGIN) {
+      if (request.method === "GET" && url.pathname === "/api/session" && url.origin === env.STAGING_ORIGIN) {
         const session = await readSession(request, env);
         return json({ signedIn: !!session, name: session?.name ?? null, keyPathEnabled: !!migrationKey(env) });
       }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
       if (url.origin !== env.STAGING_ORIGIN) return json({ error: "unauthorized" }, 401);
-      const agentRoute = url.pathname.startsWith("/staging/api/agent/");
+      const agentRoute = url.pathname.startsWith("/api/agent/");
       const agent = agentRoute ? await agentFrom(request, env) : null;
       if (agentRoute && !agent) return json({ error: "unauthorized" }, 401);
       if (!agentRoute && request.headers.get("origin") !== env.STAGING_ORIGIN) return json({ error: "unauthorized" }, 401);
       const session = agentRoute ? null : await readSession(request, env);
-      const ceremony = ["/staging/api/enroll/start", "/staging/api/enroll/finish",
-        "/staging/api/session/start", "/staging/api/session/finish"].includes(url.pathname);
+      const ceremony = ["/api/enroll/start", "/api/enroll/finish",
+        "/api/session/start", "/api/session/finish"].includes(url.pathname);
       if (!agentRoute && !ceremony && !session) {
         const key = migrationKey(env);
         if (!key || !matchesHash(bearer(request), keyHash(key))) return json({ error: "unauthorized" }, 401);
@@ -339,7 +346,7 @@ export default {
       const body = await readBody(request);
       if (body instanceof Response) return body;
 
-      if (agent) return await agentOperation(env, ctx, agent, url.pathname.slice("/staging/api/agent/".length), body);
+      if (agent) return await agentOperation(env, ctx, agent, url.pathname.slice("/api/agent/".length), body, pagePath);
 
       const rpID = url.hostname;
       const origin = env.STAGING_ORIGIN;
@@ -348,8 +355,8 @@ export default {
       const keyConfig = { issuer: origin, keyId: "pulsegate-staging-1" };
 
       switch (url.pathname) {
-        case "/staging/api/push/subscribe":
-        case "/staging/api/push/unsubscribe": {
+        case "/api/push/subscribe":
+        case "/api/push/unsubscribe": {
           const { endpoint } = body;
           const subscribe = url.pathname.endsWith("/subscribe");
           if (subscribe && !env.STAGING_VAPID_PRIVATE_JWK) return json({ error: "push_unavailable" }, 503);
@@ -365,13 +372,13 @@ export default {
           }
           return json({ ok: true });
         }
-        case "/staging/api/proposal": {
+        case "/api/proposal": {
           const p = await lookup(db, body.id);
           if (!p) return unavailable();
           await expireProposal(env, p);
           return json({ status: p.status, expiresAt: p.expires_at, summary: p.summary, tool: p.tool, args: JSON.parse(p.args_json) });
         }
-        case "/staging/api/enroll/start": {
+        case "/api/enroll/start": {
           const hash = keyHash(field(body.invite));
           const invite = await db.prepare("SELECT approver_name FROM staging_invites WHERE code_hash = ? AND expires_at > ? AND used_at IS NULL")
             .bind(hash, Date.now()).first<{ approver_name: string }>();
@@ -386,7 +393,7 @@ export default {
             .bind(id, options.challenge, Date.now() + lifetimeMs, hash).run();
           return json({ id, options });
         }
-        case "/staging/api/enroll/finish": {
+        case "/api/enroll/finish": {
           const id = field(body.id);
           const hash = keyHash(field(body.invite));
           const invite = await db.prepare("SELECT code_hash FROM staging_invites WHERE code_hash = ? AND expires_at > ? AND used_at IS NULL")
@@ -424,7 +431,7 @@ export default {
           ]);
           return changed(claimed) ? sessionResponse({ credentialId: credential.id }, token) : json({ error: "invite_refused" }, 403);
         }
-        case "/staging/api/session/start": {
+        case "/api/session/start": {
           const remembered = field(body.credentialId);
           const options = await generateAuthenticationOptions({ rpID, userVerification: "required",
             allowCredentials: remembered ? [{ id: remembered }] : undefined });
@@ -436,7 +443,7 @@ export default {
           ]);
           return json({ id, options });
         }
-        case "/staging/api/session/finish": {
+        case "/api/session/finish": {
           const denied = () => json({ error: "passkey_refused" }, 403);
           const pending = await db.prepare("DELETE FROM staging_signins WHERE id = ? AND expires_at > ? RETURNING challenge")
             .bind(field(body.id), Date.now()).first<{ challenge: string }>();
@@ -461,12 +468,12 @@ export default {
           ]);
           return changed(updated) ? sessionResponse({ credentialId: credential.id }, token) : denied();
         }
-        case "/staging/api/session/end": {
+        case "/api/session/end": {
           if (!session) return json({ error: "unauthorized" }, 401);
           await db.prepare("UPDATE staging_sessions SET revoked_at = ? WHERE token_hash = ?").bind(Date.now(), session.token_hash).run();
           return sessionResponse({ signedIn: false }, "");
         }
-        case "/staging/api/approval/start": {
+        case "/api/approval/start": {
           const credential = await db.prepare(`SELECT p.id FROM approval_passkeys p LEFT JOIN staging_approvers a ON a.id = p.approver_id
             WHERE p.id = ? AND p.revoked_at IS NULL AND a.revoked_at IS NULL
             AND (p.approver_id = ? OR (? IS NULL AND p.user_handle = ?))`)
@@ -499,7 +506,7 @@ export default {
             .bind(id, digest, summary, options.challenge, now, now + lifetimeMs, credential.id, audience).run();
           return json({ id, summary, options });
         }
-        case "/staging/api/approval/finish": {
+        case "/api/approval/finish": {
           const id = field(body.id);
           const snapshot = await db.prepare(`SELECT c.nonce, c.action_hash AS actionHash, s.id AS proposalId, p.id, p.user_handle AS userHandle, p.public_key AS publicKey, p.counter
               FROM challenges c JOIN approval_passkeys p ON p.id = c.approval_credential_id
@@ -525,7 +532,7 @@ export default {
           await publish(env, "approved", proposalId);
           return json({ approved: true });
         }
-        case "/staging/api/approval/reject": {
+        case "/api/approval/reject": {
           // Success is the returned row: D1 counts the proposal trigger's write in meta.changes.
           const rejected = await db.prepare(`UPDATE challenges SET status = 'rejected'
             WHERE id = ? AND approval_audience = ? AND status = 'pending' AND expires_at > ?
@@ -536,7 +543,7 @@ export default {
           if (rejected) await publish(env, "rejected", rejected.id, true);
           return rejected ? json({ rejected: true }) : json({ error: "approval_unavailable" }, 409);
         }
-        case "/staging/api/redeem":
+        case "/api/redeem":
           return redeem(env, field(body.token), await actionHash(action.tool, action.args));
         default:
           return json({ error: "not_found" }, 404);

@@ -10,8 +10,8 @@ test("openApproval refuses foreign origins, different paths and non-UUID IDs", a
     digest: "a".repeat(64), expiresAt: Date.now() + 300000, summary: "Test" };
   let approvalUrl;
   t.mock.method(globalThis, "fetch", async () => Response.json([{ ...item, approvalUrl }]));
-  for (const [requested, url] of [[id, "https://foreign.test/staging/#approve=" + id],
-    [id, origin + "/other/#approve=" + id], ["invalid", origin + "/staging/#approve=" + id]]) {
+  for (const [requested, url] of [[id, "https://foreign.test/#approve=" + id],
+    [id, origin + "/other/#approve=" + id], ["invalid", origin + "/#approve=" + id]]) {
     approvalUrl = url;
     const client = stagingClient(origin, "test", async () => {});
     t.after(client.stop);
@@ -77,7 +77,7 @@ test("watched status uses socket updates, polls on disconnect and closes on stop
   t.after(client.stop);
   client.watch(id);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(sockets[1].url.href, "wss://staging.test/staging/agents/approval-live/" + id);
+  assert.equal(sockets[1].url.href, "wss://staging.test/agents/approval-live/" + id);
   assert.equal(sockets[1].headers.Authorization, "Bearer private-key");
   sockets[1].state("approved");
   assert.deepEqual(events.at(-1), [id, "approved"]);
@@ -118,14 +118,14 @@ test("approver socket drives pending until disconnect and supersedes in-flight p
   const origin = "https://staging.test";
   const client = stagingClient(origin, "private-key", async () => {});
   t.after(client.stop);
-  assert.equal(sockets[0].url.href, "wss://staging.test/staging/agents/approver/staging");
+  assert.equal(sockets[0].url.href, "wss://staging.test/agents/approver/staging");
   assert.equal(sockets[0].options.headers.Authorization, "Bearer private-key");
   const item = { id: crypto.randomUUID(), summary: "review", expiresAt: Date.now() + 300000,
     tool: "payments.send", args: { currency: "EUR", amountMinor: 1234, recipient: "vendor@example.com" } };
   sockets[0].pending([{ ...item, args: { ...item.args, extra: "private" }, token: "private" }]);
   resolvePoll(Response.json([]));
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(client.pending(), [{ ...item, approvalUrl: origin + "/staging/#approve=" + item.id }]);
+  assert.deepEqual(client.pending(), [{ ...item, approvalUrl: origin + "/#approve=" + item.id }]);
   t.mock.timers.tick(15000);
   assert.equal(polls, 1);
   sockets[0].close();
