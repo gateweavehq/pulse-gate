@@ -1,15 +1,20 @@
 const byId = id => document.getElementById(id);
 const credentialStorageKey = "pulsegate.staging.credential";
-const buttons = ["enroll", "begin", "approve", "reject", "redeem", "again", "replace", "enable-alerts", "disable-alerts"].map(byId);
+const buttons = ["enroll", "begin", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "enable-alerts", "disable-alerts"].map(byId);
 const messages = {
-  unauthorized: "Check your staging access key.",
-  enroll_passkey_first: "This passkey is no longer registered here. Register a passkey to continue.",
+  unauthorized: "Sign in to continue.",
+  invite_refused: "This invite is unavailable. Request a new invite.",
+  enroll_passkey_first: "Sign in with a passkey registered to this account.",
   enrollment_expired: "Registration expired. Register the passkey again.",
   approval_unavailable: "This action is no longer available. Review a new test action.",
   receipt_refused: "The approval expired, was already used, or could not be verified.",
   passkey_refused: "The device passkey could not be registered.",
   passkey_or_approval_refused: "The device could not verify this approval.",
 };
+let invite = location.hash.startsWith("#invite=") ? new URLSearchParams(location.hash.slice(1)).get("invite") : null;
+if (invite !== null) history.replaceState(history.state, "", location.pathname + location.search);
+let keyPathEnabled = false;
+let signedIn = false;
 const proposalId = location.hash.match(/^#approve=([A-Za-z0-9_-]{8,64})$/)?.[1];
 let reviewed;
 let credentialId = readCredential();
@@ -73,7 +78,7 @@ if (ios && /Version\/[\d.]+.*Safari\//.test(ua) && !/(CriOS|FxiOS|EdgiOS|OPiOS)/
   hint.hidden = false;
   byId("dismiss-hint").addEventListener("click", () => {
     hint.hidden = true;
-    byId("access-key").focus();
+    byId("signin").focus();
   });
 }
 
@@ -145,7 +150,8 @@ async function api(endpoint, body) {
   try {
     response = await fetch("/staging/api/" + endpoint, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer " + byId("access-key").value },
+      headers: { "content-type": "application/json", ...(keyPathEnabled && !signedIn && byId("access-key").value
+        ? { authorization: "Bearer " + byId("access-key").value } : {}) },
       body: JSON.stringify(body),
     });
     result = await response.json();
@@ -157,15 +163,15 @@ async function api(endpoint, body) {
     if (result.error === "approval_unavailable") proposal = undefined;
     if (result.error === "receipt_refused") token = undefined;
     if (result.error === "unauthorized") {
-      byId("access").hidden = false;
+      signedIn = false;
+      showAccess();
       byId("review").hidden = true;
-      byId("enrollment").hidden = true;
       reviewed = proposal = token = undefined;
       clearInterval(countdown);
     }
     if (result.error === "enroll_passkey_first") {
-      byId("enrollment").hidden = false;
       rememberCredential(undefined);
+      showAccess();
       proposal = token = undefined;
       byId("review").hidden = true;
     }
@@ -175,7 +181,7 @@ async function api(endpoint, body) {
 }
 
 function updateControls() {
-  byId("alerts").hidden = !supportsAlerts || Notification.permission === "denied" || !credentialId || !byId("access").hidden;
+  byId("alerts").hidden = !supportsAlerts || Notification.permission === "denied" || !credentialId || !byId("account").hidden || !byId("access").hidden;
   byId("enable-alerts").hidden = Boolean(subscription);
   byId("alerts-on").hidden = byId("disable-alerts").hidden = !subscription;
   const pending = proposalId ? reviewed?.status === "pending" : Boolean(proposal);
@@ -186,22 +192,18 @@ function updateControls() {
   }
   byId("redeem").hidden = Boolean(proposalId) || !token;
   byId("again").hidden = Boolean(proposalId) || byId("review").hidden || pending || Boolean(token);
-  byId("replace").hidden = !credentialId || !pending || byId("review").hidden;
 }
 
 function handle(id, callback, eventName = "click") {
   byId(id).addEventListener(eventName, async event => {
     event.preventDefault();
-    if (busy || offline) return;
+    if (busy || offline || leaving) return;
     busy = true;
     updateControls();
     try {
       await callback();
     } catch (error) {
       const alertControl = id === "enable-alerts" || id === "disable-alerts";
-      if (!alertControl && (credentialId || proposalId) && byId("enrollment").hidden) {
-        byId("access").hidden = false;
-      }
       const message = !alertControl && error.name === "NotAllowedError" ? "Passkey request cancelled or timed out."
         : error.message;
       announce(message);
@@ -220,21 +222,46 @@ byId("visibility").addEventListener("click", () => {
   byId("visibility").setAttribute("aria-label", label + " access key");
 });
 
+function showAccess() {
+  byId("account").hidden = signedIn && Boolean(credentialId);
+  byId("remembered").hidden = !credentialId;
+  byId("enrollment").hidden = !invite;
+  byId("access").hidden = signedIn || !keyPathEnabled;
+  byId("signout").hidden = !signedIn;
+}
+
+async function enterAccount(id) {
+  rememberCredential(id);
+  signedIn = true;
+  showAccess();
+  await begin();
+  await restoreAlerts().catch(() => {});
+}
+
+async function signin(remembered) {
+  const { id, options } = await api("session/start", remembered ? { credentialId } : {});
+  const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
+  const result = await api("session/finish", { id, response: passkey.toJSON() });
+  await enterAccount(result.credentialId);
+}
+handle("signin", () => signin(false));
+handle("remembered", () => signin(true));
+handle("signout", async () => {
+  await api("session/end", {});
+  location.reload();
+});
+
 async function enroll() {
   if (!window.PublicKeyCredential?.parseCreationOptionsFromJSON || !PublicKeyCredential.parseRequestOptionsFromJSON) {
     throw new Error("Open this page in a current browser with passkey support.");
   }
-  const { id, options } = await api("enroll/start", {});
+  const { id, options } = await api("enroll/start", { invite });
   const passkey = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
-  const enrollment = await api("enroll/finish", { id, response: passkey.toJSON() });
-  rememberCredential(enrollment.credentialId);
-  byId("enrollment").hidden = true;
-  proposal = token = undefined;
-  byId("review").hidden = true;
-  await begin();
+  const enrollment = await api("enroll/finish", { invite, id, response: passkey.toJSON() });
+  invite = null;
+  await enterAccount(enrollment.credentialId);
 }
 handle("enroll", enroll);
-handle("replace", enroll);
 
 function updateExpiry() {
   const seconds = Math.max(0, Math.ceil((reviewed.expiresAt - Date.now()) / 1000));
@@ -258,12 +285,11 @@ async function review() {
   byId("details").textContent = reviewed.tool + "\n" + JSON.stringify(reviewed.args, null, 2);
   byId("access").hidden = true;
   byId("review").hidden = false;
-  byId("enrollment").hidden = Boolean(credentialId) || reviewed.status !== "pending";
+  byId("enrollment").hidden = !invite;
   byId("expiry").textContent = "";
   if (reviewed.status === "pending") {
     byId("status").textContent = "";
-    if (!credentialId) byId("enroll").disabled = false;
-    byId(credentialId ? "summary" : "enroll").focus();
+    byId("summary").focus();
     countdown = setInterval(updateExpiry, 1000);
     updateExpiry();
   } else {
@@ -280,11 +306,8 @@ async function review() {
 async function begin() {
   if (proposalId) return review();
   if (!credentialId) {
-    byId("access").hidden = true;
-    byId("enrollment").hidden = false;
-    byId("status").textContent = "";
-    byId("enroll").disabled = false;
-    byId("enroll").focus();
+    showAccess();
+    announce("Sign in with your passkey or open an approver invite.");
     return;
   }
   proposal = await api("approval/start", { credentialId });
@@ -301,6 +324,7 @@ async function begin() {
 
 handle("access", async () => {
   await begin();
+  if (credentialId) byId("account").hidden = true;
   if (credentialId) await restoreAlerts().catch(() => {});
 }, "submit");
 handle("again", begin);
@@ -330,9 +354,20 @@ handle("redeem", async () => {
   announce("Approval redeemed. The test action ran in simulation.");
 });
 
-if (credentialId) {
-  byId("status").textContent = "Passkey remembered on this browser. Enter your staging access key to continue.";
+async function loadSession() {
+  const response = await fetch("/staging/api/session", { cache: "no-store" });
+  if (!response.ok) throw new Error();
+  const status = await response.json();
+  keyPathEnabled = status.keyPathEnabled;
+  signedIn = status.signedIn;
+  showAccess();
+  if (signedIn && credentialId && !invite) {
+    await begin();
+    await restoreAlerts().catch(() => {});
+  }
+  updateControls();
 }
+if (!offline) loadSession().catch(() => announce("Could not load staging access. Reload to try again."));
 updateConnection();
 
 async function startLinked() {

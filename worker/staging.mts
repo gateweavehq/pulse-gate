@@ -9,7 +9,7 @@ import { base64url, importJWK, type JWK } from "jose";
 import { socketAgentHeader } from "./staging-socket.mjs";
 import { ApprovalLive, type LiveState } from "./live.mjs";
 import { approveWithPasskey, redeemSignedApproval } from "./approval.mjs";
-import { isTopLevelPasskeyResponse } from "./passkeys.js";
+import { isTopLevelPasskeyResponse, verifyApprovalPasskey } from "./passkeys.js";
 import { actionHash, canonicalJSON } from "../shared/action.mjs";
 import { Approver, entryFromRow, type QueueRow } from "./approver.mjs";
 import { publicKey, sendEmptyPush, validEndpoint } from "./push.mjs";
@@ -17,7 +17,7 @@ import { publicKey, sendEmptyPush, validEndpoint } from "./push.mjs";
 export { ApprovalLive, Approver };
 
 interface Statement {
-  bind(...values: (string | number)[]): Statement;
+  bind(...values: (string | number | null)[]): Statement;
   first<T>(): Promise<T | null>;
   all<T>(): Promise<{ results: T[] }>;
   run(): Promise<WriteResult>;
@@ -81,10 +81,32 @@ async function agentFrom(request: Request, env: Env): Promise<AgentIdentity | nu
   return row && matchesHash(key, row.key_hash) ? { id, isApprover: row.name === "companion" } : null;
 }
 
-function testerAuthorized(request: Request, env: Env) {
+const sessionSeconds = 12 * 60 * 60;
+const cookieName = "__Host-pg_session";
+type Session = { id: string; name: string; token_hash: string };
+
+function migrationKey(env: Env) {
   const key = env.STAGING_ACCESS_KEY;
-  return key && key.length >= 32 && request.headers.get("origin") === env.STAGING_ORIGIN
-    && matchesHash(bearer(request), keyHash(key));
+  return key && key.length >= 32 ? key : null;
+}
+
+async function readSession(request: Request, env: Env) {
+  const token = request.headers.get("cookie")?.match(/(?:^|;\s*)__Host-pg_session=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1];
+  if (!token) return null;
+  return env.DB.prepare(`SELECT a.id, a.name, s.token_hash FROM staging_sessions s
+    JOIN staging_approvers a ON a.id = s.approver_id
+    WHERE s.token_hash = ? AND s.expires_at > ? AND s.revoked_at IS NULL AND a.revoked_at IS NULL`)
+    .bind(keyHash(token), Date.now()).first<Session>();
+}
+
+function sessionResponse(body: unknown, token: string) {
+  const response = json(body);
+  response.headers.set("Set-Cookie", `${cookieName}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${token ? sessionSeconds : 0}`);
+  return response;
+}
+
+function newSessionToken() {
+  return base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
 }
 
 function missingProposal() {
@@ -297,11 +319,23 @@ export default {
           return json({ publicKey: await publicKey(JSON.parse(env.STAGING_VAPID_PRIVATE_JWK ?? "")) });
         } catch { return json({ error: "push_unavailable" }, 503); }
       }
+      if (request.method === "GET" && url.pathname === "/staging/api/session" && url.origin === env.STAGING_ORIGIN) {
+        const session = await readSession(request, env);
+        return json({ signedIn: !!session, name: session?.name ?? null, keyPathEnabled: !!migrationKey(env) });
+      }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
       if (url.origin !== env.STAGING_ORIGIN) return json({ error: "unauthorized" }, 401);
       const agentRoute = url.pathname.startsWith("/staging/api/agent/");
       const agent = agentRoute ? await agentFrom(request, env) : null;
-      if (agentRoute ? !agent : !testerAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
+      if (agentRoute && !agent) return json({ error: "unauthorized" }, 401);
+      if (!agentRoute && request.headers.get("origin") !== env.STAGING_ORIGIN) return json({ error: "unauthorized" }, 401);
+      const session = agentRoute ? null : await readSession(request, env);
+      const ceremony = ["/staging/api/enroll/start", "/staging/api/enroll/finish",
+        "/staging/api/session/start", "/staging/api/session/finish"].includes(url.pathname);
+      if (!agentRoute && !ceremony && !session) {
+        const key = migrationKey(env);
+        if (!key || !matchesHash(bearer(request), keyHash(key))) return json({ error: "unauthorized" }, 401);
+      }
       const body = await readBody(request);
       if (body instanceof Response) return body;
 
@@ -322,7 +356,7 @@ export default {
           if (!validEndpoint(endpoint)) return json({ error: "invalid_endpoint" }, 400);
           if (subscribe) {
             await db.batch([
-              db.prepare("INSERT OR IGNORE INTO staging_push_subscriptions(endpoint, created_at) VALUES (?, ?)").bind(endpoint, Date.now()),
+              db.prepare("INSERT INTO staging_push_subscriptions(endpoint, created_at, approver_id) VALUES (?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET approver_id = coalesce(excluded.approver_id, approver_id)").bind(endpoint, Date.now(), session?.id ?? null),
               db.prepare(`DELETE FROM staging_push_subscriptions WHERE endpoint IN
                 (SELECT endpoint FROM staging_push_subscriptions ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 10)`),
             ]);
@@ -338,20 +372,28 @@ export default {
           return json({ status: p.status, expiresAt: p.expires_at, summary: p.summary, tool: p.tool, args: JSON.parse(p.args_json) });
         }
         case "/staging/api/enroll/start": {
-          const options = await generateRegistrationOptions({
-            rpName: "PulseGate staging", rpID, userID, userName: "staging-tester",
-            attestationType: "none", authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
-          });
+          const hash = keyHash(field(body.invite));
+          const invite = await db.prepare("SELECT approver_name FROM staging_invites WHERE code_hash = ? AND expires_at > ? AND used_at IS NULL")
+            .bind(hash, Date.now()).first<{ approver_name: string }>();
+          if (!invite) return json({ error: "invite_refused" }, 403);
           const id = crypto.randomUUID();
+          const options = await generateRegistrationOptions({
+            rpName: "PulseGate staging", rpID, userID: new TextEncoder().encode(id), userName: invite.approver_name,
+            attestationType: "none", authenticatorSelection: { residentKey: "required", userVerification: "required" },
+          });
           await db.prepare("DELETE FROM staging_enrollments WHERE expires_at <= ?").bind(Date.now()).run();
-          await db.prepare("INSERT INTO staging_enrollments VALUES (?, ?, ?)")
-            .bind(id, options.challenge, Date.now() + lifetimeMs).run();
+          await db.prepare("INSERT INTO staging_enrollments (id, challenge, expires_at, invite_hash) VALUES (?, ?, ?, ?)")
+            .bind(id, options.challenge, Date.now() + lifetimeMs, hash).run();
           return json({ id, options });
         }
         case "/staging/api/enroll/finish": {
           const id = field(body.id);
-          const pending = await db.prepare("SELECT challenge FROM staging_enrollments WHERE id = ? AND expires_at > ?")
-            .bind(id, Date.now()).first<{ challenge: string }>();
+          const hash = keyHash(field(body.invite));
+          const invite = await db.prepare("SELECT code_hash FROM staging_invites WHERE code_hash = ? AND expires_at > ? AND used_at IS NULL")
+            .bind(hash, Date.now()).first();
+          if (!invite) return json({ error: "invite_refused" }, 403);
+          const pending = await db.prepare("SELECT challenge FROM staging_enrollments WHERE id = ? AND expires_at > ? AND invite_hash = ?")
+            .bind(id, Date.now(), hash).first<{ challenge: string }>();
           if (!pending) return json({ error: "enrollment_expired" }, 409);
           const response = body.response as RegistrationResponseJSON | undefined;
           if (!response || !isTopLevelPasskeyResponse(response.response?.clientDataJSON)) {
@@ -365,20 +407,70 @@ export default {
           if (!result?.verified || !result.registrationInfo) return json({ error: "passkey_refused" }, 403);
           const { credential } = result.registrationInfo;
           const now = Date.now();
-          const [inserted, deleted] = await db.batch([
-            db.prepare(`INSERT INTO approval_passkeys (id, user_handle, public_key, counter)
-              SELECT ?, ?, ?, ? FROM staging_enrollments WHERE id = ? AND challenge = ? AND expires_at > ?`)
-              .bind(credential.id, userHandle, base64url.encode(credential.publicKey), credential.counter, id, pending.challenge, now),
-            db.prepare("DELETE FROM staging_enrollments WHERE id = ? AND challenge = ? AND expires_at > ?")
-              .bind(id, pending.challenge, now),
+          const token = newSessionToken();
+          // Each write is conditional on the preceding write in the D1 transaction.
+          const [claimed] = await db.batch([
+            db.prepare(`UPDATE staging_invites SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?
+              AND EXISTS (SELECT 1 FROM staging_enrollments WHERE id = ? AND invite_hash = ? AND challenge = ? AND expires_at > ?)`)
+              .bind(now, hash, now, id, hash, pending.challenge, now),
+            db.prepare(`INSERT INTO staging_approvers (id, name, created_at)
+              SELECT ?, approver_name, ? FROM staging_invites WHERE code_hash = ? AND changes() = 1`).bind(id, now, hash),
+            db.prepare(`INSERT INTO approval_passkeys (id, user_handle, public_key, counter, approver_id)
+              SELECT ?, ?, ?, ?, ? WHERE changes() = 1`)
+              .bind(credential.id, base64url.encode(new TextEncoder().encode(id)), base64url.encode(credential.publicKey), credential.counter, id),
+            db.prepare(`INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at)
+              SELECT ?, ?, ?, ? WHERE changes() = 1`).bind(keyHash(token), id, now, now + sessionSeconds * 1000),
+            db.prepare("DELETE FROM staging_enrollments WHERE id = ? AND changes() = 1").bind(id),
           ]);
-          return changed(inserted) && changed(deleted)
-            ? json({ credentialId: credential.id })
-            : json({ error: "enrollment_expired" }, 409);
+          return changed(claimed) ? sessionResponse({ credentialId: credential.id }, token) : json({ error: "invite_refused" }, 403);
+        }
+        case "/staging/api/session/start": {
+          const remembered = field(body.credentialId);
+          const options = await generateAuthenticationOptions({ rpID, userVerification: "required",
+            allowCredentials: remembered ? [{ id: remembered }] : undefined });
+          const id = crypto.randomUUID();
+          const now = Date.now();
+          await db.batch([
+            db.prepare("DELETE FROM staging_signins WHERE expires_at <= ?").bind(now),
+            db.prepare("INSERT INTO staging_signins (id, challenge, expires_at) VALUES (?, ?, ?)").bind(id, options.challenge, now + lifetimeMs),
+          ]);
+          return json({ id, options });
+        }
+        case "/staging/api/session/finish": {
+          const denied = () => json({ error: "passkey_refused" }, 403);
+          const pending = await db.prepare("DELETE FROM staging_signins WHERE id = ? AND expires_at > ? RETURNING challenge")
+            .bind(field(body.id), Date.now()).first<{ challenge: string }>();
+          if (!pending) return denied();
+          const response = body.response as AuthenticationResponseJSON;
+          const credential = await db.prepare(`SELECT p.id, p.public_key AS publicKey, p.user_handle AS userHandle, p.counter, a.id AS owner
+            FROM approval_passkeys p JOIN staging_approvers a ON p.approver_id = a.id
+            WHERE p.id = ? AND p.revoked_at IS NULL AND a.revoked_at IS NULL`)
+            .bind(field(response?.id)).first<Credential & { owner: string }>();
+          if (!credential) return denied();
+          const verified = await verifyApprovalPasskey(response, { challenge: pending.challenge, origin, rpID,
+            userHandle: credential.userHandle, credential: { ...credential, publicKey: Uint8Array.from(base64url.decode(credential.publicKey)) } });
+          if (!verified) return denied();
+          const now = Date.now();
+          const token = newSessionToken();
+          const [updated] = await db.batch([
+            db.prepare(`UPDATE approval_passkeys SET counter = ? WHERE id = ? AND counter = ? AND revoked_at IS NULL
+              AND approver_id = ? AND EXISTS (SELECT 1 FROM staging_approvers WHERE id = ? AND revoked_at IS NULL)`)
+              .bind(verified.newCounter, credential.id, credential.counter, credential.owner, credential.owner),
+            db.prepare(`INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at)
+              SELECT ?, ?, ?, ? WHERE changes() = 1`).bind(keyHash(token), credential.owner, now, now + sessionSeconds * 1000),
+          ]);
+          return changed(updated) ? sessionResponse({ credentialId: credential.id }, token) : denied();
+        }
+        case "/staging/api/session/end": {
+          if (!session) return json({ error: "unauthorized" }, 401);
+          await db.prepare("UPDATE staging_sessions SET revoked_at = ? WHERE token_hash = ?").bind(Date.now(), session.token_hash).run();
+          return sessionResponse({ signedIn: false }, "");
         }
         case "/staging/api/approval/start": {
-          const credential = await db.prepare("SELECT id FROM approval_passkeys WHERE id = ? AND user_handle = ? AND revoked_at IS NULL")
-            .bind(field(body.credentialId), userHandle).first<{ id: string }>();
+          const credential = await db.prepare(`SELECT p.id FROM approval_passkeys p LEFT JOIN staging_approvers a ON a.id = p.approver_id
+            WHERE p.id = ? AND p.revoked_at IS NULL AND a.revoked_at IS NULL
+            AND (p.approver_id = ? OR (? IS NULL AND p.user_handle = ?))`)
+            .bind(field(body.credentialId), session?.id ?? null, session?.id ?? null, userHandle).first<{ id: string }>();
           if (!credential) return json({ error: "enroll_passkey_first" }, 409);
           const options = await generateAuthenticationOptions({
             rpID, allowCredentials: [{ id: credential.id }], userVerification: "required",
@@ -412,9 +504,11 @@ export default {
           const snapshot = await db.prepare(`SELECT c.nonce, c.action_hash AS actionHash, s.id AS proposalId, p.id, p.user_handle AS userHandle, p.public_key AS publicKey, p.counter
               FROM challenges c JOIN approval_passkeys p ON p.id = c.approval_credential_id
               LEFT JOIN staging_proposals s ON s.challenge_id = c.id
+              LEFT JOIN staging_approvers a ON a.id = p.approver_id
               WHERE c.id = ? AND c.status = 'pending' AND c.approval_audience = ?
-                AND c.expires_at > ? AND p.user_handle = ? AND p.revoked_at IS NULL`)
-            .bind(id, audience, Date.now(), userHandle).first<Credential & { nonce: string; actionHash: string; proposalId: string | null }>();
+                AND c.expires_at > ? AND p.revoked_at IS NULL AND a.revoked_at IS NULL
+                AND (p.approver_id = ? OR (? IS NULL AND p.user_handle = ?))`)
+            .bind(id, audience, Date.now(), session?.id ?? null, session?.id ?? null, userHandle).first<Credential & { nonce: string; actionHash: string; proposalId: string | null }>();
           if (!snapshot) return json({ error: "approval_unavailable" }, 409);
           const privateKey = await importJWK(JSON.parse(env.STAGING_SIGNING_JWK) as JWK, "Ed25519");
           if (privateKey instanceof Uint8Array || privateKey.type !== "private") return json({ error: "staging_unavailable" }, 503);
