@@ -64,7 +64,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
   let input = 0;
   let output = 0;
   const messages = [
-    { role: "system", content: "Use PulseGate for simulated payments. Request approval once. The status tool waits up to a minute for the person; call it again while it stays pending, and redeem only after approval. Use the supplied receipt placeholder. Report the outcome." },
+    { role: "system", content: "Use PulseGate for simulated payments. Request approval once. The status tool waits for the person for 20 polls, at least three seconds apart; call it again while it stays pending, and redeem only after approval. Use the supplied receipt placeholder. Report the outcome." },
     { role: "user", content: instruction },
   ];
   return Sentry.startSpan({
@@ -118,10 +118,10 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
               const reply = await mcp.callTool({ name, arguments: args }, { signal });
               if (reply.isError || !reply.structuredContent) return { status: "failed" };
               data = reply.structuredContent;
+              if (name === "get_approval_status" && data.receipt) receipts.set(args.id, data.receipt);
               if (name !== "get_approval_status" || data.status !== "pending" || poll >= statusPolls) break;
             }
             if (name === "get_approval_status") {
-              if (data.receipt) receipts.set(args.id, data.receipt);
               return { status: data.status, ...(receipts.has(args.id) && { receipt: placeholder }) };
             }
             if (name === "redeem_simulated_payment") {

@@ -82,7 +82,7 @@ test("one status call keeps polling while the approval is pending, up to the pol
   assert.deepEqual(waited.delays, Array(4).fill(3000));
   assert.match(waited.logs.join("\n"), /get_approval_status approved/);
 
-  const capped = await simulate({ steps: script.slice(0, 2), pending: Infinity });
+  const capped = await simulate({ steps: script.slice(0, 2), pending: statusPolls + 5 });
   assert.equal(capped.calls.filter(call => call.name === names[1]).length, statusPolls);
   assert.deepEqual(capped.delays, Array(statusPolls - 1).fill(3000));
   assert.match(capped.logs.join("\n"), /get_approval_status pending/);
