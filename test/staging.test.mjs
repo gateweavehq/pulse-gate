@@ -130,7 +130,7 @@ async function refused(response, status, code) {
   assert.equal(response.status, status);
   // Exact public error shape also checks every denial for leaked details or stack traces.
   const body = await response.json();
-  if (code === "invalid_rule") {
+  if (code === "invalid_rule" || code === "action_not_allowed") {
     assert.match(body.detail, /\S/);
     assert.deepEqual(body, { error: code, detail: body.detail });
   } else assert.deepEqual(body, { error: code });
@@ -385,14 +385,14 @@ const payment = { tool: "payments.send", args: { amountMinor: 1234, recipient: "
 test("agent key is independent of tester key and Origin", async t => {
   const { env, request, agent } = await setup(t);
   for (const key of [null, "z".repeat(40), env.STAGING_ACCESS_KEY]) {
-    await refused(await request("agent/pending", { key }), 401, "unauthorized");
+    await agentUnauthorized(await request("agent/pending", { key }));
   }
   assert.deepEqual(await ok(await agent("pending")), []);
   await refused(await request("proposal", { headerOrigin: null }), 401, "unauthorized");
   await refused(await request("proposal", { key: env.STAGING_AGENT_KEY }), 401, "unauthorized");
   for (const value of [undefined, "short"]) {
     env.STAGING_AGENT_KEY = value;
-    await refused(await agent("pending"), 401, "unauthorized");
+    await agentUnauthorized(await agent("pending"));
   }
 });
 
@@ -859,9 +859,9 @@ test("revoked agent keys return 401", async t => {
   const { key, id } = newAgent(sql, "executor");
   await ok(await request("agent/pending", { key }));
   const wrong = key.slice(0, -2) + (key.at(-2) === "a" ? "b" : "a") + key.at(-1);
-  await refused(await request("agent/pending", { key: wrong }), 401, "unauthorized");
+  await agentUnauthorized(await request("agent/pending", { key: wrong }));
   sql.prepare("UPDATE staging_agents SET revoked_at = 0 WHERE id = ?").run(id);
-  await refused(await request("agent/pending", { key }), 401, "unauthorized");
+  await agentUnauthorized(await request("agent/pending", { key }));
 });
 
 for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approver"]]) {
@@ -1074,9 +1074,93 @@ test("MCP caps streamed bodies at 16 KiB regardless of Content-Length", async t 
   }
 });
 
+async function agentUnauthorized(response) {
+  assert.equal(response.status, 401);
+  assert.equal(response.headers.get("WWW-Authenticate"), "Bearer");
+  assert.deepEqual(await response.json(), {
+    error: "unauthorized",
+    detail: "Send Authorization: Bearer <agent key>. Keys are issued per agent by the operator.",
+  });
+}
+
+test("agent authentication guidance is limited to agent API and MCP requests", async t => {
+  const { request } = await setup(t);
+  for (const route of ["agent/propose", "agent/status", "agent/redeem", "/mcp"]) {
+    for (const key of [null, "invalid"]) await agentUnauthorized(await request(route, { key }));
+  }
+  for (const route of ["approval/start", "session/end"]) {
+    const response = await request(route, { key: null });
+    assert.equal(response.headers.has("WWW-Authenticate"), false);
+    await refused(response, 401, "unauthorized");
+  }
+});
+
+test("proposal errors explain catalog rules without reflecting input over HTTP and MCP", async t => {
+  const { agent, env } = await setup(t);
+  const client = mcp(env, env.STAGING_AGENT_KEY);
+  const invalid = patch => ({ ...payment, args: { ...payment.args, ...patch } });
+  for (const [body, detail] of [
+    [{ ...payment, tool: "secret" }, "unknown action"],
+    [invalid({ recipient: "secret" }), "recipient must be an email address"],
+    [invalid({ amountMinor: 1000001 }), "amountMinor must be an integer from 1 to 1000000"],
+    [invalid({ currency: "secret" }), "currency must be EUR"],
+    [invalid({ secret: "extra" }), "unexpected action arguments"],
+    [{ ...payment, reason: "secret\n" }, "reason must be 1 to 200 characters without control characters"],
+  ]) {
+    const expected = { error: "action_not_allowed", detail };
+    const response = await agent("propose", body);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), expected);
+    const result = await client.tool("request_human_approval", { action: body.tool, args: body.args, reason: body.reason });
+    assert.deepEqual(result.structuredContent, expected);
+    assert.equal(result.content[0].text, "action_not_allowed: " + detail);
+    assert.equal(result.isError, true);
+  }
+  const result = await client.tool("request_payment_approval", { amountMinor: 1234, recipient: "secret" });
+  assert.equal(result.content[0].text, "action_not_allowed: recipient must be an email address");
+});
+
+test("MCP status peeks leave approved receipts unclaimed and respect ownership", async t => {
+  const context = await setup(t);
+  const { sql, env, request, seedPasskey } = context;
+  const owner = mcp(env, newAgent(sql, "owner").key);
+  const other = mcp(env, newAgent(sql, "other").key);
+  const { id, expiresAt } = (await owner.tool("request_human_approval", { action: payment.tool, args: payment.args })).structuredContent;
+  const peek = client => client.tool("get_approval_status", { id, claim: false });
+  assert.deepEqual((await peek(owner)).structuredContent, { status: "pending", expiresAt });
+  seedPasskey();
+  await finishProposal(context, await ok(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } })));
+  assert.deepEqual(await peek(other), { isError: true, content: [{ type: "text", text: "unavailable" }] });
+  assert.deepEqual((await peek(owner)).structuredContent, { status: "approved", expiresAt });
+  assert.equal(sql.prepare("SELECT token_taken_at FROM staging_proposals WHERE id = ?").get(id).token_taken_at, null);
+  assert.equal(typeof (await owner.tool("get_approval_status", { id })).structuredContent.receipt, "string");
+  assert.deepEqual((await owner.tool("get_approval_status", { id, claim: true })).structuredContent, { status: "approved" });
+});
+
+test("requireHuman bypasses a matching rule on HTTP and both MCP proposal tools", async t => {
+  const { policy, agent, propose, env } = await policyAccount(t);
+  await ok(await policy(limits));
+  const client = mcp(env, env.STAGING_AGENT_KEY);
+  const { amountMinor, recipient } = payment.args;
+  const forced = [
+    await propose({ ...payment, requireHuman: true }),
+    (await client.tool("request_payment_approval", { amountMinor, recipient, requireHuman: true })).structuredContent,
+    (await client.tool("request_human_approval", { action: payment.tool, args: payment.args, requireHuman: true })).structuredContent,
+  ];
+  for (const { id, digest } of forced) {
+    assert.equal((await ok(await agent("status", { id }))).status, "pending");
+    assert.equal(digest, await actionHash(payment.tool, payment.args));
+  }
+  assert.equal((await ok(await policy()))[0].usedMinor, 0);
+  const invalid = await agent("propose", { ...payment, requireHuman: "true" });
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).error, "action_not_allowed");
+  assert.equal((await propose()).autoApproved, true);
+});
+
 test("MCP advertises five tools and no resources", async t => {
   const { env } = await setup(t);
-  await refused(await mcp(env).post("tools/list", {}), 401, "unauthorized");
+  await agentUnauthorized(await mcp(env).post("tools/list", {}));
   const client = mcp(env, env.STAGING_AGENT_KEY);
   const init = await client.rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
   assert.ok(init.capabilities.tools);

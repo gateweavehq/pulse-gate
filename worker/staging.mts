@@ -1,7 +1,7 @@
 import { withSentry } from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
-import { autoApprovable, describeAction } from "./actions.mjs";
+import { autoApprovable, describeAction, validateAction } from "./actions.mjs";
 import { sandboxPayment } from "./stripe.mjs";
 import { serveMcp } from "./staging-mcp.mjs";
 import {
@@ -63,6 +63,15 @@ function presentation(p: Proposal) {
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
+}
+
+function agentUnauthorized() {
+  const response = json({
+    error: "unauthorized",
+    detail: "Send Authorization: Bearer <agent key>. Keys are issued per agent by the operator.",
+  }, 401);
+  response.headers.set("WWW-Authenticate", "Bearer");
+  return response;
 }
 
 function bearer(request: Request) {
@@ -401,16 +410,21 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
   switch (route) {
     case "propose": {
       const { tool, args } = body;
-      const view = describeAction(tool, args);
+      const refuse = (detail: string) => json({ error: "action_not_allowed", detail }, 400);
+      const { view, detail } = validateAction(tool, args);
+      if (!view || typeof tool !== "string") return refuse(detail ?? "unknown action");
+      if (body.requireHuman !== undefined && typeof body.requireHuman !== "boolean") return refuse("requireHuman must be a boolean");
       const reason = typeof body.reason === "string" ? body.reason.trim() : null;
-      if (!view || typeof tool !== "string" || (body.reason !== undefined &&
-          (!reason || reason.length > 200 || /\p{Cc}/u.test(body.reason as string)))) return json({ error: "action_not_allowed" }, 400);
+      if (body.reason !== undefined &&
+          (!reason || reason.length > 200 || /\p{Cc}/u.test(body.reason as string))) {
+        return refuse("reason must be 1 to 200 characters without control characters");
+      }
       const id = crypto.randomUUID();
       const digest = await actionHash(tool, args);
       const { summary, title, risk } = view;
       const now = Date.now();
       const fields = { id, digest, summary, title, risk, approvalUrl: approvalUrl(id), expiresAt: now + 300_000 };
-      if (autoApprovable(tool, args)) {
+      if (!body.requireHuman && autoApprovable(tool, args)) {
         const rule = await applyPolicy(env, agent.id, tool, args, reason, fields, now);
         if (rule) return json({ ...fields, status: "approved", autoApproved: true, rule });
       }
@@ -496,7 +510,7 @@ const handler = {
       if (url.pathname.startsWith("/agents/")) return await routeLive(request, env, url, legacy ? "staging/agents" : "agents");
       if (url.pathname === "/mcp") {
         const agent = url.origin === env.STAGING_ORIGIN && await agentFrom(request, env);
-        if (!agent) return json({ error: "unauthorized" }, 401);
+        if (!agent) return agentUnauthorized();
         if (request.body) {
           const bytes = await boundedBody(request);
           if (bytes instanceof Response) return bytes;
@@ -520,11 +534,10 @@ const handler = {
         return await (url.pathname === "/api/history" ? history(env.DB) : listRules(env.DB, session));
       }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
-      if (url.origin !== env.STAGING_ORIGIN) return json({ error: "unauthorized" }, 401);
       const agentRoute = url.pathname.startsWith("/api/agent/");
-      const agent = agentRoute ? await agentFrom(request, env) : null;
-      if (agentRoute && !agent) return json({ error: "unauthorized" }, 401);
-      if (!agentRoute && request.headers.get("origin") !== env.STAGING_ORIGIN) return json({ error: "unauthorized" }, 401);
+      const agent = agentRoute && url.origin === env.STAGING_ORIGIN ? await agentFrom(request, env) : null;
+      if (agentRoute && !agent) return agentUnauthorized();
+      if (!agentRoute && (url.origin !== env.STAGING_ORIGIN || request.headers.get("origin") !== env.STAGING_ORIGIN)) return json({ error: "unauthorized" }, 401);
       const ceremony = ["/api/enroll/start", "/api/enroll/finish",
         "/api/session/start", "/api/session/finish"].includes(url.pathname);
       if (ceremony && env.CEREMONY_LIMITER) {
