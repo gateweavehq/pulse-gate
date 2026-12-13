@@ -155,4 +155,22 @@ node demo-agent.mjs --staging --key-file "$key_dir/executor.key" --amount 12.34 
 
 Configure an MCP client for Streamable HTTP at `https://pulse-staging.gateweave.com/mcp` with an `Authorization: Bearer <executor key>` header. The status tool claims an approved receipt once. Pass it straight to the executor.
 
+For Claude Code, keep the key in an environment variable instead of the command line. Put a `.mcp.json` like this one in the project root. Claude Code expands `${PULSEGATE_EXECUTOR_KEY}` when it starts, so the key never lands in the file:
+
+```json
+{
+  "mcpServers": {
+    "pulsegate": {
+      "type": "http",
+      "url": "https://pulse-staging.gateweave.com/mcp",
+      "headers": { "Authorization": "Bearer ${PULSEGATE_EXECUTOR_KEY}" }
+    }
+  }
+}
+```
+
+Start Claude Code with the variable set from the executor key file and shell tracing off (no `set -x`), for example `PULSEGATE_EXECUTOR_KEY="$(cat "$key_dir/executor.key")" claude`. Use a name of its own rather than `PULSEGATE_AGENT_KEY`, which the companion reads with the approver key. On first start, Claude Code asks you to approve the project server. Approve it, then check the connection with `/mcp`: the server lists exactly `request_payment_approval`, `get_approval_status` and `redeem_simulated_payment`.
+
+The MCP Inspector CLI can also smoke-test the server without an agent. Use the same URL, `--transport http` and `--method tools/list`. Its `--header` takes the real `Authorization: Bearer <key>` value, which shows in the process list. Run it only on your own machine, and pass the key from the file in a command substitution, never typed out.
+
 For optional push, set `STAGING_VAPID_PRIVATE_JWK` with `wrangler secret put STAGING_VAPID_PRIVATE_JWK --config "$config"`. Supply a JSON EC private JWK with `kty` equal to `EC`, `crv` equal to `P-256`, and base64url-encoded 32-byte `x`, `y` and `d` values. Keep this key stable across deploys. Omitting the secret disables push. iOS requires a Home Screen web app on 16.4 or later.
