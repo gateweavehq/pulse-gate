@@ -260,57 +260,103 @@ async function redeem(env: Env, token: string, digest: string) {
 const maxPayment = 10_000;
 const maxDaily = 50_000;
 const day = 86_400_000;
+const maxEmails = 50;
+const labels = new Map([
+  ["payments.send", "Payments"],
+  ["payments.refund", "Refunds"],
+  ["email.send", "Single-recipient emails"],
+]);
+
+function ruleProblem(action: string, max: unknown, daily: unknown) {
+  const valid = (n: unknown, limit: number): n is number =>
+    typeof n === "number" && Number.isInteger(n) && n > 0 && n <= limit;
+  if (!labels.has(action)) return "This action always requires approval";
+  if (action === "email.send") {
+    if (max !== null) return "Emails cannot have a payment limit";
+    if (!valid(daily, maxEmails)) return "Set a daily limit of 1 to 50 emails";
+  } else {
+    if (!valid(max, maxPayment)) return "Set a per-request limit from €0.01 to €100";
+    if (!valid(daily, maxDaily)) return "Set a daily limit from €0.01 to €500";
+    if (daily < max) return "Daily limit is lower than the per-request limit";
+  }
+}
+
+// Only the row visible to the owner can approve, even with legacy duplicates.
+const newest = `r.rowid = (SELECT s.rowid FROM staging_policy_rules s
+  WHERE s.approver_id = r.approver_id AND s.action = r.action AND s.agent_id IS r.agent_id
+    AND s.revoked_at IS NULL ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1)`;
+
+// For email.send, daily_limit_minor stores an email count instead of cents.
 // Corrupt historical amounts exhaust the allowance instead of silently freeing it.
 const usage = `(SELECT coalesce(sum(CASE
-    WHEN p.tool = 'email.send' THEN 0
+    WHEN r.action = 'email.send' THEN 1
     WHEN json_valid(p.args_json) THEN CASE WHEN json_type(p.args_json, '$.amountMinor') = 'integer'
       AND json_extract(p.args_json, '$.amountMinor') BETWEEN 1 AND ${maxPayment}
       THEN json_extract(p.args_json, '$.amountMinor') ELSE ${maxDaily} END
     ELSE ${maxDaily} END), 0)
   FROM staging_proposals p WHERE p.decided_by = 'policy:' || r.id
-    AND p.status IN ('approved', 'redeemed') AND p.decided_at > ?)`;
+    AND p.tool = r.action AND p.status IN ('approved', 'redeemed') AND p.decided_at > ?)`;
 
 async function listRules(db: Env["DB"], session: Session) {
   const { results } = await db.prepare(`SELECT id, action, max_amount_minor AS maxAmountMinor,
-    daily_limit_minor AS dailyLimitMinor, agent_id AS agentId, ${usage} AS usedMinor
-    FROM staging_policy_rules r WHERE approver_id = ? AND revoked_at IS NULL ORDER BY created_at DESC`)
-    .bind(Date.now() - day, session.id).all();
-  return json(results);
+    daily_limit_minor AS dailyLimitMinor, agent_id AS agentId, ${usage} AS used
+    FROM staging_policy_rules r WHERE approver_id = ? AND revoked_at IS NULL AND ${newest}
+    ORDER BY created_at DESC, rowid DESC`)
+    .bind(Date.now() - day, session.id).all<{
+      id: string; action: string; agentId: string | null; maxAmountMinor: number | null;
+      dailyLimitMinor: number | null; used: number;
+    }>();
+  return json(results.map(({ used, ...rule }) => {
+    const problem = ruleProblem(rule.action, rule.maxAmountMinor, rule.dailyLimitMinor);
+    return { ...rule, label: labels.get(rule.action) ?? "Unsupported rule", valid: !problem, problem,
+      ...(rule.action === "email.send" ? { usedCount: used } : { usedMinor: used }) };
+  }));
 }
 
 async function changeRule(db: Env["DB"], session: Session, body: Record<string, unknown>) {
   const now = Date.now();
+  const scope = "approver_id = ? AND action = ? AND agent_id IS ? AND revoked_at IS NULL";
   if ("revoke" in body) {
+    // Retire hidden duplicates too, but never revoke a replacement via a stale id.
     const result = await db.prepare(`UPDATE staging_policy_rules SET revoked_at = ?
-      WHERE id = ? AND approver_id = ? AND revoked_at IS NULL`).bind(now, field(body.revoke), session.id).run();
-    return changed(result) ? json({ revoked: true }) : json({ error: "not_found" }, 404);
+      WHERE approver_id = ? AND revoked_at IS NULL AND (action, agent_id) IS
+        (SELECT action, agent_id FROM staging_policy_rules
+          WHERE id = ? AND approver_id = ? AND revoked_at IS NULL)`)
+      .bind(now, session.id, field(body.revoke), session.id).run();
+    return result.meta.changes > 0 ? json({ revoked: true }) : json({ error: "not_found" }, 404);
   }
   if (session.created_at > now || now - session.created_at > 600_000) return json({ error: "step_up_required" }, 403);
   const { action, agentId = null, maxAmountMinor: max = null, dailyLimitMinor: daily = null } = body;
-  const valid = (n: unknown, limit: number): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= limit;
-  if ((action !== "payments.send" && action !== "payments.refund" && action !== "email.send") ||
-      (agentId !== null && (typeof agentId !== "string" || !field(agentId).trim())) ||
-      (action === "email.send" ? max !== null || daily !== null : !valid(max, maxPayment) || !valid(daily, maxDaily))) {
-    return json({ error: "invalid_rule" }, 400);
+  if (agentId !== null && (typeof agentId !== "string" || !field(agentId).trim())) {
+    return json({ error: "invalid_rule", detail: "Enter a valid agent ID" }, 400);
   }
+  const kind = field(action);
+  const detail = ruleProblem(kind, max, daily);
+  if (detail) return json({ error: "invalid_rule", detail }, 400);
   const id = crypto.randomUUID();
-  const result = await db.prepare(`INSERT INTO staging_policy_rules
-    (id, approver_id, action, max_amount_minor, daily_limit_minor, agent_id, created_at)
-    SELECT ?, ?, ?, ?, ?, ?, ? WHERE
-      (SELECT count(*) FROM staging_policy_rules WHERE approver_id = ? AND revoked_at IS NULL) < 10`)
-    .bind(id, session.id, action, max as number | null, daily as number | null, agentId, now, session.id).run();
+  const key = [session.id, kind, agentId];
+  const [, result] = await db.batch([
+    db.prepare(`UPDATE staging_policy_rules SET revoked_at = ? WHERE ${scope}`).bind(now, ...key),
+    db.prepare(`INSERT INTO staging_policy_rules
+      (id, approver_id, action, max_amount_minor, daily_limit_minor, agent_id, created_at)
+      SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM staging_policy_rules WHERE ${scope})
+        AND (SELECT count(*) FROM staging_policy_rules WHERE approver_id = ? AND revoked_at IS NULL) < 10`)
+      .bind(id, session.id, kind, max as number | null, daily as number, agentId, now, ...key, session.id),
+  ]);
   return changed(result) ? json({ id }) : json({ error: "too_many_rules" }, 409);
 }
 
 async function applyPolicy(env: Env, agent: string, tool: string, args: unknown, reason: string | null,
   p: { id: string; digest: string; summary: string; expiresAt: number }, now: number) {
-  const amount = tool === "email.send" ? 0 : (args as { amountMinor: number }).amountMinor;
+  const amount = tool === "email.send" ? 1 : (args as { amountMinor: number }).amountMinor;
   // Re-evaluate the entire predicate inside the write, including any concurrent spend.
   const eligible = `FROM staging_policy_rules r JOIN staging_approvers a ON a.id = r.approver_id
     WHERE a.revoked_at IS NULL AND r.revoked_at IS NULL AND r.action = ? AND (r.agent_id IS NULL OR r.agent_id = ?)
-    AND ((r.action = 'email.send' AND r.max_amount_minor IS NULL AND r.daily_limit_minor IS NULL)
+    AND ${newest}
+    AND ((r.action = 'email.send' AND r.max_amount_minor IS NULL AND r.daily_limit_minor BETWEEN 1 AND ${maxEmails})
       OR (r.action <> 'email.send' AND r.max_amount_minor BETWEEN ? AND ${maxPayment}
-        AND r.daily_limit_minor BETWEEN 1 AND ${maxDaily} AND ${usage} + ? <= r.daily_limit_minor))`;
+        AND r.daily_limit_minor BETWEEN r.max_amount_minor AND ${maxDaily}))
+    AND ${usage} + ? <= r.daily_limit_minor`;
   const params = [tool, agent, amount, now - day, amount];
   const db = env.DB;
   const rule = await db.prepare(`SELECT r.id, r.approver_id, r.max_amount_minor AS maxAmountMinor ${eligible}
@@ -342,7 +388,7 @@ async function history(db: Env["DB"]) {
   return json(results.map(p => {
     const view = presentation(p);
     const decidedBy = p.status === "expired" || p.status === "rejected" ? p.status :
-      p.decided_by?.startsWith("policy:") ? "automatic rule" : "you";
+      p.decided_by?.startsWith("policy:") ? `Automatic: ${labels.get(p.tool) ?? "Approval"} rule` : "you";
     return { id: p.id, title: view?.title ?? "Unknown action", summary: view?.summary ?? "", risk: view?.risk ?? "high",
       status: p.status, decidedBy, decidedAt: p.decidedAt, agentId: p.agentId };
   }));

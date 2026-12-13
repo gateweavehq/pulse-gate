@@ -59,7 +59,8 @@ for (const decision of ["approve", "reject"]) {
     const event = { preventDefault() {} };
     await new Promise(resolve => setImmediate(resolve));
     assert.match(node("summary").textContent, /€12.34/);
-    assert.match(node("details").textContent, /payments.send[\s\S]*"amountMinor": 1234/);
+    assert.match(node("details").textContent, /Send a payment[\s\S]*"amountMinor": 1234/);
+    assert.doesNotMatch(node("details").textContent, /payments\.send/);
     assert.equal(node("consequences").textContent, "€12.34 will be sent to vendor@gateweave.com. Test only — no money moves.");
     assert.equal(node("facts").children[1].textContent, "<img>");
     assert.match(node("summary").textContent, /<img>/);
@@ -637,8 +638,11 @@ for (const retryFails of [false, true]) {
         if (path === "/api/pending") return Response.json([]);
         if (path === "/api/session/start") return Response.json({ id: "signin", options: {} });
         if (path === "/api/session/finish") return Response.json({ credentialId: "registered" });
-        if (path === "/api/history") return Response.json([{ title: "<script>", summary: "<img>", decidedBy: "you", decidedAt: 1 }]);
-        if (init.method === "GET") return Response.json([{ action: "email.send", id: "rule", agentId: "<img>" }]);
+        if (path === "/api/history") return Response.json([{ title: "<script>", summary: "<img>", decidedBy: "Automatic: Payments rule", decidedAt: 1 }]);
+        if (init.method === "GET") return Response.json([
+          { action: "payments.refund", id: "refund", valid: false, problem: "Daily limit is lower than the per-request limit", maxAmountMinor: 3000, dailyLimitMinor: 1000 },
+          { action: "email.send", id: "rule", agentId: "<img>", valid: true, dailyLimitMinor: 5, usedCount: 2 },
+        ]);
         writes.push(JSON.parse(init.body));
         if (!writes.at(-1).revoke && (writes.length === 1 || retryFails)) return Response.json({ error: "step_up_required" }, { status: 403 });
         return Response.json({});
@@ -647,19 +651,56 @@ for (const retryFails of [false, true]) {
     vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(node("preferences").hidden, false);
-    assert.equal(node("rules").children[0].children[1].textContent, "<img>");
+    const rows = node("rules").children;
+    assert.deepEqual(rows.map(row => row.children[0].textContent), ["Payments", "Refunds", "Single-recipient emails", "Single-recipient emails"]);
+    assert.equal(rows[0].children[1].textContent, "Off: always asks you");
+    assert.equal(rows[1].children[1].textContent, "Needs fixing: daily limit is lower than the per-request limit");
+    assert.equal(rows[3].children[1].textContent, "Up to 5 emails a day: 2 sent today");
+    assert.equal(rows[3].children[2].textContent, "Only for agent <img>");
+    assert.doesNotMatch(JSON.stringify(rows), /payments\.|email\.send/);
     node("history").open = true;
     await node("history").toggle();
     assert.equal(node("decisions").children[0].children[0].textContent, "<script>");
     assert.equal(node("decisions").children[0].children[1].textContent, "<img>");
-    node("rule-action").value = "payments.send";
+    assert.match(node("decisions").children[0].children[2].textContent, /Automatic: Payments rule/);
+    rows[1].children[2].children[0].click();
+    assert.equal(node("maximum").value, "30");
+    assert.equal(node("daily").value, "10");
+    assert.equal(node("save-rule").disabled, true);
+    assert.match(node("rule-error").textContent, /at least/);
+    rows[3].children[3].children[0].click();
+    node("presets").children[1].click();
+    assert.equal(node("daily").value, "20");
+    node("daily").value = "51";
+    node("rule-form").input();
+    assert.equal(node("save-rule").disabled, true);
+    rows[0].children[2].children[0].click();
+    node("presets").children[0].click();
+    assert.deepEqual([node("maximum").value, node("daily").value], ["10", "50"]);
+    node("presets").children[1].click();
+    assert.deepEqual([node("maximum").value, node("daily").value], ["30", "100"]);
+    assert.equal(node("save-rule").disabled, false);
+    for (const [each, day] of [["30","10"], ["101","200"], ["10","501"]]) {
+      node("maximum").value = each;
+      node("daily").value = day;
+      node("rule-form").input();
+      assert.equal(node("save-rule").disabled, true);
+    }
     node("maximum").value = "1.23";
     node("daily").value = "5";
     await node("rule-form").submit({ preventDefault() {} });
     assert.equal(prompts, 1);
     const rule = { action: "payments.send", maxAmountMinor: 123, dailyLimitMinor: 500 };
     assert.deepEqual(writes, [rule, rule]);
-    await node("rules").children[0].children.at(-1).click();
+    assert.equal(node("daily").value, "5");
+    assert.equal(node("maximum").value, "1.23");
+    const off = node("rules").children[3].children[3].children[1];
+    assert.equal(off.textContent, "Turn off");
+    await off.click();
     assert.deepEqual(writes.at(-1), { revoke: "rule" });
+    node("rules").children[3].children[3].children[0].click();
+    node("presets").children[2].click();
+    await node("rule-form").submit({ preventDefault() {} });
+    assert.deepEqual(writes.at(-1), { action: "email.send", agentId: "<img>", dailyLimitMinor: 50 });
   });
 }
