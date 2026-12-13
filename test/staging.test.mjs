@@ -1351,3 +1351,42 @@ test("only the challenge owner can abandon, and another browser can approve the 
     body: { id: replacement.id, response: fixture.withVerification.response } })), { approved: true });
   assert.deepEqual(publications.map(p => p.state.status), ["pending", "approved"]);
 });
+
+test("traced MCP tool continues the incoming trace and excludes payment arguments and results", async t => {
+  const { env, background } = await setup(t);
+  const dsn = new URL("/1", "https://telemetry.invalid");
+  dsn.username = "fixture";
+  env.SENTRY_DSN = dsn.href;
+  const envelopes = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new URL(url).origin, dsn.origin);
+    envelopes.push(await new Response(init.body).text());
+    return new Response("{}");
+  });
+  const trace = "1".repeat(32);
+  const parent = "2".repeat(16);
+  const args = { amountMinor: 1234, recipient: "private@example.com" };
+  const response = await staging.fetch(new Request(origin + "/mcp", {
+    method: "POST", headers: {
+      Accept: "application/json, text/event-stream", "Content-Type": "application/json",
+      Authorization: "Bearer " + env.STAGING_AGENT_KEY, "sentry-trace": trace + "-" + parent + "-1",
+      baggage: "sentry-trace_id=" + trace, "MCP-Protocol-Version": "2025-11-25",
+    }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "request_payment_approval", arguments: args } }),
+  }), env, { waitUntil(promise) { background.push(promise); } });
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  const message = JSON.parse(body.startsWith("{") ? body : body.match(/^data: (.+)$/m)[1]);
+  assert.ok(message.result.structuredContent?.id);
+  await Promise.all(background);
+  const spans = envelopes.flatMap(envelope => envelope.trim().split("\n").flatMap(line => JSON.parse(line).items ?? []));
+  const tool = spans.find(span => span.attributes["mcp.method.name"]?.value === "tools/call");
+  assert.ok(tool, "missing MCP tools/call span");
+  assert.equal(tool.trace_id, trace);
+  assert.ok(spans.some(span => span.parent_span_id === parent && span.trace_id === trace));
+  for (const key of Object.keys(tool.attributes)) assert.doesNotMatch(key, /arguments|call\.result/);
+  const sent = envelopes.join("");
+  for (const value of [args.recipient, env.STAGING_AGENT_KEY, message.result.structuredContent.id]) {
+    assert.ok(!sent.includes(value));
+  }
+});

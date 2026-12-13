@@ -1,3 +1,4 @@
+import { withSentry } from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
 import { serveMcp } from "./staging-mcp.mjs";
@@ -24,6 +25,7 @@ interface Statement {
 }
 interface WriteResult { success: boolean; meta: { changes: number } }
 interface Env {
+  SENTRY_DSN?: string;
   CEREMONY_LIMITER?: RateLimit;
   Approver: DurableObjectNamespace<Approver>;
   ApprovalLive: DurableObjectNamespace<ApprovalLive>;
@@ -322,7 +324,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
   }
 }
 
-export default {
+const handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     // Migration aliases: remove after clients move. Old companions validate the legacy approval link.
@@ -350,7 +352,7 @@ export default {
           if (bytes instanceof Response) return bytes;
           request = new Request(request, { body: bytes });
         }
-        return await serveMcp(request, agent.id, (route, body) => agentOperation(env, ctx, agent, route, body, pagePath, true));
+        return await serveMcp(request, agent.id, (route, body) => agentOperation(env, ctx, agent, route, body, pagePath, true), !!env.SENTRY_DSN?.trim());
       }
       if (!url.pathname.startsWith("/api/")) return json({ error: "not_found" }, 404);
       if (request.method === "GET" && url.pathname === "/api/push/key" && url.origin === env.STAGING_ORIGIN) {
@@ -617,5 +619,21 @@ export default {
       if (error instanceof SyntaxError) return json({ error: "invalid_request" }, 400);
       return json({ error: "staging_unavailable" }, 503);
     }
+  },
+};
+
+const traced = withSentry((env: Env) => ({
+  dsn: env.SENTRY_DSN,
+  environment: "staging",
+  tracesSampleRate: 1.0,
+  dataCollection: {
+    userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false,
+    databaseQueryData: false, stackFrameVariables: false,
+  },
+}), { ...handler });
+
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    return (env.SENTRY_DSN?.trim() ? traced : handler).fetch(request, env, ctx);
   },
 };

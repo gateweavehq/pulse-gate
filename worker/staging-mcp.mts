@@ -1,12 +1,14 @@
+import { wrapMcpServerWithSentry } from "@sentry/cloudflare";
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 
 type Operation = (route: "propose" | "status" | "redeem", body: Record<string, unknown>) => Promise<Response>;
 
-export function serveMcp(request: Request, agentId: string, operation: Operation) {
+export function serveMcp(request: Request, agentId: string, operation: Operation, tracing: boolean) {
   const handler = createMcpHandler(() => {
     const server = new McpServer({ name: "pulsegate-staging", version: "1.0.0" });
+    if (tracing) wrapMcpServerWithSentry(server, { recordInputs: false, recordOutputs: false });
     const id = z.string().max(2048);
     async function call(route: Parameters<Operation>[0], body: Record<string, unknown>, text: string) {
       const failure = (message: string) => ({ isError: true, content: [{ type: "text" as const, text: message }] });
