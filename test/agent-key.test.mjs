@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
+
+test("key parser validates base32 ids and canonical 32-byte secrets", () => {
+  const id = "abcdef234567";
+  const secret = randomBytes(32).toString("base64url");
+  const key = `pgk_${id}_${secret}`;
+  assert.equal(agentKeyId(key), id);
+  for (const value of [key.toUpperCase(), key.slice(1), key.slice(0, -1), key + "=", key.replace(id, id + "a"),
+    key.replace(id, id.replace("a", "1")), key.slice(0, -1) + "B"]) {
+    assert.equal(agentKeyId(value), undefined);
+  }
+  const hash = createHash("sha256").update(key).digest("hex");
+  assert.equal(keyHash(key), hash);
+  assert.ok(matchesHash(key, hash));
+  assert.equal(matchesHash(key + "x", hash), false);
+  assert.equal(matchesHash(key, hash.slice(1)), false);
+});
+
+test("key script writes a private file and prints only the hashed INSERT", t => {
+  const dir = mkdtempSync(join(tmpdir(), "pulsegate-key-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "executor.key");
+  const name = "executor's key";
+  const run = () => spawnSync(process.execPath, ["scripts/agent-key.mjs", name, "--out", path], { encoding: "utf8" });
+  const result = run();
+  assert.equal(result.status, 0);
+  const key = readFileSync(path, "utf8");
+  const id = agentKeyId(key);
+  assert.ok(id);
+  assert.equal(Buffer.from(key.slice(17), "base64url").length, 32);
+  if (process.platform !== "win32") assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.ok(!result.stdout.includes(key));
+  assert.ok(!result.stderr.length);
+  assert.ok(/^INSERT INTO staging_agents [^\n]+;\n$/.test(result.stdout));
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE staging_proposals (id TEXT)");
+  db.exec(readFileSync("migrations/0007_staging_agents.sql", "utf8"));
+  db.exec(result.stdout);
+  const row = db.prepare("SELECT * FROM staging_agents").get();
+  assert.equal(row.name, name);
+  assert.equal(row.id, id);
+  assert.equal(row.key_hash, keyHash(key));
+  assert.equal(row.revoked_at, null);
+  assert.notEqual(run().status, 0);
+  assert.ok(readFileSync(path, "utf8") === key);
+});

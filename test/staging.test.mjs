@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -32,7 +32,7 @@ async function setup(t) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents"]) {
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
   total = sql.prepare("SELECT total_changes() AS n");
@@ -359,15 +359,19 @@ test("only an expired pending challenge can be replaced and rejection publishes 
 
 async function approveProposal(t, beforeFinish) {
   const context = await startProposal(t);
-  const { sql, request, challenge } = context;
+  const { challenge } = context;
   beforeFinish?.(context);
+  await finishProposal(context, challenge);
+  return context;
+}
+
+async function finishProposal({ sql, request }, challenge) {
   const fixtureAssertion = fixture.withVerification;
   sql.prepare("UPDATE challenges SET nonce = ? WHERE id = ?").run(fixtureAssertion.challenge, challenge.id);
   const assertion = structuredClone(fixtureAssertion.response);
   assertion.response.userHandle = userHandle;
   assert.deepEqual(await ok(await request("approval/finish", { body: { id: challenge.id, response: assertion } })),
     { approved: true });
-  return context;
 }
 
 test("finish verifies the stored proposal digest", async t => {
@@ -426,7 +430,7 @@ test("socket requires the agent key and an existing proposal", async t => {
     origin + "/staging/agents/approval-live/" + name,
     { headers: { ...(upgrade && { Upgrade: "websocket" }), ...(key && { Authorization: "Bearer " + key }) } }), env);
   for (const key of [undefined, "x".repeat(40)]) await refused(await connect(id, key), 401, "unauthorized");
-  await refused(await connect("missing", env.STAGING_AGENT_KEY), 404, "not_found");
+  await refused(await connect("missing", env.STAGING_AGENT_KEY), 404, "unavailable");
   await refused(await connect(id, env.STAGING_AGENT_KEY, false), 404, "not_found");
   await refused(await connect(id + "/extra", env.STAGING_AGENT_KEY), 404, "not_found");
   assert.equal(await (await connect(id, env.STAGING_AGENT_KEY)).text(), "connected");
@@ -624,4 +628,148 @@ test("push failure preserves the propose response", async t => {
   const proposal = await ok(await agent("propose", payment));
   assert.ok(proposal.id);
   await Promise.all(background);
+});
+
+function newAgent(sql, name) {
+  const id = Array.from(randomBytes(12), b => "abcdefghijklmnopqrstuvwxyz234567"[b & 31]).join("");
+  const key = `pgk_${id}_${randomBytes(32).toString("base64url")}`;
+  sql.prepare("INSERT INTO staging_agents (id, name, key_hash, created_at) VALUES (?, ?, ?, ?)")
+    .run(id, name, createHash("sha256").update(key).digest("hex"), Date.now());
+  return { key, id };
+}
+
+test("revoked agent keys return 401", async t => {
+  const { sql, request } = await setup(t);
+  const { key, id } = newAgent(sql, "executor");
+  await ok(await request("agent/pending", { key }));
+  const wrong = key.slice(0, -2) + (key.at(-2) === "a" ? "b" : "a") + key.at(-1);
+  await refused(await request("agent/pending", { key: wrong }), 401, "unauthorized");
+  sql.prepare("UPDATE staging_agents SET revoked_at = 0 WHERE id = ?").run(id);
+  await refused(await request("agent/pending", { key }), 401, "unauthorized");
+});
+
+test("approvers can observe foreign proposals but only owners can claim or redeem", async t => {
+  const context = await setup(t);
+  const { sql, env, request, seedPasskey } = context;
+  const owner = newAgent(sql, "executor");
+  const other = newAgent(sql, "Companion");
+  const companion = newAgent(sql, "companion");
+  const post = (key, route, body) => request("agent/" + route, { key, body });
+  const connect = (key, route) => staging.fetch(new Request(origin + "/staging/agents/" + route,
+    { headers: { Upgrade: "websocket", Authorization: "Bearer " + key } }), env);
+  const proposal = await ok(await post(owner.key, "propose", payment));
+  const { id, expiresAt } = proposal;
+  assert.deepEqual(await ok(await post(other.key, "pending")), []);
+  assert.equal((await ok(await post(owner.key, "pending")))[0].id, id);
+  await refused(await connect(other.key, "approval-live/" + id), 404, "unavailable");
+  await refused(await connect(other.key, "approver/staging"), 404, "not_found");
+  const approvers = [companion.key, env.STAGING_AGENT_KEY];
+  for (const key of approvers) {
+    assert.equal(await (await connect(key, "approver/staging")).text(), "connected");
+    assert.equal(await (await connect(key, "approval-live/" + id)).text(), "connected");
+    await refused(await connect(key, "approval-live/missing"), 404, "unavailable");
+    assert.deepEqual(await ok(await post(key, "pending")), [{ ...proposal, ...payment }]);
+    assert.deepEqual(await ok(await post(key, "status", { id, observeOnly: true })), { status: "pending", expiresAt });
+  }
+  assert.equal(await (await connect(owner.key, "approval-live/" + id)).text(), "connected");
+  seedPasskey();
+  await finishProposal(context, await ok(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } })));
+  for (const target of [id, "missing"]) {
+    for (const observeOnly of [true, false]) {
+      await refused(await post(other.key, "status", { id: target, observeOnly }), 404, "unavailable");
+    }
+  }
+  for (const key of approvers) {
+    assert.deepEqual(await ok(await post(key, "status", { id, observeOnly: true })), { status: "approved", expiresAt });
+    for (const target of [id, "missing"]) {
+      await refused(await post(key, "status", { id: target }), 404, "unavailable");
+    }
+  }
+  const { token } = await ok(await post(owner.key, "status", { id }));
+  for (const target of [id, "missing"]) {
+    for (const key of [other.key, ...approvers]) {
+      await refused(await post(key, "redeem", { ...payment, id: target, token, observeOnly: true }), 404, "unavailable");
+    }
+  }
+  assert.deepEqual(await ok(await post(owner.key, "redeem", { ...payment, id, token })), { simulated: true });
+});
+
+test("NULL proposal owners belong to legacy", async t => {
+  const { sql, agent, request, id } = await approveProposal(t);
+  sql.prepare("UPDATE staging_proposals SET agent_id = NULL WHERE id = ?").run(id);
+  await refused(await request("agent/status", { body: { id }, key: newAgent(sql, "other").key }), 404, "unavailable");
+  const { token } = await ok(await agent("status", { id }));
+  assert.deepEqual(await ok(await agent("redeem", { ...payment, token, id })), { simulated: true });
+});
+
+function mcp(env, key) {
+  let sequence = 0;
+  async function post(method, params) {
+    return staging.fetch(new Request(origin + "/staging/mcp", {
+      method: "POST", headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2025-11-25", ...(key && { Authorization: "Bearer " + key }) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++sequence, method, params }),
+    }), env, {});
+  }
+  async function rpc(method, params) {
+    const response = await post(method, params);
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    const message = JSON.parse(text.startsWith("{") ? text : text.match(/^data: (.+)$/m)[1]);
+    assert.equal(message.error, undefined);
+    return message.result;
+  }
+  return { post, rpc, tool: (name, args) => rpc("tools/call", { name, arguments: args }) };
+}
+
+test("MCP advertises exactly three tools and no resources", async t => {
+  const { env } = await setup(t);
+  await refused(await mcp(env).post("tools/list", {}), 401, "unauthorized");
+  const client = mcp(env, env.STAGING_AGENT_KEY);
+  const init = await client.rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+  assert.ok(init.capabilities.tools);
+  assert.equal(init.capabilities.resources, undefined);
+  const { tools } = await client.rpc("tools/list", {});
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ["get_approval_status", "redeem_simulated_payment", "request_payment_approval"]);
+  env.STAGING_ENABLED = "false";
+  await refused(await client.post("tools/list", {}), 404, "not_found");
+});
+
+test("MCP payment tools isolate callers, claim once and redeem once", async t => {
+  const context = await setup(t);
+  const { env, sql, request, seedPasskey } = context;
+  const a = newAgent(sql, "executor");
+  const owner = mcp(env, a.key);
+  const other = mcp(env, newAgent(sql, "other").key);
+  const companion = mcp(env, newAgent(sql, "companion").key);
+  const { amountMinor, recipient } = payment.args;
+  for (const args of [{ amountMinor: 0, recipient }, { amountMinor, recipient: "invalid" }]) {
+    assert.equal((await owner.tool("request_payment_approval", args)).isError, true);
+  }
+  const proposal = await owner.tool("request_payment_approval", { amountMinor, recipient });
+  assert.equal(proposal.content[0].type, "text");
+  const { id } = proposal.structuredContent;
+  assert.deepEqual(Object.keys(proposal.structuredContent).sort(), ["approvalUrl", "digest", "expiresAt", "id", "summary"]);
+  assert.equal(sql.prepare("SELECT agent_id FROM staging_proposals WHERE id = ?").get(id).agent_id, a.id);
+  seedPasskey();
+  await finishProposal(context, await ok(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } })));
+  for (const [tool, args] of [["get_approval_status", {}], ["redeem_simulated_payment", { receipt: "unused" }]]) {
+    for (const client of [other, companion]) {
+      const denied = await client.tool(tool, { ...args, id });
+      assert.deepEqual(denied, { isError: true, content: [{ type: "text", text: "unavailable" }] });
+      assert.deepEqual(denied, await client.tool(tool, { ...args, id: "missing" }));
+    }
+  }
+  const claim = () => owner.tool("get_approval_status", { id });
+  const { receipt, status } = (await claim()).structuredContent;
+  assert.equal(status, "approved");
+  assert.equal(typeof receipt, "string");
+  assert.deepEqual((await claim()).structuredContent, { status: "approved" });
+  const redeem = () => owner.tool("redeem_simulated_payment", { id, receipt });
+  // Changing stored arguments must invalidate the signed digest at the executor.
+  sql.prepare("UPDATE staging_proposals SET args_json = ? WHERE id = ?").run(JSON.stringify({ ...payment.args, amountMinor: 1 }), id);
+  assert.equal((await redeem()).isError, true);
+  sql.prepare("UPDATE staging_proposals SET args_json = ? WHERE id = ?").run(JSON.stringify(payment.args), id);
+  assert.deepEqual((await redeem()).structuredContent, { simulated: true });
+  assert.equal((await redeem()).isError, true);
 });
