@@ -663,6 +663,17 @@ test("push subscription requires tester access and an allowed push host", async 
   }
 });
 
+test("pending/latest returns the newest unexpired pending proposal and needs access", async t => {
+  const { request, agent } = await setup(t);
+  assert.deepEqual(await ok(await request("pending/latest", { body: {} })), { id: null });
+  const older = await ok(await agent("propose", payment));
+  const newer = await ok(await agent("propose", payment));
+  assert.notEqual(older.id, newer.id);
+  assert.deepEqual(await ok(await request("pending/latest", { body: {} })), { id: newer.id });
+  const refusedResponse = await request("pending/latest", { key: null, body: {} });
+  assert.equal(refusedResponse.status, 401);
+});
+
 test("push subscriptions evict the oldest at ten and can be removed", async t => {
   const { env, request, sql } = await setup(t);
   env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());

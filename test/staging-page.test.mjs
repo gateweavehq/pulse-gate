@@ -384,3 +384,44 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
     }
   });
 }
+
+for (const waiting of [true, false]) {
+  test(`a #pending notification tap ${waiting ? "opens the waiting agent request" : "falls back to the page when nothing waits"}`, async () => {
+    const id = "opaque_pending_1";
+    const routes = [];
+    const replaced = [];
+    let reloads = 0;
+    const nodes = new Map();
+    const node = key => {
+      if (!nodes.has(key)) nodes.set(key, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+      return nodes.get(key);
+    };
+    const location = { pathname: "/", hash: "#pending", reload() { reloads += 1; } };
+    const context = {
+      window: { addEventListener() {} }, setInterval: () => 1, clearInterval() {},
+      location, history: { replaceState: (...args) => replaced.push(args) },
+      document: { getElementById: node, documentElement: { hasAttribute: () => false } },
+      localStorage: { getItem: () => "registered" }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+      navigator: { credentials: { get: async () => ({ toJSON: () => ({}) }) } },
+      async fetch(path, init) {
+        const route = path.replace("/api/", "");
+        if (route === "session") return Response.json({ signedIn: true, keyPathEnabled: false });
+        routes.push(route);
+        if (route === "pending/latest") return Response.json({ id: waiting ? id : null });
+        return Response.json({ id: "challenge", options: {} });
+      },
+    };
+    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(routes[0], "pending/latest");
+    if (waiting) {
+      assert.equal(location.hash, "#approve=" + id);
+      assert.equal(reloads, 1);
+      assert.deepEqual(routes, ["pending/latest"]);
+    } else {
+      assert.equal(reloads, 0);
+      assert.deepEqual(JSON.parse(JSON.stringify(replaced)), [[null, "", "/"]]);
+      assert.match(node("status").textContent, /No agent request is waiting right now. The request below is the built-in demo./);
+    }
+  });
+}
