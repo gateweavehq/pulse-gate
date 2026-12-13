@@ -38,6 +38,7 @@ interface Env {
 
 const userID = new TextEncoder().encode("pulsegate-staging-tester");
 const userHandle = base64url.encode(userID);
+const signingKeyId = "pulsegate-staging-1";
 const audience = "pulsegate-staging-executor";
 const action = { tool: "payments.send", args: { currency: "EUR", amountMinor: 490000, recipient: "vendor@gateweave.com" } };
 const summary = "Send €4,900.00 to vendor@gateweave.com (test only)";
@@ -226,11 +227,32 @@ async function expireProposal(env: Env, p: Proposal) {
   }
 }
 
+async function stagingJwks(env: Env) {
+  const cors = { "Access-Control-Allow-Origin": "*" };
+  try {
+    const jwk: JWK = JSON.parse(env.STAGING_SIGNING_JWK);
+    const { kty, crv, x } = jwk;
+    if (kty !== "OKP" || crv !== "Ed25519" || typeof x !== "string" ||
+        !/^[A-Za-z0-9_-]{43}$/.test(x)) throw new Error("Invalid signing key");
+    const key = await importJWK(jwk, "Ed25519");
+    if (key instanceof Uint8Array || key.type !== "private" || !key.usages.includes("sign")) {
+      throw new Error("Invalid signing key");
+    }
+    return Response.json({ keys: [{ kty, crv, x, kid: signingKeyId, alg: "Ed25519", use: "sig" }] }, {
+      headers: { ...cors, "Content-Type": "application/jwk-set+json", "Cache-Control": "public, max-age=300" },
+    });
+  } catch {
+    return Response.json({ error: "staging_unavailable" }, {
+      status: 503, headers: { ...cors, "Cache-Control": "no-store" },
+    });
+  }
+}
+
 async function redeem(env: Env, token: string, digest: string) {
   const { kty, crv, x } = JSON.parse(env.STAGING_SIGNING_JWK) as JWK;
   const publicKey = await importJWK({ kty, crv, x } as JWK, "Ed25519");
   if (publicKey instanceof Uint8Array || publicKey.type !== "public") return json({ error: "staging_unavailable" }, 503);
-  const used = await redeemSignedApproval(env.DB, token, { audience, actionHash: digest }, { issuer: env.STAGING_ORIGIN, keyId: "pulsegate-staging-1", publicKey });
+  const used = await redeemSignedApproval(env.DB, token, { audience, actionHash: digest }, { issuer: env.STAGING_ORIGIN, keyId: signingKeyId, publicKey });
   return used ? json({ simulated: true }) : json({ error: "receipt_refused" }, 409);
 }
 
@@ -312,6 +334,9 @@ export default {
     if (legacy) url.pathname = url.pathname.slice("/staging".length);
     if (env.STAGING_ENABLED !== "true") return json({ error: "not_found" }, 404);
     try {
+      if (url.pathname === "/.well-known/jwks.json" && request.method === "GET" && url.origin === env.STAGING_ORIGIN) {
+        return stagingJwks(env);
+      }
       if (url.pathname.startsWith("/agents/")) return await routeLive(request, env, url, legacy ? "staging/agents" : "agents");
       if (url.pathname === "/mcp") {
         const agent = url.origin === env.STAGING_ORIGIN && await agentFrom(request, env);
@@ -364,7 +389,7 @@ export default {
       const origin = env.STAGING_ORIGIN;
       const db = env.DB;
       const unavailable = () => json({ error: "approval_unavailable" }, 409);
-      const keyConfig = { issuer: origin, keyId: "pulsegate-staging-1" };
+      const keyConfig = { issuer: origin, keyId: signingKeyId };
 
       switch (url.pathname) {
         case "/api/push/subscribe":

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { isoCBOR } from "@simplewebauthn/server/helpers";
-import { exportJWK, generateKeyPair } from "jose";
+import { decodeJwt, decodeProtectedHeader, exportJWK, generateKeyPair, importJWK, SignJWT } from "jose";
 import { registerHooks } from "node:module";
 import { actionHash } from "../shared/action.mjs";
 
@@ -1219,4 +1223,93 @@ test("a sign-in assertion cannot finish after its challenge expires", async t =>
   await refused(await request("session/finish", { key: null, body: { id, response: fixture.withVerification.response } }),
     403, "passkey_refused");
   assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_sessions").get().n, 0);
+});
+
+const jwksPath = "/.well-known/jwks.json";
+const publicGet = { method: "GET", key: null, headerOrigin: "https://reader.test" };
+
+test("staging JWKS publishes only public signing key members", async t => {
+  const { env, request } = await setup(t);
+  const jwk = JSON.parse(env.STAGING_SIGNING_JWK);
+  env.STAGING_SIGNING_JWK = JSON.stringify({ ...jwk, extra: "private metadata" });
+  const response = await request(jwksPath, publicGet);
+  assert.equal(response.headers.get("content-type"), "application/jwk-set+json");
+  assert.equal(response.headers.get("cache-control"), "public, max-age=300");
+  assert.equal(response.headers.get("access-control-allow-origin"), "*");
+  const body = await ok(response);
+  assert.equal("d" in body.keys[0], false);
+  assert.deepEqual(body, { keys: [{
+    kty: "OKP", crv: "Ed25519", x: jwk.x, kid: "pulsegate-staging-1", alg: "Ed25519", use: "sig",
+  }] });
+  assert.equal((await request("session", publicGet)).headers.get("access-control-allow-origin"), null);
+});
+
+test("staging JWKS reports unavailable for missing or invalid signing secrets", async t => {
+  const { env, request } = await setup(t);
+  const jwk = JSON.parse(env.STAGING_SIGNING_JWK);
+  for (const secret of [undefined, "{", "{}", { ...jwk, crv: "X25519" }, { ...jwk, x: "bad" },
+    { ...jwk, d: "bad" }, { ...jwk, d: undefined }]) {
+    env.STAGING_SIGNING_JWK = typeof secret === "string" ? secret : JSON.stringify(secret);
+    await refused(await request(jwksPath, publicGet), 503, "staging_unavailable");
+  }
+});
+
+test("offline verification of Worker-issued receipts", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "receipt-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const jwks = join(dir, "jwks.json");
+  const receipt = join(dir, "receipt.jwt");
+  async function issue(context) {
+    const { id, request, agent, env } = await approveProposal(context);
+    const keys = await ok(await request(jwksPath, publicGet));
+    await writeFile(jwks, JSON.stringify(keys));
+    const { token } = await ok(await agent("status", { id }));
+    return { token, env };
+  }
+  async function verify(token, ...args) {
+    await writeFile(receipt, token + "\n", { mode: 0o600 });
+    const result = spawnSync(process.execPath, ["scripts/verify-receipt.mjs", receipt, "--jwks", jwks, ...args],
+      { encoding: "utf8" });
+    assert.equal((result.stdout + result.stderr).includes(token), false, "CLI exposed a receipt");
+    const body = JSON.parse(result.stdout);
+    assert.equal(result.status, body.valid ? 0 : 1);
+    return body;
+  }
+  const { token, env } = await issue(t);
+  const { aud, jti, iat, exp, act } = decodeJwt(token);
+  const expected = { valid: true, kid: "pulsegate-staging-1", iss: origin, aud, jti, iat, exp };
+  assert.deepEqual(await verify(token, "--issuer", origin), { ...expected, actionHashMatched: null });
+  assert.deepEqual(await verify(token, "--issuer", origin, "--action-hash", act), { ...expected, actionHashMatched: true });
+
+  await t.test("rejects a signed token with another type", async () => {
+    const key = await importJWK(JSON.parse(env.STAGING_SIGNING_JWK), "Ed25519");
+    const otherToken = await new SignJWT(decodeJwt(token))
+      .setProtectedHeader({ ...decodeProtectedHeader(token), typ: "other+jwt" })
+      .sign(key);
+    assert.deepEqual(await verify(otherToken, "--issuer", origin), { valid: false, reason: "type" });
+  });
+  await t.test("refuses an HTTP JWKS URL", async () => {
+    assert.deepEqual(await verify(token, "--issuer", origin, "--jwks", "http://localhost/keys.json"),
+      { valid: false, reason: "insecure_jwks" });
+  });
+  await t.test("rejects a tampered payload", async () => {
+    const [header, , signature] = token.split(".");
+    const changed = Buffer.from(JSON.stringify({ ...decodeJwt(token), jti: "changed" })).toString("base64url");
+    assert.deepEqual(await verify([header, changed, signature].join("."), "--issuer", origin),
+      { valid: false, reason: "signature" });
+  });
+  await t.test("rejects an unexpected receipt issuer", async () => {
+    assert.deepEqual(await verify(token), { valid: false, reason: "issuer" });
+  });
+  await t.test("rejects a different action hash", async () => {
+    assert.deepEqual(await verify(token, "--issuer", origin, "--action-hash", "0".repeat(64)),
+      { valid: false, reason: "action_hash" });
+  });
+  await t.test("rejects a malformed receipt", async () => {
+    assert.deepEqual(await verify("unparseable-token", "--issuer", origin), { valid: false, reason: "malformed" });
+  });
+  await t.test("rejects an expired receipt", async context => {
+    context.mock.timers.enable({ apis: ["Date"], now: Date.now() - 180_000 });
+    assert.deepEqual(await verify((await issue(context)).token, "--issuer", origin), { valid: false, reason: "expired" });
+  });
 });
