@@ -745,13 +745,24 @@ test("propose sends empty pushes only to active approvers and removes legacy and
   for (const { options } of calls) {
     assert.equal(options.method, "POST");
     assert.equal(options.body, undefined);
-    assert.equal(options.redirect, "error");
+    assert.equal(options.redirect, "manual");
     assert.equal(options.headers.TTL, "300");
     assert.equal(options.headers["Content-Length"], "0");
     assert.match(options.headers.Authorization, /^vapid t=/);
   }
   assert.deepEqual(sql.prepare("SELECT endpoint FROM staging_push_subscriptions ORDER BY endpoint").all().map(r => r.endpoint),
     [endpoints[0], endpoints[3], endpoints[4], endpoints[5], revoked]);
+});
+
+test("Worker fetches never ask for redirect: error, which the Workers runtime rejects", async () => {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const dir = new URL("../worker/", import.meta.url);
+  const files = (await readdir(dir)).filter(name => /\.m?ts$/.test(name));
+  assert.ok(files.includes("push.mts"));
+  for (const name of files) {
+    const source = await readFile(new URL(name, dir), "utf8");
+    assert.doesNotMatch(source, /["']?redirect["']?\s*:\s*["'`]error["'`]/, name);
+  }
 });
 
 test("push failure preserves the propose response", async t => {
