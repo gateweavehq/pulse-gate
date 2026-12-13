@@ -18,6 +18,7 @@ let signedIn = false;
 const proposalId = location.hash.match(/^#approve=([A-Za-z0-9_-]{8,64})$/)?.[1];
 const wantsPending = location.hash === "#pending";
 let reviewed;
+let waiting = [];
 let credentialId = readCredential();
 let proposal;
 let linkedChallengePending = false;
@@ -273,6 +274,8 @@ byId("visibility").addEventListener("click", () => {
 });
 
 function showAccess() {
+  byId("settings").open = Boolean(invite);
+  if (!signedIn) byId("waiting").hidden = byId("inbox").hidden = true;
   byId("account").hidden = signedIn && Boolean(credentialId);
   byId("remembered").hidden = !credentialId;
   byId("enrollment").hidden = !invite;
@@ -280,14 +283,47 @@ function showAccess() {
   byId("signout").hidden = !signedIn;
 }
 
-// A tapped notification without an id opens #pending: show the newest waiting agent
-// request instead of the built-in demo action.
+function minutesLeft(expiresAt) {
+  return Math.max(0, Math.ceil((expiresAt - Date.now()) / 60000));
+}
+
+function riskLabel(risk) {
+  return risk.charAt(0).toUpperCase() + risk.slice(1);
+}
+
+function element(tag, text) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  return node;
+}
+
+function updateWaitingLink() {
+  waiting = waiting.filter(row => row.expiresAt > Date.now() && (row.id !== proposalId || !reviewed || reviewed.status === "pending"));
+  byId("waiting").hidden = !signedIn || waiting.length === 0;
+  byId("waiting").textContent = "Waiting requests (" + waiting.length + ")";
+}
+
 async function openPending() {
-  if (!wantsPending || !signedIn) return false;
-  const { id } = await api("pending/latest", {});
-  if (typeof id === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(id)) {
-    location.hash = "#approve=" + id;
+  const rows = await api("pending", {});
+  waiting = rows;
+  updateWaitingLink();
+  if (!wantsPending) return false;
+  if (rows.length === 1) {
+    location.hash = "#approve=" + rows[0].id;
     location.reload();
+    return true;
+  }
+  if (rows.length) {
+    byId("inbox").hidden = false;
+    byId("requests").replaceChildren(...rows.map(row => {
+      const button = document.createElement("button");
+      const risk = element("span", riskLabel(row.risk));
+      risk.className = "risk";
+      button.append(element("strong", row.title), element("span", row.summary), risk,
+        element("span", minutesLeft(row.expiresAt) + " min left"));
+      button.addEventListener("click", () => { location.hash = "#approve=" + row.id; });
+      return button;
+    }));
     return true;
   }
   history.replaceState(null, "", location.pathname);
@@ -300,7 +336,7 @@ async function enterAccount(id) {
   rememberCredential(id);
   signedIn = true;
   showAccess();
-  const pending = await openPending().catch(() => false);
+  const pending = await openPending();
   if (pending === true) return;
   await begin();
   await restoreAlerts().catch(() => {});
@@ -337,6 +373,7 @@ function updateExpiry() {
   if (!seconds) {
     clearInterval(countdown);
     reviewed.status = "expired";
+    updateWaitingLink();
     hideBrowserRecovery();
     byId("enrollment").hidden = true;
     updateControls();
@@ -346,11 +383,16 @@ function updateExpiry() {
 
 async function review() {
   reviewed = await api("proposal", { id: proposalId });
+  updateWaitingLink();
   clearInterval(countdown);
-  const { currency, amountMinor, recipient } = reviewed.args;
-  const amount = new Intl.NumberFormat("en-IE", { style: "currency", currency }).format(amountMinor / 100);
+  byId("requester").textContent = (reviewed.agentName || "An agent") + " wants to:";
+  byId("title").textContent = reviewed.title;
+  byId("risk").textContent = riskLabel(reviewed.risk);
+  byId("facts").replaceChildren(...reviewed.facts.flatMap(([label, value]) => [element("dt", label), element("dd", value)]));
   byId("summary").textContent = reviewed.summary;
-  byId("consequences").textContent = amount + " will be sent to " + recipient + ". Test only — no money moves.";
+  byId("consequences").textContent = reviewed.consequence;
+  byId("reason").hidden = !reviewed.reason;
+  byId("reason").textContent = reviewed.reason ? "Reason: " + reviewed.reason : "";
   byId("details").textContent = reviewed.tool + "\n" + JSON.stringify(reviewed.args, null, 2);
   byId("access").hidden = true;
   byId("review").hidden = false;
@@ -358,15 +400,17 @@ async function review() {
   byId("expiry").textContent = "";
   if (reviewed.status === "pending") {
     byId("status").textContent = "";
-    byId("summary").focus();
+    byId("title").focus();
     if (!signedIn) showBrowserRecovery();
     countdown = setInterval(updateExpiry, 1000);
     updateExpiry();
   } else {
     hideBrowserRecovery();
+    byId("review").hidden = true;
+    const remaining = minutesLeft(reviewed.receiptExpiresAt);
     const outcomes = {
-      approved: "Approved — the agent receives a single-use receipt.",
-      rejected: "Rejected",
+      approved: remaining ? "Approved. " + (reviewed.agentName || "The agent") + " may run this once within " + remaining + " min." : "Approved. The receipt has expired.",
+      rejected: "Rejected. The agent cannot run it.",
       expired: "Expired",
       redeemed: "The agent ran the simulated action.",
     };
@@ -386,11 +430,14 @@ async function begin() {
   byId("access").hidden = true;
   byId("enrollment").hidden = true;
   byId("arguments").hidden = true;
+  byId("requester").textContent = "Practice request (not from an agent)";
+  byId("title").textContent = proposal.summary;
+  byId("risk").textContent = "High";
   byId("summary").textContent = proposal.summary;
   byId("consequences").textContent = "€4,900.00 will be sent to vendor@gateweave.com. Test only — no money moves.";
   byId("review").hidden = false;
   byId("status").textContent = "";
-  byId("summary").focus();
+  byId("title").focus();
 }
 
 handle("access", async () => {
@@ -450,7 +497,7 @@ async function loadSession() {
   keyPathEnabled = status.keyPathEnabled;
   signedIn = status.signedIn;
   showAccess();
-  const pending = signedIn && !invite ? await openPending().catch(() => false) : false;
+  const pending = signedIn && !invite ? await openPending() : false;
   if (pending === true) return;
   if (signedIn && credentialId && !invite) {
     await begin();
@@ -473,5 +520,5 @@ async function startLinked() {
 
 if (proposalId) {
   byId("redeem").hidden = true;
-  byId("intro").textContent = "Review the agent’s simulated payment. The agent can run it once after passkey approval.";
+  byId("intro").textContent = "Your passkey lets the agent run the approved action once.";
 }

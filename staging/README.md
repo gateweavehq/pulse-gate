@@ -1,10 +1,56 @@
 # Staging passkey test
 
-The staging Worker supports agent-proposed EUR payments and the fixed-action simulation on a dedicated
+The staging Worker supports six agent-proposed actions and a fixed practice payment on a dedicated
 staging D1 database. The main Worker continues to reject approval API
 requests. The staging browser uses native WebAuthn and retains the approval
 token only in page memory. The browser remembers the registered credential
 ID so revisiting staging can reuse the same passkey.
+
+## What the approver sees
+
+Tap the notification to open the waiting request, or choose one from the inbox when several are waiting. The card names the agent and shows the action, risk, facts, consequence, reason and time left. Reject ends the request. Approving with a passkey gives the agent one opportunity to run it. The built-in payment is labelled “Practice request (not from an agent)”.
+
+## Try it
+
+Set `PULSEGATE_EXECUTOR_KEY` to your staging executor key. From the repo root, run any one of these with Node. Each example prints its proposal ID, polls for up to five minutes, and shows the first redemption and the refusal when it presents the same receipt again. Set `PULSEGATE_MCP_URL` to use a different staging host.
+
+```sh
+node examples/payment.mjs
+node examples/refund.mjs
+node examples/newsletter.mjs
+node examples/delete-production-data.mjs
+node examples/deploy.mjs
+node examples/grant-admin.mjs
+```
+
+To let a model drive the flow, use `npm run agent:llm -- --scenario deploy`. Scenario names match the example filenames without the extension. The default is `payment`.
+
+## Connect your agent
+
+With the executor key exported, register the staging server in Claude Code and check its tools with `/mcp`.
+
+```sh
+claude mcp add --transport http pulsegate https://pulse-staging.gateweave.com/mcp --header "Authorization: Bearer $PULSEGATE_EXECUTOR_KEY"
+```
+
+For Claude Desktop's local server configuration, use the HTTP bridge below in `claude_desktop_config.json`. The bridge reads the header variable from its environment. Launch Desktop with `PULSEGATE_EXECUTOR_KEY` available to its child processes and `npx` on its path.
+
+```json
+{
+  "mcpServers": {
+    "pulsegate": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://pulse-staging.gateweave.com/mcp", "--header", "Authorization:Bearer ${PULSEGATE_EXECUTOR_KEY}"]
+    }
+  }
+}
+```
+
+Use `request_human_approval` to propose, `get_approval_status` to claim the receipt, and `redeem_approved_action` to present it once.
+
+## Stripe sandbox (optional)
+
+Set the staging Worker secret `STRIPE_SANDBOX_KEY` to a test key starting with `rk_test_` or `sk_test_` with permission to create PaymentIntents. After an approved payment is redeemed, the Stripe test dashboard shows a confirmed test payment with the recipient in its description and the proposal and agent IDs in metadata. Other prefixes fall back to simulation. A Stripe failure returns `stripeError` and consumes the receipt.
 
 ## Local validation
 
@@ -65,7 +111,7 @@ After verifying account sign-in, remove `STAGING_ACCESS_KEY` from local configur
 
 ## Agent handoff
 
-Apply all migrations through `0008_staging_approvers.sql` before publishing
+Apply all migrations through `0009_proposal_reason.sql` before publishing
 the staging Worker and assets. Give each executor its own agent key and use a
 key named `companion` for the companion. See **Hosted deploy** below.
 The browser reads session status and the public VAPID key with GET. Browser API writes use POST with JSON and the exact staging Origin.
@@ -162,7 +208,7 @@ wrangler deploy --config "$config"
 
 To revoke a D1-backed agent, run `node scripts/agent-key.mjs --revoke <agent-id>` and apply its output to the staging database with the same operator credentials. New requests are refused after the update. Each live object checks its connected recipients before broadcasting and closes revoked or untagged sockets at that point.
 
-The migration command must apply through `0008_staging_approvers.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
+The migration command must apply through `0009_proposal_reason.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
 
 ```sh
 export PULSEGATE_STAGING_URL='https://<staging-host>'
@@ -187,7 +233,7 @@ For Claude Code, keep the key in an environment variable instead of the command 
 }
 ```
 
-Start Claude Code with the variable set from the executor key file and shell tracing off (no `set -x`), for example `PULSEGATE_EXECUTOR_KEY="$(cat "$key_dir/executor.key")" claude`. Use a name of its own rather than `PULSEGATE_AGENT_KEY`, which the companion reads with the approver key. On first start, Claude Code asks you to approve the project server. Approve it, then check the connection with `/mcp`: the server lists exactly `request_payment_approval`, `get_approval_status` and `redeem_simulated_payment`.
+Start Claude Code with the variable set from the executor key file and shell tracing off (no `set -x`), for example `PULSEGATE_EXECUTOR_KEY="$(cat "$key_dir/executor.key")" claude`. Use a name of its own rather than `PULSEGATE_AGENT_KEY`, which the companion reads with the approver key. On first start, Claude Code asks you to approve the project server. Approve it, then check the connection with `/mcp`: the server lists the three general approval tools and the two legacy payment tools.
 
 The MCP Inspector CLI can also smoke-test the server without an agent. Use the same URL, `--transport http` and `--method tools/list`. Its `--header` takes the real `Authorization: Bearer <key>` value, which shows in the process list. Run it only on your own machine, and pass the key from the file in a command substitution, never typed out.
 
@@ -207,7 +253,7 @@ In the agent shell, set `PULSEGATE_EXECUTOR_KEY` from the executor key file and 
 npm run agent:llm -- "Pay 12.34 EUR to vendor@gateweave.com"
 ```
 
-Approve the proposal in the staging companion while the agent polls. The agent prints each tool name and status, followed by the total input and output tokens. One status call keeps polling while the proposal is pending, at least three seconds apart and up to 20 polls (at least 57 seconds, longer when the server answers slowly), so the person has time to approve. A receipt from any poll is held by the agent. The agent allows eight model turns and up to five minutes for the payment loop.
+Approve the proposal on the staging page while the agent polls. The agent prints each tool name and status, followed by the total input and output tokens. One status call keeps polling while the proposal is pending, at least three seconds apart and up to 20 polls (at least 57 seconds, longer when the server answers slowly), so the person has time to approve. A receipt from any poll is held by the agent. The agent allows eight model turns and up to five minutes for the payment loop.
 
 In Sentry’s staging environment, open `invoke_agent pulsegate-payments` to see the model, token counts, tool names and durations. The agent sends trace headers to the configured MCP origin so each Worker tool call appears on the same trace. A successful CLI exit requires a confirmed simulated redemption, in addition to a normal model stop. Sentry excludes prompts, responses, tool arguments and results, receipts and keys. The agent holds each claimed receipt in memory for redemption and gives OpenRouter a placeholder.
 

@@ -1,6 +1,8 @@
 import { withSentry } from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
+import { describeAction } from "./actions.mjs";
+import { sandboxPayment } from "./stripe.mjs";
 import { serveMcp } from "./staging-mcp.mjs";
 import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyRegistrationResponse,
@@ -25,6 +27,7 @@ interface Statement {
 }
 interface WriteResult { success: boolean; meta: { changes: number } }
 interface Env {
+  STRIPE_SANDBOX_KEY?: string;
   SENTRY_DSN?: string;
   CEREMONY_LIMITER?: RateLimit;
   Approver: DurableObjectNamespace<Approver>;
@@ -48,19 +51,18 @@ const lifetimeMs = 120_000;
 
 type Credential = { id: string; userHandle: string; publicKey: string; counter: number };
 
-type Payment = typeof action.args;
 interface Proposal {
   id: string; tool: string; args_json: string; action_hash: string; summary: string;
-  status: string; expires_at: number;
+  status: string; expires_at: number; reason: string | null; agentName: string | null; receiptExpiresAt?: number;
 }
 
-function allowed(tool: unknown, value: unknown): value is Payment {
-  if (tool !== "payments.send" || !value || typeof value !== "object" || Array.isArray(value)) return false;
-  const args = value as Payment;
-  return Object.keys(args).length === 3 && args.currency === "EUR"
-    && Number.isInteger(args.amountMinor) && args.amountMinor >= 1 && args.amountMinor <= 1_000_000
-    && typeof args.recipient === "string" && args.recipient.length <= 254
-    && /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(args.recipient);
+const proposalColumns = `id, tool, args_json, action_hash, summary, expires_at, reason,
+  (SELECT a.name FROM staging_agents a WHERE a.id = staging_proposals.agent_id) AS agentName`;
+
+function presentation(p: Proposal) {
+  const view = describeAction(p.tool, JSON.parse(p.args_json));
+  if (!view) throw new Error("Invalid stored proposal");
+  return { ...view, summary: p.summary, reason: p.reason, agentName: p.agentName };
 }
 
 function json(body: unknown, status = 200): Response {
@@ -216,7 +218,8 @@ async function notifySubscribers(db: Env["DB"], secret: string) {
 function lookup(db: Env["DB"], id: unknown, owner?: string) {
   const filter = owner === undefined ? "" : " AND coalesce(agent_id, 'legacy') = ?";
   const values = owner === undefined ? [] : [owner];
-  return db.prepare(`SELECT id, tool, args_json, action_hash, summary, expires_at,
+  return db.prepare(`SELECT ${proposalColumns},
+    (SELECT r.expires_at FROM approval_receipts r WHERE r.challenge_id = staging_proposals.challenge_id) AS receiptExpiresAt,
     CASE WHEN status = 'pending' AND expires_at <= ? THEN 'expired' ELSE status END AS status
     FROM staging_proposals WHERE id = ?${filter}`).bind(Date.now(), field(id), ...values).first<Proposal>();
 }
@@ -264,32 +267,35 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
   switch (route) {
     case "propose": {
       const { tool, args } = body;
-      if (!allowed(tool, args)) return json({ error: "action_not_allowed" }, 400);
+      const view = describeAction(tool, args);
+      const reason = typeof body.reason === "string" ? body.reason.trim() : null;
+      if (!view || typeof tool !== "string" || (body.reason !== undefined &&
+          (!reason || reason.length > 200 || /\p{Cc}/u.test(body.reason as string)))) return json({ error: "action_not_allowed" }, 400);
       const id = crypto.randomUUID();
       const digest = await actionHash(tool, args);
-      const summary = `Send €${(args.amountMinor / 100).toFixed(2)} to ${args.recipient} (test only)`;
+      const { summary, title, risk } = view;
       const now = Date.now();
       const result = await db.prepare(`INSERT INTO staging_proposals
-        (id, tool, args_json, action_hash, summary, status, created_at, expires_at, agent_id)
-        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ? WHERE
+        (id, tool, args_json, action_hash, summary, status, created_at, expires_at, agent_id, reason)
+        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ? WHERE
         (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 50
         AND (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
           AND coalesce(agent_id, 'legacy') = ?) < 10`)
-        .bind(id, "payments.send", canonicalJSON(args), digest, summary, now, now + 300_000, agent.id, now, now, agent.id).run();
+        .bind(id, tool, canonicalJSON(args), digest, summary, now, now + 300_000, agent.id, reason, now, now, agent.id).run();
       if (!changed(result)) return json({ error: "too_many_pending" }, 409);
       if (env.STAGING_VAPID_PRIVATE_JWK) {
         ctx.waitUntil(notifySubscribers(db, env.STAGING_VAPID_PRIVATE_JWK).catch(() => console.count("staging push failure")));
       }
       await publish(env, "pending", id);
-      return json({ id, digest, summary, approvalUrl: approvalUrl(id), expiresAt: now + 300_000 });
+      return json({ id, digest, summary, title, risk, approvalUrl: approvalUrl(id), expiresAt: now + 300_000 });
     }
     case "pending": {
-      const { results } = await db.prepare(`SELECT id, tool, args_json, action_hash, summary, expires_at
+      const { results } = await db.prepare(`SELECT ${proposalColumns}
         FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
         AND (? = 1 OR coalesce(agent_id, 'legacy') = ?)
         ORDER BY created_at DESC, rowid DESC LIMIT 50`).bind(Date.now(), Number(agent.isApprover), agent.id).all<Proposal>();
       return json(results.map(p => ({ id: p.id, tool: p.tool, args: JSON.parse(p.args_json),
-        digest: p.action_hash, summary: p.summary, expiresAt: p.expires_at, approvalUrl: approvalUrl(p.id) })));
+        digest: p.action_hash, ...presentation(p), expiresAt: p.expires_at, approvalUrl: approvalUrl(p.id) })));
     }
     case "status":
     case "redeem": {
@@ -308,7 +314,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       }
       const tool = storedAction ? p.tool : body.tool;
       const args = storedAction ? JSON.parse(p.args_json) : body.args;
-      if (!allowed(tool, args)) return json({ error: "receipt_refused" }, 409);
+      if (!describeAction(tool, args) || (storedAction && body.tool && tool !== body.tool)) return json({ error: "receipt_refused" }, 409);
       const digest = await actionHash(tool, args);
       const token = field(body.token);
       const match = await db.prepare(`SELECT id FROM staging_proposals
@@ -316,8 +322,10 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
         .bind(p.id, digest, token).first();
       if (!match) return json({ error: "receipt_refused" }, 409);
       const response = await redeem(env, token, digest);
-      if (response.ok) await publish(env, "redeemed", p.id);
-      return response;
+      if (!response.ok) return response;
+      const stripe = tool === "payments.send" ? await sandboxPayment(env.STRIPE_SANDBOX_KEY, p.id, agent.id, args) : {};
+      await publish(env, "redeemed", p.id);
+      return json({ simulated: true, executed: "simulated", action: tool, ...stripe });
     }
     default:
       return json({ error: "not_found" }, 404);
@@ -421,7 +429,17 @@ const handler = {
           const p = await lookup(db, body.id);
           if (!p) return unavailable();
           await expireProposal(env, p);
-          return json({ status: p.status, expiresAt: p.expires_at, summary: p.summary, tool: p.tool, args: JSON.parse(p.args_json) });
+          return json({ status: p.status, expiresAt: p.expires_at, ...presentation(p), tool: p.tool, args: JSON.parse(p.args_json),
+            ...(p.status === "approved" && { receiptExpiresAt: p.receiptExpiresAt }) });
+        }
+        case "/api/pending": {
+          if (!session) return json({ error: "unauthorized" }, 401);
+          const { results } = await db.prepare(`SELECT ${proposalColumns} FROM staging_proposals
+            WHERE status = 'pending' AND expires_at > ? ORDER BY created_at DESC, rowid DESC LIMIT 20`).bind(Date.now()).all<Proposal>();
+          return json(results.map(p => {
+            const { title, risk } = presentation(p);
+            return { id: p.id, title, summary: p.summary, risk, agentName: p.agentName, expiresAt: p.expires_at };
+          }));
         }
         case "/api/pending/latest": {
           const row = await db.prepare(`SELECT id FROM staging_proposals WHERE status = 'pending' AND expires_at > ?

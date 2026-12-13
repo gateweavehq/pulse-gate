@@ -11,12 +11,12 @@
   <link rel="stylesheet" href="/styles.css">
   <script defer src="/app.js"></script>
 </head>
-<body class="staging">
+<body class="staging approve-app">
   <header class="mast"><span class="brand"><img src="/logo-light.svg" width="32" height="32" alt="">PulseGate · Staging</span></header>
   <main>
     <div class="hero">
       <h1>Review an approval</h1>
-      <p id="intro">Use your passkey to approve a fixed test payment, then run the simulated action.</p>
+      <p id="intro">Review what will happen before you approve a request.</p>
     </div>
     <p id="install-hint" hidden>To get approval alerts later, add this page to your Home Screen.
       <button id="dismiss-hint" type="button" aria-label="Dismiss install hint">Dismiss</button>
@@ -26,31 +26,20 @@
       <button id="signin">Sign in with passkey</button>
       <button id="remembered" hidden>Use the remembered passkey</button>
     </div>
-    <div id="enrollment" hidden><button id="enroll">Join with invite</button></div>
-    <button id="signout" hidden>Sign out</button>
-    <form class="panel" id="access" hidden>
-      <label for="access-key">Staging access key</label>
-      <p id="key-hint">Available during the account migration.</p>
-      <div class="field">
-        <input id="access-key" type="password" required autocomplete="off" spellcheck="false" aria-describedby="key-hint">
-        <button id="visibility" type="button" aria-label="Show access key">Show</button>
-      </div>
-      <button id="begin" type="submit">Continue</button>
-    </form>
-    <div id="alerts" hidden>
-      <button id="enable-alerts" type="button">Turn on approval alerts</button>
-      <span id="alerts-on" hidden>Alerts are on</span>
-      <button id="disable-alerts" type="button" hidden>Turn off</button>
-    </div>
-    <section class="request" id="review" aria-labelledby="summary" hidden>
-      <p class="caption">Payment request</p>
-      <h2 id="summary" tabindex="-1"></h2>
+    <a href="#pending" id="waiting" hidden></a>
+    <section id="inbox" hidden aria-label="Waiting requests"><h2>Waiting requests</h2><div id="requests"></div></section>
+    <section class="request" id="review" aria-labelledby="title" hidden>
+      <p class="caption" id="requester"></p>
+      <h2 id="title" tabindex="-1"></h2>
+      <span id="risk" class="risk"></span>
+      <dl id="facts"></dl>
       <p id="consequences"></p>
+      <p id="reason" hidden></p>
       <p id="expiry" role="timer" aria-label="Time remaining"></p>
-      <details id="arguments"><summary>Request details</summary><pre id="details"></pre></details>
-      <div class="actions">
-        <button id="approve" class="approve">Approve with passkey</button>
+      <details id="arguments"><summary>Details</summary><p id="summary" tabindex="-1"></p><pre id="details"></pre></details>
+      <div class="actions action-bar">
         <button id="reject">Reject</button>
+        <button id="approve" class="approve">Approve with Face ID / passkey</button>
         <button id="redeem" hidden>Run simulated action</button>
       </div>
     </section>
@@ -68,6 +57,24 @@
     </section>
     <p id="status" role="status" tabindex="-1"></p>
     <button id="again" hidden>Review another test action</button>
+    <div id="alerts" hidden>
+      <button id="enable-alerts" type="button">Turn on approval alerts</button>
+      <span id="alerts-on" hidden>Alerts are on</span>
+      <button id="disable-alerts" type="button" hidden>Turn off</button>
+    </div>
+    <details id="settings"><summary>Details</summary>
+      <div id="enrollment" hidden><button id="enroll">Join with invite</button></div>
+      <form class="panel" id="access" hidden>
+        <label for="access-key">Staging access key</label>
+        <p id="key-hint">Available during the account migration.</p>
+        <div class="field">
+          <input id="access-key" type="password" required autocomplete="off" spellcheck="false" aria-describedby="key-hint">
+          <button id="visibility" type="button" aria-label="Show access key">Show</button>
+        </div>
+        <button id="begin" type="submit">Continue</button>
+      </form>
+      <button id="signout" hidden>Sign out</button>
+    </details>
   </main>
 </body>
 </html>

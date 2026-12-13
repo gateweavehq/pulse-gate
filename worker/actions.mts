@@ -1,0 +1,68 @@
+import { z } from "zod";
+
+const email = z.string().max(254).regex(/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/);
+const integer = (max: number) => z.number().int().min(1).max(max);
+const amountMinor = integer(1_000_000);
+const currency = z.literal("EUR");
+const money = (minor: number) => "€" + (minor / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const count = (n: number) => n.toLocaleString("en-US");
+
+interface Presentation {
+  summary: string;
+  facts: [string, string][];
+  consequence: string;
+  risk: "medium" | "high" | "critical";
+}
+
+function define<T>(title: string, schema: z.ZodType<T>, describe: (args: T) => Presentation) {
+  return (args: unknown) => {
+    const result = schema.safeParse(args);
+    if (!result.success) return null;
+    const view = describe(result.data);
+    return { ...view, title, summary: view.summary + " (test only)" };
+  };
+}
+
+const catalog = {
+  "payments.send": define("Send a payment", z.strictObject({ amountMinor, currency, recipient: email }), a => ({
+    summary: `Send ${money(a.amountMinor)} to ${a.recipient}`,
+    facts: [["Amount", money(a.amountMinor)], ["Recipient", a.recipient]],
+    consequence: `${money(a.amountMinor)} will be sent to ${a.recipient}. Test only — no money moves.`, risk: "high",
+  })),
+  "payments.refund": define("Refund a charge", z.strictObject({ amountMinor, currency, chargeId: z.string().regex(/^ch_[A-Za-z0-9]{6,40}$/) }), a => ({
+    summary: `Refund ${money(a.amountMinor)} on ${a.chargeId}`,
+    facts: [["Charge", a.chargeId], ["Refund amount", money(a.amountMinor)]],
+    consequence: `The customer would receive ${money(a.amountMinor)} back on their original payment method. Test only.`, risk: "medium",
+  })),
+  "email.send": define("Send an email", z.strictObject({ to: email, // No control or format characters (newlines, bidi overrides such as U+202E): the approver
+  // must see exactly the text that is approved.
+  subject: z.string().min(1).max(120).regex(/^[^\p{Cc}\p{Cf}\uD800-\uDFFF]*$/u), recipientsCount: integer(100_000) }), a => ({
+    summary: `Email '${a.subject}' to ${count(a.recipientsCount)} ${a.recipientsCount === 1 ? "recipient" : "recipients"}`,
+    facts: [["To", a.to], ["Subject", a.subject], ["Recipients", count(a.recipientsCount)]],
+    consequence: "The message would be delivered to the listed audience. Test only — no email is sent.",
+    risk: a.recipientsCount > 1 ? "high" : "medium",
+  })),
+  "data.delete": define("Delete data", z.strictObject({
+    resource: z.enum(["customers", "orders", "invoices", "files"]), count: integer(10_000_000), environment: z.enum(["staging", "production"]),
+  }), a => ({
+    summary: `Delete ${count(a.count)} ${a.resource} in ${a.environment}`,
+    facts: [["Resource", a.resource], ["Records", count(a.count)], ["Environment", a.environment]],
+    consequence: "This deletion cannot be undone. Test only — no records are deleted.", risk: a.environment === "production" ? "critical" : "high",
+  })),
+  "deploy.production": define("Deploy to production", z.strictObject({
+    service: z.string().regex(/^[a-z0-9-]{1,40}$/), version: z.string().regex(/^[A-Za-z0-9._-]{1,40}$/),
+  }), a => ({
+    summary: `Deploy ${a.service} ${a.version} to production`,
+    facts: [["Service", a.service], ["Version", a.version], ["Environment", "production"]],
+    consequence: "Live traffic would use the new version. Test only — no deployment runs.", risk: "high",
+  })),
+  "access.grant": define("Grant access", z.strictObject({ user: email, role: z.enum(["viewer", "editor", "admin"]) }), a => ({
+    summary: `Grant ${a.role} access to ${a.user}`, facts: [["User", a.user], ["Role", a.role]],
+    consequence: `${a.user} would gain ${a.role} permissions. Test only — access stays unchanged.`, risk: a.role === "admin" ? "critical" : "medium",
+  })),
+};
+
+export const actionNames = Object.keys(catalog) as (keyof typeof catalog)[];
+export function describeAction(tool: unknown, args: unknown) {
+  return typeof tool === "string" && Object.hasOwn(catalog, tool) ? catalog[tool as keyof typeof catalog](args) : null;
+}
