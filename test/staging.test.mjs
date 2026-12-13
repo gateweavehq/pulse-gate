@@ -761,7 +761,7 @@ test("Worker fetches never ask for redirect: error, which the Workers runtime re
   assert.ok(files.includes("push.mts"));
   for (const name of files) {
     const source = await readFile(new URL(name, dir), "utf8");
-    assert.doesNotMatch(source, /redirect:\s*["']error["']/, name);
+    assert.doesNotMatch(source, /["']?redirect["']?\s*:\s*["'`]error["'`]/, name);
   }
 });
 
