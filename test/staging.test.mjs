@@ -129,7 +129,11 @@ async function ok(response) {
 async function refused(response, status, code) {
   assert.equal(response.status, status);
   // Exact public error shape also checks every denial for leaked details or stack traces.
-  assert.deepEqual(await response.json(), { error: code });
+  const body = await response.json();
+  if (code === "invalid_rule") {
+    assert.match(body.detail, /\S/);
+    assert.deepEqual(body, { error: code, detail: body.detail });
+  } else assert.deepEqual(body, { error: code });
 }
 
 test("disabled staging and non-API paths are hidden", async t => {
@@ -1606,6 +1610,90 @@ test("concurrent policy proposals cannot exceed the rolling daily limit", async 
   assert.equal((await ok(await policy()))[0].usedMinor, 1234);
 });
 
+test("saving replaces one scope atomically and retains past decisions", async t => {
+  const { policy, propose, sql } = await policyAccount(t);
+  const first = await ok(await policy(limits));
+  const approved = await propose();
+  const second = await ok(await policy({ ...limits, dailyLimitMinor: 3000 }));
+  assert.notEqual(second.id, first.id);
+  const active = () => sql.prepare("SELECT id FROM staging_policy_rules WHERE revoked_at IS NULL").all().map(r => r.id);
+  assert.deepEqual(active(), [second.id]);
+  assert.equal(sql.prepare("SELECT decided_by FROM staging_proposals WHERE id = ?").get(approved.id).decided_by, "policy:" + first.id);
+  assert.ok(sql.prepare("SELECT revoked_at FROM staging_policy_rules WHERE id = ?").get(first.id).revoked_at);
+  const saves = await Promise.all([policy(limits), policy(limits)].map(async r => ok(await r)));
+  assert.equal(active().length, 1);
+  assert.ok(saves.some(r => r.id === active()[0]));
+  await refused(await policy({ revoke: second.id }), 404, "not_found");
+  const globalId = active()[0];
+  const scoped = await ok(await policy({ ...limits, agentId: "specific" }));
+  const edited = await ok(await policy({ ...limits, agentId: "specific" }));
+  assert.deepEqual(active(), [globalId, edited.id]);
+  assert.ok(!active().includes(scoped.id));
+});
+
+const emailRule = { action: "email.send", dailyLimitMinor: 2 };
+const singleEmail = { tool: emailRule.action, args: { ...catalogCases[2][1], recipientsCount: 1 } };
+
+test("invalid rule limits return a plain explanation", async t => {
+  const { policy } = await policyAccount(t);
+  for (const rule of [
+    { ...limits, dailyLimitMinor: 1233 }, { ...limits, maxAmountMinor: 0 },
+    { ...emailRule, maxAmountMinor: 1 },
+    ...[null, 0, 51, 1.5].map(dailyLimitMinor => ({ ...emailRule, dailyLimitMinor })),
+  ]) {
+    const response = await policy(rule);
+    assert.equal(response.status, 400);
+    const { error, detail } = await response.json();
+    assert.equal(error, "invalid_rule");
+    assert.ok(detail);
+  }
+});
+
+test("legacy inconsistent refunds and uncapped emails are listed but inactive", async t => {
+  const { policy, sql, pending } = await policyAccount(t);
+  const [tool, args] = catalogCases[1];
+  const insert = sql.prepare("INSERT INTO staging_policy_rules VALUES (?, ?, ?, ?, ?, NULL, 1, NULL)");
+  insert.run("refund", fixture.userHandle, tool, 3000, 1000);
+  insert.run("email", fixture.userHandle, singleEmail.tool, null, null);
+  await pending({ tool, args });
+  await pending(singleEmail);
+  const [email, refund] = await ok(await policy());
+  assert.equal(refund.valid, false);
+  assert.equal(refund.label, "Refunds");
+  assert.equal(refund.problem, "Daily limit is lower than the per-request limit");
+  assert.equal(email.valid, false);
+  assert.match(email.problem, /50 emails/);
+});
+
+test("single-recipient email cap holds across concurrent proposals and rolls over after 24 hours", async t => {
+  const { policy, propose, pending, sql } = await policyAccount(t);
+  const { id } = await ok(await policy(emailRule));
+  await pending({ tool: singleEmail.tool, args: catalogCases[2][1] });
+  const first = await propose(singleEmail);
+  assert.ok(first.autoApproved);
+  const race = await Promise.all([propose(singleEmail), propose(singleEmail)]);
+  assert.equal(race.filter(r => r.autoApproved).length, 1);
+  await pending(singleEmail);
+  assert.deepEqual(await ok(await policy()), [{ ...emailRule, id, label: "Single-recipient emails",
+    agentId: null, usedCount: 2, maxAmountMinor: null, valid: true }]);
+  sql.prepare("UPDATE staging_proposals SET decided_at = ? WHERE id = ?").run(Date.now() - 86400001, first.id);
+  assert.ok((await propose(singleEmail)).autoApproved);
+});
+
+test("only newest duplicate is visible and eligible, and saving or turning off retires both", async t => {
+  const { policy, sql, pending } = await policyAccount(t);
+  const insert = sql.prepare("INSERT INTO staging_policy_rules VALUES (?, ?, 'email.send', NULL, ?, NULL, ?, NULL)");
+  insert.run("new", fixture.userHandle, null, 2);
+  insert.run("old", fixture.userHandle, 10, 1);
+  assert.deepEqual((await ok(await policy())).map(r => r.id), ["new"]);
+  await pending(singleEmail);
+  const { id } = await ok(await policy(emailRule));
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_policy_rules WHERE revoked_at IS NOT NULL").get().n, 2);
+  insert.run("older", fixture.userHandle, 10, 1);
+  await ok(await policy({ revoke: id }));
+  assert.deepEqual(await ok(await policy()), []);
+});
+
 test("policy step-up for creation only, rule cap and ownership", async t => {
   const { sql, policy, request } = await policyAccount(t);
   await refused(await request("policy", { body: limits }), 401, "unauthorized");
@@ -1613,7 +1701,8 @@ test("policy step-up for creation only, rule cap and ownership", async t => {
   sql.exec("UPDATE staging_sessions SET created_at = created_at - 601000");
   await refused(await policy(limits), 403, "step_up_required");
   sql.prepare("UPDATE staging_sessions SET created_at = ?").run(Date.now());
-  for (let i = 0; i < 10; i++) await ok(await policy(limits));
+  for (let i = 0; i < 10; i++) await ok(await policy({ ...limits, agentId: String(i) }));
+  await ok(await policy({ ...limits, agentId: "0" }));
   await refused(await policy(limits), 409, "too_many_rules");
   const rules = await ok(await policy());
   assert.equal(rules.length, 10);
@@ -1646,7 +1735,7 @@ test("critical and excluded actions stay pending even with injected rules", asyn
       .run(crypto.randomUUID(), fixture.userHandle, tool);
     await pending({ tool, args });
   }
-  await ok(await policy({ action: "email.send" }));
+  await ok(await policy(emailRule));
   const [, [refund, refundArgs], [tool, args]] = catalogCases;
   await pending({ tool, args });
   assert.equal((await propose({ tool, args: { ...args, recipientsCount: 1 } })).autoApproved, true);
@@ -1701,7 +1790,7 @@ test("history requires a session, orders decisions and survives invalid stored a
   insert.run("no", JSON.stringify(payment.args), "rejected", "rejected", 3);
   insert.run("yes", JSON.stringify(payment.args), "redeemed", "passkey", 2);
   const rows = await ok(await history());
-  assert.deepEqual(rows.map(r => [r.id, r.decidedBy]), [[id, "automatic rule"], ["broken", "expired"], ["no", "rejected"], ["yes", "you"]]);
+  assert.deepEqual(rows.map(r => [r.id, r.decidedBy]), [[id, "Automatic: Payments rule"], ["broken", "expired"], ["no", "rejected"], ["yes", "you"]]);
   assert.equal(rows[1].title, "Unknown action");
   assert.equal(rows[0].agentId, "legacy");
   assert.equal(rows[0].title, "Send a payment");

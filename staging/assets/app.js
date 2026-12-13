@@ -1,6 +1,6 @@
 const byId = id => document.getElementById(id);
 const credentialStorageKey = "pulsegate.staging.credential";
-const buttons = ["add-rule", "practice", "show-invite", "enroll", "begin", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "enable-alerts", "disable-alerts"].map(byId);
+const buttons = ["practice", "show-invite", "enroll", "begin", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "enable-alerts", "disable-alerts"].map(byId);
 const messages = {
   invalid_rule: "Check the amounts and action.",
   too_many_rules: "Revoke an existing rule before adding another.",
@@ -28,6 +28,7 @@ let linkedChallengePending = false;
 let token;
 let countdown;
 let busy = false;
+let editing;
 let leaving = false;
 let offline = navigator.onLine === false || document.documentElement.hasAttribute("data-offline");
 
@@ -212,7 +213,8 @@ async function api(endpoint, body) {
       proposal = token = undefined;
       byId("review").hidden = true;
     }
-    throw Object.assign(new Error(messages[result.error] ?? "Staging is unavailable. Try again."), { code: result.error });
+    const message = result.error === "invalid_rule" && result.detail ? result.detail : messages[result.error];
+    throw Object.assign(new Error(message ?? "Staging is unavailable. Try again."), { code: result.error });
   }
   return result;
 }
@@ -223,6 +225,7 @@ function updateControls() {
   byId("enable-alerts").hidden = Boolean(subscription);
   byId("alerts-on").hidden = byId("disable-alerts").hidden = !subscription;
   const pending = proposalId ? reviewed?.status === "pending" : Boolean(proposal);
+  validateRule();
   buttons.forEach(button => { button.disabled = busy || offline || leaving; });
   if (!supportsAlerts || Notification.permission === "denied") byId("enable-alerts").disabled = true;
   for (const id of ["approve", "reject"]) {
@@ -385,48 +388,152 @@ window.addEventListener("keydown", event => {
 
 const euros = minor => "€" + (minor / 100).toFixed(2);
 
+const kinds = new Map([
+  ["payments.send", "Payments"],
+  ["payments.refund", "Refunds"],
+  ["email.send", "Single-recipient emails"],
+]);
+const editor = byId("rule-form");
+
+function ruleState(rule, label) {
+  if (!rule) return "Off: always asks you";
+  if (!rule.valid) {
+    const problem = rule.problem || "Check the limits";
+    return "Needs fixing: " + problem[0].toLowerCase() + problem.slice(1);
+  }
+  if (rule.action === "email.send") {
+    return `Up to ${rule.dailyLimitMinor} ${rule.dailyLimitMinor === 1 ? "email" : "emails"} a day: ${rule.usedCount} sent today`;
+  }
+  return `${label} up to ${euros(rule.maxAmountMinor)} each, at most ${euros(rule.dailyLimitMinor)} a day: ${euros(rule.usedMinor)} used today`;
+}
+
+function ruleButton(text, callback) {
+  const button = element("button", text);
+  button.type = "button";
+  button.addEventListener("click", () => {
+    if (!busy && !offline && !leaving) return callback();
+  });
+  return button;
+}
+
+function ruleRow(action, rule) {
+  const label = rule?.label ?? kinds.get(action) ?? "Unsupported rule";
+  const item = element("li", "");
+  const state = element("div", ruleState(rule, label));
+  if (rule && !rule.valid) state.className = "rule-warning";
+  item.append(element("strong", label), state);
+  if (rule?.agentId) item.append(element("small", "Only for agent " + rule.agentId));
+  const actions = element("div", "");
+  actions.className = "rule-actions";
+  if (kinds.has(action)) {
+    actions.append(ruleButton(rule ? "Edit" : "Turn on", () => openEditor(item, action, rule)));
+  }
+  if (rule) {
+    const off = ruleButton("Turn off", async () => {
+      off.disabled = true;
+      try {
+        await api("policy", { revoke: rule.id });
+        await loadRules();
+      } catch (error) {
+        off.disabled = false;
+        announce(error.message);
+      }
+    });
+    actions.append(off);
+  }
+  item.append(actions);
+  return item;
+}
+
 async function loadRules() {
   const list = byId("rules");
   try {
     const rules = await api("policy");
+    closeEditor();
     list.replaceChildren();
-    if (!rules.length) list.append(element("li", "No automatic approvals."));
+    for (const action of kinds.keys()) {
+      list.append(ruleRow(action, rules.find(rule => rule.action === action && !rule.agentId)));
+    }
     for (const rule of rules) {
-      const limits = rule.action === "email.send" ? "Single recipient" :
-        `Up to ${euros(rule.maxAmountMinor)} · ${euros(rule.usedMinor)} of ${euros(rule.dailyLimitMinor)} used in 24 hours`;
-      const item = element("li", "");
-      const revoke = element("button", "Revoke");
-      revoke.addEventListener("click", async () => {
-        if (busy || offline || leaving) return;
-        revoke.disabled = true;
-        try {
-          await api("policy", { revoke: rule.id });
-          await loadRules();
-        } catch (error) {
-          revoke.disabled = false;
-          announce(error.message);
-        }
-      });
-      item.append(element("strong", rule.action), element("span", rule.agentId ?? "All agents"), element("span", limits), revoke);
-      list.append(item);
+      if (rule.agentId || !kinds.has(rule.action)) list.append(ruleRow(rule.action, rule));
     }
   } catch {
+    closeEditor();
     list.textContent = "Could not load automatic approvals.";
   }
 }
 
-byId("rule-action").addEventListener("change", () => {
-  const email = byId("rule-action").value === "email.send";
-  byId("limits").hidden = byId("maximum").disabled = byId("daily").disabled = email;
-  byId("email-limit").hidden = !email;
-});
+function closeEditor() {
+  editor.hidden = true;
+  if (editing) byId("preferences").append(editor);
+  editing = undefined;
+}
+byId("cancel-rule").addEventListener("click", closeEditor);
+
+function openEditor(item, action, rule) {
+  editing = { action };
+  if (rule?.agentId) editing.agentId = rule.agentId;
+  item.append(editor);
+  editor.hidden = false;
+  const email = action === "email.send";
+  const max = byId("maximum");
+  const daily = byId("daily");
+  byId("per-request").hidden = max.disabled = email;
+  byId("daily-label").textContent = email ? "Emails per day" : "Per day (€)";
+  daily.min = daily.step = email ? "1" : "0.01";
+  daily.max = email ? "50" : "500";
+  daily.inputMode = email ? "numeric" : "decimal";
+  byId("rule-help").textContent = email ? "1 to 50 emails a day, one recipient each" : "Up to €100 per request, €500 a day";
+  max.value = rule?.maxAmountMinor == null ? "" : String(rule.maxAmountMinor / 100);
+  daily.value = rule?.dailyLimitMinor == null ? "" : String(rule.dailyLimitMinor / (email ? 1 : 100));
+  const presets = byId("presets");
+  presets.replaceChildren();
+  const choices = email ? [["5", "", "5"], ["20", "", "20"], ["50", "", "50"]] :
+    [["Small", "10", "50"], ["Medium", "30", "100"]];
+  for (const [name, each, total] of choices) {
+    presets.append(ruleButton(name, () => {
+      max.value = each;
+      daily.value = total;
+      validateRule();
+    }));
+  }
+  if (!email) presets.append(ruleButton("Custom", () => {
+    max.focus();
+    max.select();
+  }));
+  if (!rule) {
+    max.value = email ? "" : "10";
+    daily.value = email ? "5" : "50";
+  }
+  validateRule();
+}
+
+function validateRule() {
+  if (!editing) return;
+  const email = editing.action === "email.send";
+  const max = byId("maximum").value;
+  const daily = byId("daily").value;
+  const money = (value, ceiling) => /^(?:\d+\.?\d{0,2}|\.\d{1,2})$/.test(value) && +value > 0 && +value <= ceiling;
+  let message = "";
+  if (email) {
+    if (!/^\d+$/.test(daily) || +daily < 1 || +daily > 50) message = "Enter a whole number from 1 to 50.";
+  } else if (!money(max, 100)) message = "Enter €0.01 to €100 per request.";
+  else if (!money(daily, 500)) message = "Enter €0.01 to €500 per day.";
+  else if (+daily < +max) message = "Daily limit must be at least the per-request limit.";
+  byId("rule-error").textContent = message;
+  byId("rule-error").hidden = !message;
+  byId("save-rule").disabled = Boolean(message) || busy || offline || leaving;
+  if (message) return;
+  const rule = { ...editing };
+  if (!email) rule.maxAmountMinor = Math.round(Number(max) * 100);
+  rule.dailyLimitMinor = email ? Number(daily) : Math.round(Number(daily) * 100);
+  return rule;
+}
+editor.addEventListener("input", validateRule);
 
 handle("rule-form", async () => {
-  const rule = { action: byId("rule-action").value };
-  if (rule.action !== "email.send") {
-    rule.maxAmountMinor = Math.round(Number(byId("maximum").value) * 100);
-    rule.dailyLimitMinor = Math.round(Number(byId("daily").value) * 100);
-  }
+  const rule = validateRule();
+  if (!rule) return;
   try {
     await api("policy", rule);
   } catch (error) {
@@ -435,7 +542,7 @@ handle("rule-form", async () => {
     await signin(Boolean(credentialId), true);
     await api("policy", rule);
   }
-  announce("Automatic approval added.");
+  announce("Automatic approval saved.");
   await loadRules();
 }, "submit");
 
@@ -554,7 +661,7 @@ async function review() {
   byId("consequences").textContent = reviewed.consequence;
   byId("reason").hidden = !reviewed.reason;
   byId("reason").textContent = reviewed.reason ? "Reason: " + reviewed.reason : "";
-  byId("details").textContent = reviewed.tool + "\n" + JSON.stringify(reviewed.args, null, 2);
+  byId("details").textContent = reviewed.title + "\n" + JSON.stringify(reviewed.args, null, 2);
   byId("settings").hidden = byId("access").hidden = true;
   byId("review").hidden = false;
   byId("enrollment").hidden = !invite;

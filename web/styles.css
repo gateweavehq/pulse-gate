@@ -207,15 +207,37 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
 .approve-app #preferences li {
   display: grid; gap: 6px; padding-block: 12px; border-top: 1px solid var(--border);
 }
-.approve-app #preferences li button { justify-self: start; }
-.approve-app #preferences small, .approve-app #rules span { color: var(--muted); }
-.approve-app #rule-form { display: grid; gap: 12px; }
+.approve-app #preferences small, .approve-app #preferences p { color: var(--muted); font-size: .9rem; }
+.approve-app #rules { margin-bottom: 0; }
+.approve-app #rules li { gap: 8px; padding-block: 16px; }
+.approve-app #rules li:has(#rule-form:not([hidden])) > .rule-actions { display: none; }
+.approve-app #rules strong { font-size: 1.1rem; }
+.approve-app .rule-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.approve-app .rule-actions button { padding: 8px 14px; font-size: .94rem; }
+.approve-app .rule-actions button:first-child:not(.approve) { color: var(--accent); border-color: var(--accent); }
+.approve-app #presets button { flex: 1; padding-inline: 6px; color: var(--ink); border-color: var(--border); }
+.approve-app #save-rule:disabled { opacity: .5; }
+.approve-app .rule-warning { background: var(--badge); color: var(--badge-ink); padding: 8px 12px; border-radius: 8px; }
+.approve-app #rule-form {
+  display: grid; gap: 12px; padding: 12px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.approve-app #rule-form label { font-size: .9rem; }
+.approve-app #per-request[hidden] + label { grid-column: 1 / -1; }
 .approve-app #limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.approve-app #rule-form input, .approve-app #rule-form select {
-  width: 100%; min-height: 44px; font: inherit; color: inherit; background: var(--surface);
+.approve-app #rule-form input {
+  width: 100%; min-height: 44px; margin-top: 4px; font-size: 1rem; color: inherit; background: var(--surface);
   border: 1px solid var(--border); border-radius: 8px; padding: 8px;
 }
 .approve-app #history { margin-top: 20px; border-top: 1px solid var(--border); padding-top: 16px; }
 @media (min-width: 960px) {
-  .approve-app:has(#inbox:not([hidden])) #preferences { width: 340px; }
+  .approve-app:has(#preferences:not([hidden])) { max-width: 1040px; }
+  .approve-app main:has(#preferences:not([hidden])) {
+    display: grid; grid-template-columns: minmax(0, 1fr) 340px; column-gap: 28px; align-items: start;
+  }
+  .approve-app main > * { grid-column: 1 / -1; }
+  .approve-app #preferences { grid-column: 2; margin-top: 0; }
+  .approve-app #alerts { grid-column: 1 / -1; }
+  .approve-app .workspace:has(#inbox[hidden]) { grid-column: 1; }
+  .approve-app .workspace:has(#inbox:not([hidden])) { margin-bottom: 24px; }
 }
