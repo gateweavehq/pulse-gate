@@ -59,7 +59,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       const list: unknown = await post("pending", {});
       if (before !== generation || stopped) return;
       if (!Array.isArray(list)) throw new Error("Invalid pending list");
-      cached = list.slice(0, 20).flatMap(item => pendingProposal(origin, item) ?? []);
+      cached = list.slice(0, 50).flatMap(item => pendingProposal(origin, item) ?? []);
       failures = 0;
     } catch { failures++; }
     if (!stopped && !synced && before === generation) timer = setTimeout(poll, failures >= 3 ? 15000 : 3000);
@@ -78,7 +78,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       if (stopped || queueSocket !== socket) return;
       const list = liveState(event.data)?.pending;
       if (!Array.isArray(list)) return;
-      cached = list.slice(0, 20).flatMap(item => {
+      cached = list.slice(0, 50).flatMap(item => {
         const entry = approverEntry(item);
         if (!entry || !uuid.test(entry.id) || !entry.summary || entry.summary.length > 512 || entry.expiresAt <= Date.now()) return [];
         return [{ ...entry, approvalUrl: origin + "/staging/#approve=" + entry.id }];

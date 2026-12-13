@@ -6,6 +6,7 @@ import {
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { base64url, importJWK, type JWK } from "jose";
+import { socketAgentHeader } from "./staging-socket.mjs";
 import { ApprovalLive, type LiveState } from "./live.mjs";
 import { approveWithPasskey, redeemSignedApproval } from "./approval.mjs";
 import { isTopLevelPasskeyResponse } from "./passkeys.js";
@@ -98,27 +99,31 @@ function changed(result: WriteResult): boolean {
   return result.success && result.meta.changes === 1;
 }
 
-async function readBody(request: Request): Promise<Record<string, unknown> | Response> {
+async function boundedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | Response> {
   const reader = request.body?.getReader();
   if (!reader) return json({ error: "invalid_request" }, 400);
-  const decoder = new TextDecoder();
+  const buffer = new Uint8Array(16_384);
   let total = 0;
-  let text = "";
   try {
     while (true) {
       const chunk = await reader.read();
-      if (chunk.done) break;
-      total += chunk.value.byteLength;
-      if (total > 16_384) {
+      if (chunk.done) return buffer.subarray(0, total);
+      if (total + chunk.value.byteLength > buffer.length) {
         await reader.cancel();
         return json({ error: "request_too_large" }, 413);
       }
-      text += decoder.decode(chunk.value, { stream: true });
+      buffer.set(chunk.value, total);
+      total += chunk.value.byteLength;
     }
   } finally {
     reader.releaseLock();
   }
-  const body = JSON.parse(text + decoder.decode()) as Record<string, unknown> | null;
+}
+
+async function readBody(request: Request): Promise<Record<string, unknown> | Response> {
+  const bytes = await boundedBody(request);
+  if (bytes instanceof Response) return bytes;
+  const body = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown> | null;
   return body && !Array.isArray(body) && typeof body === "object"
     ? body : json({ error: "invalid_request" }, 400);
 }
@@ -152,7 +157,7 @@ async function routeLive(request: Request, env: Env, url: URL) {
   const response = await routeAgentRequest(request, env, {
     prefix: "staging/agents",
     onBeforeRequest: missing,
-    async onBeforeConnect(_request, route) {
+    async onBeforeConnect(forwarded, route) {
       const queue = route.className === "Approver" && route.name === "staging"
         && url.pathname === "/staging/agents/approver/staging";
       const proposal = route.className === "ApprovalLive" && url.pathname === "/staging/agents/approval-live/" + route.name;
@@ -161,6 +166,9 @@ async function routeLive(request: Request, env: Env, url: URL) {
       if (!agent) return json({ error: "unauthorized" }, 401);
       if (queue && !agent.isApprover) return missing();
       if (proposal && !await lookup(env.DB, route.name, agent.isApprover ? undefined : agent.id)) return missingProposal();
+      forwarded.headers.set(socketAgentHeader, agent.id);
+      forwarded.headers.delete("authorization");
+      return forwarded;
     },
   });
   return !response || response.status === 400 ? missing() : response;
@@ -215,8 +223,10 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       const result = await db.prepare(`INSERT INTO staging_proposals
         (id, tool, args_json, action_hash, summary, status, created_at, expires_at, agent_id)
         SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ? WHERE
-        (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 20`)
-        .bind(id, "payments.send", canonicalJSON(args), digest, summary, now, now + 300_000, agent.id, now).run();
+        (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 50
+        AND (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
+          AND coalesce(agent_id, 'legacy') = ?) < 10`)
+        .bind(id, "payments.send", canonicalJSON(args), digest, summary, now, now + 300_000, agent.id, now, now, agent.id).run();
       if (!changed(result)) return json({ error: "too_many_pending" }, 409);
       if (env.STAGING_VAPID_PRIVATE_JWK) {
         ctx.waitUntil(notifySubscribers(db, env.STAGING_VAPID_PRIVATE_JWK).catch(() => console.count("staging push failure")));
@@ -228,7 +238,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       const { results } = await db.prepare(`SELECT id, tool, args_json, action_hash, summary, expires_at
         FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
         AND (? = 1 OR coalesce(agent_id, 'legacy') = ?)
-        ORDER BY created_at DESC, rowid DESC LIMIT 20`).bind(Date.now(), Number(agent.isApprover), agent.id).all<Proposal>();
+        ORDER BY created_at DESC, rowid DESC LIMIT 50`).bind(Date.now(), Number(agent.isApprover), agent.id).all<Proposal>();
       return json(results.map(p => ({ id: p.id, tool: p.tool, args: JSON.parse(p.args_json),
         digest: p.action_hash, summary: p.summary, expiresAt: p.expires_at, approvalUrl: approvalUrl(p.id) })));
     }
@@ -274,6 +284,11 @@ export default {
       if (url.pathname === "/staging/mcp") {
         const agent = url.origin === env.STAGING_ORIGIN && await agentFrom(request, env);
         if (!agent) return json({ error: "unauthorized" }, 401);
+        if (request.body) {
+          const bytes = await boundedBody(request);
+          if (bytes instanceof Response) return bytes;
+          request = new Request(request, { body: bytes });
+        }
         return await serveMcp(request, agent.id, (route, body) => agentOperation(env, ctx, agent, route, body, true));
       }
       if (!url.pathname.startsWith("/staging/api/")) return json({ error: "not_found" }, 404);

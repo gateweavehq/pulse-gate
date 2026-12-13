@@ -1,5 +1,6 @@
 /// <reference types="@cloudflare/workers-types" />
-import { Agent, type Connection } from "agents";
+import { StagingSocketAgent } from "./staging-socket.mjs";
+import type { Connection } from "agents";
 
 export interface LiveState {
   status: "pending" | "approved" | "rejected" | "redeemed" | "expired";
@@ -8,7 +9,7 @@ export interface LiveState {
   updatedAt: number;
 }
 
-export class ApprovalLive extends Agent<Cloudflare.Env, LiveState> {
+export class ApprovalLive extends StagingSocketAgent<LiveState> {
   shouldConnectionBeReadonly() { return true; }
 
   validateStateChange(_next: LiveState, source: Connection | "server") {

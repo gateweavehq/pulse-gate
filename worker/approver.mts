@@ -1,4 +1,5 @@
-import { Agent, type Connection } from "agents";
+import { StagingSocketAgent } from "./staging-socket.mjs";
+import type { Connection } from "agents";
 
 import { approverEntry, type ApproverEntry } from "../src/approverEntry.js";
 
@@ -12,13 +13,13 @@ export function entryFromRow(row: QueueRow) {
 
 interface Queue { pending: ApproverEntry[]; updatedAt: number }
 
-export class Approver extends Agent<{ DB: D1Database }, Queue> {
+export class Approver extends StagingSocketAgent<Queue> {
   initialState: Queue = { pending: [], updatedAt: 0 };
 
   async onStart() {
     const now = Date.now();
     const { results } = await this.env.DB.prepare(`SELECT id, tool, args_json, summary, expires_at AS expiresAt
-      FROM staging_proposals WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at LIMIT 20`)
+      FROM staging_proposals WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at LIMIT 50`)
       .bind(now).all<QueueRow>();
     await this.update(results.flatMap(row => entryFromRow(row) ?? []), now);
   }
@@ -45,7 +46,7 @@ export class Approver extends Agent<{ DB: D1Database }, Queue> {
   }
 
   private async update(items: ApproverEntry[], now: number) {
-    const pending = items.filter(p => p.expiresAt > now).sort((a, b) => a.expiresAt - b.expiresAt).slice(0, 20);
+    const pending = items.filter(p => p.expiresAt > now).sort((a, b) => a.expiresAt - b.expiresAt).slice(0, 50);
     this.setState({ pending, updatedAt: now });
     if (pending.length) {
       const expiry = pending[0].expiresAt;
