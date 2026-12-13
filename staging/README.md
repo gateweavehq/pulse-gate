@@ -207,7 +207,7 @@ In the agent shell, set `PULSEGATE_EXECUTOR_KEY` from the executor key file and 
 npm run agent:llm -- "Pay 12.34 EUR to vendor@gateweave.com"
 ```
 
-Approve the proposal in the staging companion while the agent polls. The agent prints each tool name and status, followed by the total input and output tokens. One status call keeps polling while the proposal is pending, at least three seconds apart and up to 20 polls (a minute or more, depending on how fast the server answers), so the person has time to approve. A receipt from any poll is held by the agent. The agent allows eight model turns and up to five minutes for the payment loop.
+Approve the proposal in the staging companion while the agent polls. The agent prints each tool name and status, followed by the total input and output tokens. One status call keeps polling while the proposal is pending, at least three seconds apart and up to 20 polls (at least 57 seconds, longer when the server answers slowly), so the person has time to approve. A receipt from any poll is held by the agent. The agent allows eight model turns and up to five minutes for the payment loop.
 
 In Sentry’s staging environment, open `invoke_agent pulsegate-payments` to see the model, token counts, tool names and durations. The agent sends trace headers to the configured MCP origin so each Worker tool call appears on the same trace. A successful CLI exit requires a confirmed simulated redemption, in addition to a normal model stop. Sentry excludes prompts, responses, tool arguments and results, receipts and keys. The agent holds each claimed receipt in memory for redemption and gives OpenRouter a placeholder.
 
