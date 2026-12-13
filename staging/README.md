@@ -30,6 +30,24 @@ local test belong to localhost. Serve the staging assets and API under the
 same origin. The
 session cookie lasts up to 12 hours. Each approval requires a fresh assertion from a passkey belonging to the signed-in approver.
 
+## Verify a receipt offline
+
+Save the receipt token in a file. Download the public key set from the trusted staging host before going offline.
+
+```sh
+curl -fsS https://pulse-staging.gateweave.com/.well-known/jwks.json -o staging-jwks.json
+node scripts/verify-receipt.mjs receipt.jwt --jwks staging-jwks.json --action-hash "$digest"
+```
+
+Supply the expected SHA-256 action digest to check the signed `act` claim. Omit
+`--action-hash` to skip the comparison (`actionHashMatched` is then `null`).
+Without `--jwks`, the verifier fetches the hosted key set. For another staging
+instance, pass its trusted HTTPS JWKS URL or a local key set file with `--jwks`
+and its exact origin with `--issuer`.
+The verifier checks the signature and claims and requires the protected header
+to specify `alg: "Ed25519"` and `typ: "pulsegate-approval+jwt"`. Whether a receipt was already
+consumed is server state and can only be determined by the server.
+
 ## Approver accounts
 
 Apply migration 0008 after 0007 and before deploying the staging Worker and page. Existing passkeys sharing a user handle belong to one account named “existing approver”. On a browser that previously registered a passkey, “Use the remembered passkey” also supports credentials that require their ID to be supplied.
@@ -110,14 +128,14 @@ Include the same top-level `ratelimits` block as the local config. Enrollment an
 ]
 ```
 
-Add the binding and append the SQLite migration in the external hosted Wrangler config. Preserve earlier migration entries. Include the socket and MCP routes in the existing Worker-first asset routes.
+Add the binding and append the SQLite migration in the external hosted Wrangler config. Preserve earlier migration entries. Include `/.well-known/jwks.json` and the socket and MCP routes in the existing Worker-first asset routes.
 
 ```jsonc
 "durable_objects": { "bindings": [{ "name": "ApprovalLive", "class_name": "ApprovalLive" }, { "name": "Approver", "class_name": "Approver" }] },
 "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalLive"] }, { "tag": "v2", "new_sqlite_classes": ["Approver"] }],
 "assets": {
   "directory": "<path-to-repo>/site-staging",
-  "run_worker_first": ["/api/*", "/agents/*", "/mcp", "/staging/api/*", "/staging/agents/*", "/staging/mcp", "/staging/", "/staging/index.html"]
+  "run_worker_first": ["/.well-known/jwks.json", "/api/*", "/agents/*", "/mcp", "/staging/api/*", "/staging/agents/*", "/staging/mcp", "/staging/", "/staging/index.html"]
 }
 ```
 
