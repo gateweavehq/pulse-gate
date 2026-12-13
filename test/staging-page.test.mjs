@@ -37,6 +37,7 @@ for (const decision of ["approve", "reject"]) {
       async fetch(path, init) {
         const route = path.replace("/api/", "");
         if (route === "session") return Response.json({ signedIn: true, keyPathEnabled: false });
+        if (route === "policy") { routes.push(route); return Response.json([]); }
         const body = JSON.parse(init.body);
         routes.push(route);
         if (route === "pending") return Response.json([]);
@@ -67,7 +68,7 @@ for (const decision of ["approve", "reject"]) {
     assert.match(node("expiry").textContent, /Expires in/);
     assert.equal(node("redeem").hidden, true);
     await node(decision).click(event);
-    assert.deepEqual(routes, ["pending", "proposal", "approval/start", "approval/" + (decision === "approve" ? "finish" : "reject"), "proposal"]);
+    assert.deepEqual(routes, ["pending", "proposal", "policy", "approval/start", "approval/" + (decision === "approve" ? "finish" : "reject"), "proposal"]);
     assert.equal(focused, "status");
     assert.match(node("status").textContent, new RegExp(status, "i"));
     assert.equal(node("status").textContent, decision === "approve"
@@ -99,6 +100,7 @@ for (const expired of [false, true]) {
         assert.ok(!path.includes(invite));
         if (route === "session") return Response.json({ signedIn: false, keyPathEnabled: false });
         routes.push(route);
+        if (route === "policy") return Response.json([]);
         const body = JSON.parse(init.body);
         assert.equal(init.headers.authorization, undefined);
         if (route === "pending") return Response.json([]);
@@ -122,7 +124,7 @@ for (const expired of [false, true]) {
     assert.equal(node("account").hidden, false);
     assert.equal(node("enrollment").hidden, false);
     await node("enroll").click(event);
-    assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending"]);
+    assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending", "policy"]);
     await node("practice").click(event);
     assert.equal(node("review").hidden, false);
     assert.equal(node("requester").textContent, "Practice request (not from an agent)");
@@ -133,7 +135,7 @@ for (const expired of [false, true]) {
     assert.equal(node("redeem").hidden, true);
     assert.equal(node("again").hidden, false);
     assert.deepEqual(stored, [["pulsegate.staging.credential", "credential"]]);
-    assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending", "approval/start", "approval/finish", "redeem"]);
+    assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending", "policy", "approval/start", "approval/finish", "redeem"]);
   });
 }
 
@@ -308,7 +310,7 @@ test("signed-out sign-in is visible outside Details and offers invite entry", as
       calls.push(route);
       if (route === "session") return Response.json({ signedIn: false, keyPathEnabled: false });
       assert.equal(init.headers.authorization, undefined);
-      if (route === "pending") return Response.json([]);
+      if (route === "pending" || route === "policy") return Response.json([]);
       if (route === "session/start") return Response.json({ id: "signin", options: {} });
       if (route === "session/finish") return Response.json({ credentialId: "credential" });
       assert.deepEqual(JSON.parse(init.body), { credentialId: "credential" });
@@ -325,11 +327,11 @@ test("signed-out sign-in is visible outside Details and offers invite entry", as
   await node("signin").click({ preventDefault() {} });
   assert.equal(node("account").hidden, true);
   assert.equal(node("signout").hidden, false);
-  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending"]);
+  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "policy"]);
   assert.equal(node("practice").hidden, false);
   await node("practice").click({ preventDefault() {} });
   assert.equal(node("review").hidden, false);
-  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "approval/start"]);
+  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "policy", "approval/start"]);
 });
 
 for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "expired-session"]) {
@@ -367,7 +369,7 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
         const route = path.replace("/api/", "");
         routes.push(route);
         if (route === "session") return Response.json({ signedIn: mode !== "legacy", keyPathEnabled: mode === "legacy" });
-        if (route === "pending") return Response.json([]);
+        if (route === "pending" || route === "policy") return Response.json([]);
         if (route === "proposal") return Response.json({ ...reviewFields, status, tool: "payments.send",
           summary: "Review simulated payment", args: { amountMinor: 1234, recipient: "test@example.test", currency: "EUR" },
           expiresAt: Date.now() + 60000,
@@ -399,7 +401,7 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
     const canonical = "https://pulse.example.test/#approve=" + id;
     assert.equal(node("approval-recovery-url").value, canonical);
     assert.equal(node("approve").disabled, mode === "expired-session");
-    const expected = mode === "legacy" ? ["session", "proposal"] : ["session", "pending", "proposal"];
+    const expected = mode === "legacy" ? ["session", "proposal"] : ["session", "pending", "proposal", "policy"];
     if (mode !== "unavailable") expected.push("approval/start");
     if (mode !== "unavailable" && mode !== "legacy") expected.push("approval/abandon");
     assert.deepEqual(routes, expected);
@@ -444,6 +446,7 @@ for (const waiting of [true, false]) {
         const route = path.replace("/api/", "");
         if (route === "session") return Response.json({ signedIn: true, keyPathEnabled: false });
         routes.push(route);
+        if (route === "policy") return Response.json([]);
         if (route === "pending") return Response.json(waiting ? [{ id }] : []);
         return Response.json({ id: "challenge", options: {} });
       },
@@ -457,7 +460,7 @@ for (const waiting of [true, false]) {
       assert.deepEqual(routes, ["pending"]);
     } else {
       assert.equal(reloads, 0);
-      assert.deepEqual(routes, ["pending"]);
+      assert.deepEqual(routes, ["pending", "policy"]);
       assert.deepEqual(JSON.parse(JSON.stringify(replaced)), [[null, "", "/"]]);
       assert.equal(node("status").textContent, "No requests waiting. You'll get a notification when an agent asks.");
     }
@@ -488,7 +491,7 @@ test("a #pending tap with no remembered passkey says only that nothing waits", a
   };
   vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(routes, ["pending"]);
+  assert.deepEqual(routes, ["pending", "policy"]);
   assert.deepEqual(JSON.parse(JSON.stringify(replaced)), [[null, "", "/"]]);
   assert.equal(node("status").textContent, "No requests waiting. You'll get a notification when an agent asks.");
 });
@@ -548,6 +551,7 @@ async function installedPage({ count = 0, waiting = true, badges = true } = {}) 
     async fetch(path) {
       routes.push(path);
       if (path === "/api/session") return Response.json({ signedIn: true, keyPathEnabled: false });
+      if (path === "/api/policy") return Response.json([]);
       if (path === "/api/pending") return Response.json(Array.from({ length: count }, (_, i) => ({
         id: "pending_" + i, title: "Delete data", summary: "Delete orders", risk: "critical", expiresAt: Date.now() + 60000,
       })));
@@ -565,7 +569,7 @@ const clickEvent = { preventDefault() {} };
 
 test("empty signed-in home starts practice only on request", async () => {
   const { node, routes } = await installedPage();
-  assert.deepEqual(routes, ["/api/session", "/api/pending"]);
+  assert.deepEqual(routes, ["/api/session", "/api/pending", "/api/policy"]);
   assert.equal(node("status").textContent, "No requests waiting. You'll get a notification when an agent asks.");
   assert.equal(node("alerts").hidden, false);
   assert.equal(node("alerts-off").hidden, false);
@@ -608,3 +612,54 @@ test("controllerchange defers reload until approval finishes", async () => {
   assert.equal(routes.at(-1), "/api/approval/finish");
   assert.equal(location.reloads, 1);
 });
+
+for (const retryFails of [false, true]) {
+  test("rules and history use textContent and step-up retries once, retry fails = " + retryFails, async () => {
+    const nodes = new Map();
+    function node(id) {
+      if (!nodes.has(id)) nodes.set(id, Object.assign(domElement(), { focus() {} }));
+      return nodes.get(id);
+    }
+    const writes = [];
+    let prompts = 0;
+    const context = {
+      setInterval() {}, window: { addEventListener() {} }, location: { hash: "" },
+      document: { createElement: domElement, getElementById: node, documentElement: { hasAttribute: () => false } },
+      localStorage: { getItem: () => "registered", setItem() {} },
+      PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+      navigator: { credentials: { get() {
+        prompts++;
+        assert.equal(node("status").textContent, "Confirm with your passkey to change automatic approvals");
+        return { toJSON: () => ({}) };
+      } } },
+      async fetch(path, init) {
+        if (path === "/api/session") return Response.json({ signedIn: true });
+        if (path === "/api/pending") return Response.json([]);
+        if (path === "/api/session/start") return Response.json({ id: "signin", options: {} });
+        if (path === "/api/session/finish") return Response.json({ credentialId: "registered" });
+        if (path === "/api/history") return Response.json([{ title: "<script>", summary: "<img>", decidedBy: "you", decidedAt: 1 }]);
+        if (init.method === "GET") return Response.json([{ action: "email.send", id: "rule", agentId: "<img>" }]);
+        writes.push(JSON.parse(init.body));
+        if (!writes.at(-1).revoke && (writes.length === 1 || retryFails)) return Response.json({ error: "step_up_required" }, { status: 403 });
+        return Response.json({});
+      },
+    };
+    vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(node("preferences").hidden, false);
+    assert.equal(node("rules").children[0].children[1].textContent, "<img>");
+    node("history").open = true;
+    await node("history").toggle();
+    assert.equal(node("decisions").children[0].children[0].textContent, "<script>");
+    assert.equal(node("decisions").children[0].children[1].textContent, "<img>");
+    node("rule-action").value = "payments.send";
+    node("maximum").value = "1.23";
+    node("daily").value = "5";
+    await node("rule-form").submit({ preventDefault() {} });
+    assert.equal(prompts, 1);
+    const rule = { action: "payments.send", maxAmountMinor: 123, dailyLimitMinor: 500 };
+    assert.deepEqual(writes, [rule, rule]);
+    await node("rules").children[0].children.at(-1).click();
+    assert.deepEqual(writes.at(-1), { revoke: "rule" });
+  });
+}

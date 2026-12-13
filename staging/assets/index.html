@@ -91,6 +91,32 @@
       <span id="alerts-on" hidden>Alerts on</span>
       <button id="disable-alerts" type="button" hidden>Turn off</button>
     </div>
+    <div id="preferences" hidden>
+      <section aria-labelledby="automatic">
+        <h2 id="automatic">Automatic approvals</h2>
+        <p>Small, low-risk requests within these limits are approved without asking you. Deletions, deploys, admin access and shell commands always ask.</p>
+        <ul id="rules"></ul>
+        <form id="rule-form">
+          <label>Action
+            <select id="rule-action">
+              <option>payments.send</option>
+              <option>payments.refund</option>
+              <option>email.send</option>
+            </select>
+          </label>
+          <div id="limits">
+            <label>Up to €<input id="maximum" type="number" min="0.01" max="100" step="0.01" required></label>
+            <label>Daily limit €<input id="daily" type="number" min="0.01" max="500" step="0.01" required></label>
+          </div>
+          <p id="email-limit" hidden>Any agent can send single-recipient emails without asking. No daily limit.</p>
+          <button id="add-rule" type="submit">Add rule for all agents</button>
+        </form>
+      </section>
+      <details id="history">
+        <summary>Recent decisions</summary>
+        <ul id="decisions"></ul>
+      </details>
+    </div>
   </main>
 </body>
 </html>

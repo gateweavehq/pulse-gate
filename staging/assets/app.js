@@ -1,7 +1,10 @@
 const byId = id => document.getElementById(id);
 const credentialStorageKey = "pulsegate.staging.credential";
-const buttons = ["practice", "show-invite", "enroll", "begin", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "enable-alerts", "disable-alerts"].map(byId);
+const buttons = ["add-rule", "practice", "show-invite", "enroll", "begin", "approve", "reject", "redeem", "again", "signin", "remembered", "signout", "enable-alerts", "disable-alerts"].map(byId);
 const messages = {
+  invalid_rule: "Check the amounts and action.",
+  too_many_rules: "Revoke an existing rule before adding another.",
+  step_up_required: "Confirm with your passkey to change automatic approvals",
   unauthorized: "Sign in to continue.",
   invite_refused: "This invite is unavailable. Request a new invite.",
   enroll_passkey_first: "Sign in with a passkey registered to this account.",
@@ -183,7 +186,7 @@ async function api(endpoint, body) {
   let response, result;
   try {
     response = await fetch("/api/" + endpoint, {
-      method: "POST",
+      method: body === undefined ? "GET" : "POST",
       headers: { "content-type": "application/json", ...(keyPathEnabled && !signedIn && byId("access-key").value
         ? { authorization: "Bearer " + byId("access-key").value } : {}) },
       body: JSON.stringify(body),
@@ -209,7 +212,7 @@ async function api(endpoint, body) {
       proposal = token = undefined;
       byId("review").hidden = true;
     }
-    throw new Error(messages[result.error] ?? "Staging is unavailable. Try again.");
+    throw Object.assign(new Error(messages[result.error] ?? "Staging is unavailable. Try again."), { code: result.error });
   }
   return result;
 }
@@ -308,6 +311,7 @@ byId("visibility").addEventListener("click", () => {
 });
 
 function showAccess() {
+  byId("preferences").hidden = !signedIn;
   byId("intro").textContent = signedIn ? "Your passkey lets the agent run the approved action once." : explainer;
   byId("intro").hidden = signedIn && !proposalId;
   byId("choose").hidden = true;
@@ -379,6 +383,80 @@ window.addEventListener("keydown", event => {
   }
 });
 
+const euros = minor => "€" + (minor / 100).toFixed(2);
+
+async function loadRules() {
+  const list = byId("rules");
+  try {
+    const rules = await api("policy");
+    list.replaceChildren();
+    if (!rules.length) list.append(element("li", "No automatic approvals."));
+    for (const rule of rules) {
+      const limits = rule.action === "email.send" ? "Single recipient" :
+        `Up to ${euros(rule.maxAmountMinor)} · ${euros(rule.usedMinor)} of ${euros(rule.dailyLimitMinor)} used in 24 hours`;
+      const item = element("li", "");
+      const revoke = element("button", "Revoke");
+      revoke.addEventListener("click", async () => {
+        if (busy || offline || leaving) return;
+        revoke.disabled = true;
+        try {
+          await api("policy", { revoke: rule.id });
+          await loadRules();
+        } catch (error) {
+          revoke.disabled = false;
+          announce(error.message);
+        }
+      });
+      item.append(element("strong", rule.action), element("span", rule.agentId ?? "All agents"), element("span", limits), revoke);
+      list.append(item);
+    }
+  } catch {
+    list.textContent = "Could not load automatic approvals.";
+  }
+}
+
+byId("rule-action").addEventListener("change", () => {
+  const email = byId("rule-action").value === "email.send";
+  byId("limits").hidden = byId("maximum").disabled = byId("daily").disabled = email;
+  byId("email-limit").hidden = !email;
+});
+
+handle("rule-form", async () => {
+  const rule = { action: byId("rule-action").value };
+  if (rule.action !== "email.send") {
+    rule.maxAmountMinor = Math.round(Number(byId("maximum").value) * 100);
+    rule.dailyLimitMinor = Math.round(Number(byId("daily").value) * 100);
+  }
+  try {
+    await api("policy", rule);
+  } catch (error) {
+    if (error.code !== "step_up_required") throw error;
+    announce("Confirm with your passkey to change automatic approvals");
+    await signin(Boolean(credentialId), true);
+    await api("policy", rule);
+  }
+  announce("Automatic approval added.");
+  await loadRules();
+}, "submit");
+
+byId("history").addEventListener("toggle", async () => {
+  if (!signedIn || !byId("history").open) return;
+  const list = byId("decisions");
+  try {
+    const decisions = await api("history");
+    list.replaceChildren();
+    if (!decisions.length) list.append(element("li", "No decisions yet."));
+    for (const d of decisions) {
+      const item = element("li", "");
+      item.append(element("strong", d.title), element("span", d.summary),
+        element("small", [d.status, d.decidedBy, d.agentId, new Date(d.decidedAt).toLocaleString()].filter(Boolean).join(" · ")));
+      list.append(item);
+    }
+  } catch {
+    list.textContent = "Could not load recent decisions.";
+  }
+});
+
 async function openPending() {
   try {
     waiting = await api("pending", {});
@@ -404,6 +482,7 @@ async function openPending() {
     byId("status").textContent = "No requests waiting. You'll get a notification when an agent asks.";
     byId("practice").hidden = !credentialId;
   }
+  if (signedIn) void loadRules();
   await restoreAlerts().catch(() => {});
 }
 
@@ -415,11 +494,12 @@ async function enterAccount(id) {
   await openPending();
 }
 
-async function signin(remembered) {
+async function signin(remembered, refreshing = false) {
   requirePasskey("get");
   const { id, options } = await api("session/start", remembered ? { credentialId } : {});
   const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
   const result = await api("session/finish", { id, response: passkey.toJSON() });
+  if (refreshing) return rememberCredential(result.credentialId);
   await enterAccount(result.credentialId);
 }
 handle("signin", () => signin(false));
@@ -493,7 +573,7 @@ async function review() {
       approved: remaining ? "Approved. " + (reviewed.agentName || "The agent") + " may run this once within " + remaining + " min." : "Approved. The receipt has expired.",
       rejected: "Rejected. The agent cannot run it.",
       expired: "Expired",
-      redeemed: "The agent ran the simulated action.",
+      redeemed: reviewed.tool === "shell.command" ? "Claude Code redeemed the approval." : "The agent ran the simulated action.",
     };
     announce(outcomes[reviewed.status] ?? "Proposal " + reviewed.status + ".");
   }

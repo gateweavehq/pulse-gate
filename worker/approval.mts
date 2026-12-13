@@ -1,6 +1,6 @@
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { base64url, jwtVerify, SignJWT } from "jose";
-import { approvalReceiptLifetimeMs, issueApprovalReceipt, type VerifiedApproval } from "./issuance.js";
+import { approvalReceiptLifetimeMs, issueApprovalReceipt, type PolicyDatabase, type PolicyApproval, type VerifiedApproval } from "./issuance.js";
 import { verifyApprovalPasskey } from "./passkeys.js";
 import { consumeApprovalReceipt } from "./receipts.js";
 
@@ -38,7 +38,20 @@ export async function approveWithPasskey(
   const committed = await issueApprovalReceipt(db, { ...snapshot, ...verified }, jti, nowMs);
   if (!committed) return null;
 
-  return new SignJWT({ act: challenge.actionHash, nonce: challenge.nonce })
+  return signReceipt(challenge, jti, nowMs, config);
+}
+
+export async function approveByPolicy(db: PolicyDatabase, ruleId: string,
+  approval: Omit<PolicyApproval, "proposal">, proposal: (token: string) => PolicyApproval["proposal"],
+  config: ApprovalTokenConfig & { privateKey: CryptoKey }, nowMs: number) {
+  const jti = crypto.randomUUID();
+  const token = await signReceipt(approval.challenge, jti, nowMs, config, ruleId);
+  return issueApprovalReceipt(db, { ...approval, proposal: proposal(token) }, jti, nowMs);
+}
+
+function signReceipt(challenge: VerifiedApproval["challenge"], jti: string, nowMs: number,
+  config: ApprovalTokenConfig & { privateKey: CryptoKey }, policy?: string) {
+  return new SignJWT({ act: challenge.actionHash, nonce: challenge.nonce, ...(policy && { policy }) })
     .setProtectedHeader({ alg: algorithm, typ: tokenType, kid: config.keyId })
     .setIssuer(config.issuer)
     .setAudience(challenge.audience)
