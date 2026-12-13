@@ -19,6 +19,7 @@ const proposalId = location.hash.match(/^#approve=([A-Za-z0-9_-]{8,64})$/)?.[1];
 let reviewed;
 let credentialId = readCredential();
 let proposal;
+let linkedChallengePending = false;
 let token;
 let countdown;
 let busy = false;
@@ -217,7 +218,7 @@ function showBrowserRecovery() {
   byId("passkey-recovery-detail").textContent = invite
     ? "Open the original invitation from your message in that browser."
     : "If you opened this page inside another app, use its Open in browser option." +
-      (proposalId && proposal ? " If the request is still in use, wait for the first passkey prompt to expire before retrying." : "");
+      (linkedChallengePending ? " If the first prompt is still active, wait for it to expire. If the approval expires first, ask the agent for a new request." : "");
   const showLink = Boolean(proposalId);
   byId("approval-recovery-link").hidden = !showLink;
   if (showLink) link.value = location.origin + "/#approve=" + proposalId;
@@ -338,6 +339,7 @@ async function review() {
   if (reviewed.status === "pending") {
     byId("status").textContent = "";
     byId("summary").focus();
+    if (!signedIn) showBrowserRecovery();
     countdown = setInterval(updateExpiry, 1000);
     updateExpiry();
   } else {
@@ -379,7 +381,10 @@ handle("access", async () => {
 handle("again", begin);
 handle("approve", async () => {
   requirePasskey("get");
-  if (proposalId) await startLinked();
+  if (proposalId) {
+    await startLinked();
+    linkedChallengePending = true;
+  }
   let passkey;
   try {
     passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(proposal.options) });
@@ -388,6 +393,7 @@ handle("approve", async () => {
       // Release only this unused assertion. The original proposal remains pending.
       try {
         await api("approval/abandon", { id: proposal.id, proposalId });
+        linkedChallengePending = false;
         proposal = undefined;
       } catch {
         // A failed handoff leaves the original challenge subject to its normal expiry.
@@ -396,6 +402,7 @@ handle("approve", async () => {
     throw error;
   }
   ({ token } = await api("approval/finish", { id: proposal.id, response: passkey.toJSON() }));
+  linkedChallengePending = false;
   proposal = undefined;
   if (proposalId) return review();
   announce("Approved — the single-use receipt is ready.");
@@ -404,6 +411,7 @@ handle("approve", async () => {
 handle("reject", async () => {
   if (proposalId) await startLinked();
   await api("approval/reject", { id: proposal.id });
+  linkedChallengePending = false;
   proposal = token = undefined;
   if (proposalId) return review();
   announce("Rejected. The test action did not run.");
