@@ -57,3 +57,30 @@ test("key script writes a private file and prints only the hashed INSERT", t => 
   assert.notEqual(run().status, 0);
   assert.ok(readFileSync(path, "utf8") === key);
 });
+
+test("invite script prints only a hashed INSERT and writes the code once", t => {
+  const dir = mkdtempSync(join(tmpdir(), "pulsegate-invite-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "invite");
+  const name = "O'Brien";
+  const run = () => spawnSync(process.execPath, ["scripts/approver-invite.mjs", name, "--out", path], { encoding: "utf8" });
+  const before = Date.now();
+  const { status, stdout, stderr } = run();
+  const code = readFileSync(path, "utf8");
+  assert.equal(status, 0);
+  assert.equal(stderr, "");
+  if (process.platform !== "win32") assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.ok(Buffer.from(code, "base64url").length >= 16);
+  assert.ok(!stdout.includes(code));
+  assert.match(stdout, /^INSERT INTO staging_invites [^\n]+;\n$/);
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE staging_invites(code_hash TEXT, approver_name TEXT, expires_at INTEGER)");
+  db.exec(stdout);
+  const row = db.prepare("SELECT * FROM staging_invites").get();
+  assert.equal(row.code_hash, keyHash(code));
+  assert.equal(row.approver_name, name);
+  assert.ok(row.expires_at >= before + 86400000 && row.expires_at <= Date.now() + 86400000);
+  assert.notEqual(run().status, 0);
+  assert.equal(readFileSync(path, "utf8"), code);
+});

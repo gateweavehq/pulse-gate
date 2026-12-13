@@ -28,11 +28,12 @@ const digest = await actionHash("payments.send", {
 const api = "/staging/api/";
 const routes = ["enroll/start", "enroll/finish", "approval/start", "approval/finish", "approval/reject", "redeem"];
 
-async function setup(t) {
+async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers"]) {
+    if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
   total = sql.prepare("SELECT total_changes() AS n");
@@ -93,14 +94,15 @@ async function setup(t) {
       };
     } },
     ApprovalLive: binding,
-    DB, STAGING_ENABLED: "true", STAGING_ORIGIN: origin, STAGING_ACCESS_KEY: "a".repeat(40),
+    DB, STAGING_ENABLED: "true", STAGING_ORIGIN: origin, STAGING_ACCESS_KEY: randomBytes(32).toString("hex"),
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
   async function request(route, { method = "POST", body = {}, raw, key = env.STAGING_ACCESS_KEY,
-    headerOrigin = origin, urlOrigin = origin } = {}) {
+    cookie, headerOrigin = origin, urlOrigin = origin } = {}) {
     const path = route.startsWith("/") ? route : api + route;
     const headers = { Origin: headerOrigin, "Content-Type": "application/json" };
     if (headerOrigin === null) delete headers.Origin;
+    if (cookie) headers.Cookie = cookie;
     if (key != null) headers.Authorization = `Bearer ${key}`;
     return staging.fetch(new Request(urlOrigin + path, {
       method, headers, body: method === "GET" ? undefined : raw ?? JSON.stringify(body),
@@ -148,17 +150,17 @@ test("access requires the bearer key and both matching origins", async t => {
     { key: null }, { key: "wrong" }, { key: "b".repeat(40) },
     { headerOrigin: "https://other.test" }, { urlOrigin: "https://other.test" },
   ]) {
-    await refused(await request("enroll/start", options), 401, "unauthorized");
+    await refused(await request("proposal", options), 401, "unauthorized");
   }
   env.STAGING_ACCESS_KEY = "a".repeat(31);
-  await refused(await request("enroll/start"), 401, "unauthorized");
+  await refused(await request("proposal"), 401, "unauthorized");
 });
 
 test("request bodies are capped at 16 KiB", async t => {
   const { request } = await setup(t);
   const raw = '{"x":""}'.padEnd(16_384);
-  await ok(await request("enroll/start", { raw }));
-  await refused(await request("enroll/start", { raw: raw + " " }), 413, "request_too_large");
+  await ok(await request("session/start", { raw }));
+  await refused(await request("session/start", { raw: raw + " " }), 413, "request_too_large");
 });
 
 test("requests require a JSON object", async t => {
@@ -168,11 +170,23 @@ test("requests require a JSON object", async t => {
   }
 });
 
+function createInvite(sql) {
+  const invite = randomBytes(32).toString("base64url");
+  sql.prepare("INSERT INTO staging_invites(code_hash, approver_name, expires_at) VALUES (?, ?, ?)")
+    .run(hash(invite), "Staging approver", Date.now() + 86400000);
+  return invite;
+}
+
+function hash(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
 test("enrollment start requires user verification and replaces expired rows", async t => {
   const { sql, request } = await setup(t);
-  const expired = await ok(await request("enroll/start"));
+  const invite = createInvite(sql);
+  const expired = await ok(await request("enroll/start", { key: null, body: { invite } }));
   sql.prepare("UPDATE staging_enrollments SET expires_at = 0 WHERE id = ?").run(expired.id);
-  const { id, options } = await ok(await request("enroll/start"));
+  const { id, options } = await ok(await request("enroll/start", { key: null, body: { invite } }));
   assert.equal(options.authenticatorSelection.userVerification, "required");
   assert.notEqual(id, expired.id);
   assert.deepEqual(sql.prepare("SELECT id, challenge FROM staging_enrollments").all().map(row => ({ ...row })),
@@ -181,16 +195,17 @@ test("enrollment start requires user verification and replaces expired rows", as
 
 test("unknown and expired enrollments cannot finish", async t => {
   const { sql, request } = await setup(t);
-  const { id } = await ok(await request("enroll/start"));
+  const invite = createInvite(sql);
+  const { id } = await ok(await request("enroll/start", { key: null, body: { invite } }));
   sql.prepare("UPDATE staging_enrollments SET expires_at = 0 WHERE id = ?").run(id);
   for (const enrollment of ["unknown", id]) {
-    await refused(await request("enroll/finish", { body: { id: enrollment } }), 409, "enrollment_expired");
+    await refused(await request("enroll/finish", { body: { invite, id: enrollment } }), 409, "enrollment_expired");
   }
 });
 
 // A 'none' attestation, as requested by enroll/start, needs no attestation signature.
-function registration(challenge, context) {
-  const id = Buffer.from(credential.id, "base64url");
+function registration(challenge, context, credentialId = credential.id) {
+  const id = Buffer.from(credentialId, "base64url");
   const idLength = Buffer.alloc(2);
   idLength.writeUInt16BE(id.length);
   const authData = Buffer.concat([
@@ -204,7 +219,7 @@ function registration(challenge, context) {
   ]));
   const clientData = { type: "webauthn.create", origin, challenge, ...context };
   return {
-    type: "public-key", id: credential.id, rawId: credential.id, clientExtensionResults: {},
+    type: "public-key", id: credentialId, rawId: credentialId, clientExtensionResults: {},
     response: {
       clientDataJSON: Buffer.from(JSON.stringify(clientData)).toString("base64url"),
       attestationObject: Buffer.from(attestation).toString("base64url"),
@@ -214,12 +229,13 @@ function registration(challenge, context) {
 
 test("enrollment finish accepts only top-level registration", async t => {
   const { sql, request } = await setup(t);
-  const { id, options } = await ok(await request("enroll/start"));
-  const finish = context => request("enroll/finish", { body: { id, response: registration(options.challenge, context) } });
+  const invite = createInvite(sql);
+  const { id, options } = await ok(await request("enroll/start", { key: null, body: { invite } }));
+  const finish = context => request("enroll/finish", { body: { invite, id, response: registration(options.challenge, context) } });
   await refused(await finish({ crossOrigin: true }), 403, "passkey_refused");
   await refused(await finish({ topOrigin: origin }), 403, "passkey_refused");
   assert.deepEqual(await ok(await finish({ crossOrigin: false })), { credentialId: credential.id });
-  assert.equal(sql.prepare("SELECT user_handle FROM approval_passkeys WHERE id = ?").get(credential.id).user_handle, userHandle);
+  assert.equal(sql.prepare("SELECT user_handle FROM approval_passkeys WHERE id = ?").get(credential.id).user_handle, options.user.id);
   assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_enrollments").get().n, 0);
 });
 
@@ -617,7 +633,7 @@ test("propose schedules an empty push per subscription and forgets only gone end
   const { agent, env, sql, background } = await setup(t);
   const statuses = [201, 404, 410, 429, 500, 503];
   const endpoints = statuses.map(status => "https://web.push.apple.com/" + status);
-  for (const endpoint of endpoints) sql.prepare("INSERT INTO staging_push_subscriptions VALUES (?, 1)").run(endpoint);
+  for (const endpoint of endpoints) sql.prepare("INSERT INTO staging_push_subscriptions (endpoint, created_at) VALUES (?, 1)").run(endpoint);
   const calls = [];
   t.mock.method(globalThis, "fetch", async (endpoint, options) => {
     calls.push({ endpoint, options });
@@ -930,4 +946,164 @@ test("MCP payment tools isolate callers, claim once and redeem once", async t =>
   sql.prepare("UPDATE staging_proposals SET args_json = ? WHERE id = ?").run(JSON.stringify(payment.args), id);
   assert.deepEqual((await redeem()).structuredContent, { simulated: true });
   assert.equal((await redeem()).isError, true);
+});
+
+test("a single-use invite admits exactly one racing enrollment", async t => {
+  const { sql, request } = await setup(t);
+  const invite = createInvite(sql);
+  const post = (route, body) => request(route, { key: null, body });
+  const attempts = await Promise.all([0, 1].map(async () => {
+    const { id, options } = await ok(await post("enroll/start", { invite }));
+    return { invite, id, response: registration(options.challenge, {}, randomBytes(32).toString("base64url")) };
+  }));
+  const results = await Promise.all(attempts.map(body => post("enroll/finish", body)));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 403]);
+  await refused(results.find(r => !r.ok), 403, "invite_refused");
+  await refused(await post("enroll/start", { invite }), 403, "invite_refused");
+  await refused(await post("enroll/finish", attempts[0]), 403, "invite_refused");
+  const success = results.find(r => r.ok);
+  const { credentialId } = await ok(success);
+  const cookie = success.headers.get("set-cookie").split(";")[0];
+  assert.deepEqual(await ok(await request("session", { method: "GET", cookie })), {
+    signedIn: true, name: "Staging approver", keyPathEnabled: true,
+  });
+  const rows = sql.prepare(`SELECT p.id FROM approval_passkeys p JOIN staging_approvers a ON a.id = p.approver_id
+    JOIN staging_sessions s ON s.approver_id = a.id`).all();
+  assert.deepEqual(rows.map(r => r.id), [credentialId]);
+});
+
+test("expired and unknown invites receive the same refusal", async t => {
+  const { sql, request } = await setup(t);
+  const invite = createInvite(sql);
+  const { id, options } = await ok(await request("enroll/start", { body: { invite } }));
+  sql.exec("UPDATE staging_invites SET expires_at = 0");
+  for (const code of [invite, randomBytes(32).toString("hex")]) {
+    for (const route of ["enroll/start", "enroll/finish"]) {
+      await refused(await request(route, { body: { invite: code, id, response: registration(options.challenge) } }), 403, "invite_refused");
+    }
+  }
+});
+
+async function account(t) {
+  const ctx = await setup(t, sql => {
+    sql.prepare("INSERT INTO approval_passkeys (id, user_handle, public_key, counter) VALUES (?, ?, ?, ?)")
+      .run(credential.id, fixture.userHandle, credential.publicKey, credential.counter);
+  });
+  const { request, sql } = ctx;
+  async function signin() {
+    const { id, options } = await ok(await request("session/start", { key: null }));
+    assert.equal(options.allowCredentials?.length ?? 0, 0);
+    assert.equal(options.userVerification, "required");
+    sql.prepare("UPDATE staging_signins SET challenge = ? WHERE id = ?").run(fixture.withVerification.challenge, id);
+    const finish = () => request("session/finish", { key: null, body: { id, response: fixture.withVerification.response } });
+    return { response: await finish(), finish };
+  }
+  return { ...ctx, signin };
+}
+
+test("backfill links existing passkeys and sign-in issues a hashed 12-hour session", async t => {
+  const { sql, request, signin, env } = await account(t);
+  const { response, finish } = await signin();
+  assert.deepEqual(await ok(response), { credentialId: credential.id });
+  const cookieHeader = response.headers.get("set-cookie");
+  assert.match(cookieHeader, /^__Host-pg_session=[A-Za-z0-9_-]{43}; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=43200$/);
+  const cookie = cookieHeader.split(";")[0];
+  const row = sql.prepare("SELECT * FROM staging_sessions").get();
+  assert.equal(row.token_hash, hash(cookie.split("=")[1]));
+  assert.equal(row.expires_at - row.created_at, 43200000);
+  const passkey = sql.prepare("SELECT * FROM approval_passkeys").get();
+  assert.equal(passkey.approver_id, row.approver_id);
+  assert.ok(passkey.counter > credential.counter);
+  sql.prepare("UPDATE approval_passkeys SET counter = ?").run(credential.counter);
+  await refused(await finish(), 403, "passkey_refused");
+  delete env.STAGING_ACCESS_KEY;
+  assert.deepEqual(await ok(await request("session", { method: "GET", cookie })), {
+    signedIn: true, name: "existing approver", keyPathEnabled: false,
+  });
+  const body = { credentialId: credential.id };
+  await ok(await request("approval/start", { cookie, body }));
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  await ok(await request("push/subscribe", { cookie, body: { endpoint: "https://web.push.apple.com/account" } }));
+  assert.equal(sql.prepare("SELECT approver_id FROM staging_push_subscriptions").get().approver_id, row.approver_id);
+  sql.exec("UPDATE staging_approvers SET revoked_at = 1");
+  await refused(await request("approval/start", { cookie, body }), 401, "unauthorized");
+});
+
+for (const table of ["approval_passkeys", "staging_approvers"]) {
+  test("sign-in refuses revoked rows in " + table, async t => {
+    const { sql, signin } = await account(t);
+    sql.exec(`UPDATE ${table} SET revoked_at = 1`);
+    await refused((await signin()).response, 403, "passkey_refused");
+  });
+}
+
+test("a revoked session loses tester access on the next request", async t => {
+  const { request, signin } = await account(t);
+  const { response } = await signin();
+  const cookie = response.headers.get("set-cookie").split(";")[0];
+  await ok(await request("session/end", { cookie, key: null }));
+  await refused(await request("proposal", { cookie, key: null }), 401, "unauthorized");
+});
+
+test("an expired session loses tester access", async t => {
+  const { request, signin, sql } = await account(t);
+  const cookie = (await signin()).response.headers.get("set-cookie").split(";")[0];
+  sql.exec("UPDATE staging_sessions SET expires_at = 0");
+  await refused(await request("proposal", { cookie, key: null }), 401, "unauthorized");
+});
+
+test("a cookie-authenticated POST requires the exact Origin", async t => {
+  const { request, signin } = await account(t);
+  const cookie = (await signin()).response.headers.get("set-cookie").split(";")[0];
+  for (const headerOrigin of ["https://other.test", null]) {
+    await refused(await request("session/end", { headerOrigin, cookie, key: null }), 401, "unauthorized");
+  }
+});
+
+test("removing the tester key closes the bearer path", async t => {
+  const { env, request } = await setup(t);
+  const key = env.STAGING_ACCESS_KEY;
+  await refused(await request("proposal", { key }), 409, "approval_unavailable");
+  delete env.STAGING_ACCESS_KEY;
+  await refused(await request("proposal", { key }), 401, "unauthorized");
+  await refused(await request("proposal"), 401, "unauthorized");
+});
+
+test("only the signed-in passkey owner can finish an approval", async t => {
+  const { sql, request, signin } = await account(t);
+  const cookie = (await signin()).response.headers.get("set-cookie").split(";")[0];
+  // Restore the fixture counter so its signed assertion can be used for an action.
+  sql.prepare("UPDATE approval_passkeys SET counter = ?").run(credential.counter);
+  const { id } = await ok(await request("approval/start", { cookie, body: { credentialId: credential.id } }));
+  sql.prepare("UPDATE challenges SET nonce = ? WHERE id = ?").run(fixture.withVerification.challenge, id);
+  const owner = sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id;
+  sql.exec("INSERT INTO staging_approvers (id, name, created_at) VALUES ('other', 'Other', 1)");
+  sql.exec("UPDATE staging_sessions SET approver_id = 'other'");
+  const finish = () => request("approval/finish", { key: null, cookie, body: { id, response: fixture.withVerification.response } });
+  await refused(await finish(), 409, "approval_unavailable");
+  sql.prepare("UPDATE staging_sessions SET approver_id = ?").run(owner);
+  await ok(await finish());
+  assert.equal(sql.prepare("SELECT approver_id FROM approval_receipts").get().approver_id, owner);
+});
+
+test("registration challenges stay bound to the invite that started them", async t => {
+  const { sql, request } = await setup(t);
+  const first = createInvite(sql);
+  const second = createInvite(sql);
+  const { id, options } = await ok(await request("enroll/start", { body: { invite: first } }));
+  const response = registration(options.challenge);
+  await refused(await request("enroll/finish", { body: { id, invite: second, response } }), 409, "enrollment_expired");
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_invites WHERE used_at IS NULL").get().n, 2);
+  await ok(await request("enroll/finish", { body: { id, invite: first, response } }));
+});
+
+test("a sign-in assertion cannot finish after its challenge expires", async t => {
+  const { request, sql } = await account(t);
+  const { id } = await ok(await request("session/start", { key: null }));
+  const pending = sql.prepare("SELECT expires_at FROM staging_signins WHERE id = ?").get(id);
+  assert.ok(pending.expires_at > Date.now() && pending.expires_at <= Date.now() + 120000);
+  sql.prepare("UPDATE staging_signins SET challenge = ?, expires_at = 0 WHERE id = ?").run(fixture.withVerification.challenge, id);
+  await refused(await request("session/finish", { key: null, body: { id, response: fixture.withVerification.response } }),
+    403, "passkey_refused");
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_sessions").get().n, 0);
 });

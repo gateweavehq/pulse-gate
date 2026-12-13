@@ -9,7 +9,7 @@ ID so revisiting staging can reuse the same passkey.
 ## Local validation
 
 Create `staging/.dev.vars` with `STAGING_ENABLED=true`, `STAGING_ORIGIN=http://localhost:8787`,
-independent random `STAGING_ACCESS_KEY` and `STAGING_AGENT_KEY` values of at least 32 characters each, and
+a random `STAGING_AGENT_KEY` of at least 32 characters for the legacy agent, and
 `STAGING_SIGNING_JWK` containing a local Ed25519 private JWK. Keep all secrets
 out of Git. The supplied config uses a synthetic database ID for local use.
 
@@ -20,7 +20,7 @@ wrangler d1 migrations apply pulse-staging-local --local --config staging/wrangl
 wrangler dev --local --config staging/wrangler.local.jsonc
 ```
 
-Open `http://localhost:8787/staging/`. Register a passkey, review the test
+Open a local invite link as described below. Register a passkey, review the test
 action, approve it with that passkey and run the test action. Create another
 proposal and reject it to verify the refusal path.
 
@@ -28,14 +28,29 @@ For hosted testing, use a dedicated staging D1 binding and managed secrets.
 Use the exact HTTPS origin the tester opens. WebAuthn credentials in the
 local test belong to localhost. Serve the staging assets and API under the
 same origin. The public demo assets can be served alongside them. The
-staging access key is supplied only to authorized testers.
+session cookie lasts up to 12 hours. Each approval requires a fresh assertion from a passkey belonging to the signed-in approver.
+
+## Approver accounts
+
+Apply migration 0008 after 0007 and before deploying the staging Worker and page. Existing passkeys sharing a user handle belong to one account named “existing approver”. On a browser that previously registered a passkey, “Use the remembered passkey” also supports credentials that require their ID to be supplied.
+
+For each new approver, generate an invite and apply the printed INSERT to the staging database. For example, with a private directory and your hosted configuration:
+
+```sh
+node scripts/approver-invite.mjs "Approver name" --out "$key_dir/approver.invite" > "$key_dir/approver-invite.sql"
+wrangler d1 execute "$database" --remote --config "$config" --file "$key_dir/approver-invite.sql"
+```
+
+For local testing, use the local database and Wrangler configuration above with `--local`. Deliver the file contents privately to the approver in the fragment of `/staging/#invite=<code>` on the staging origin. The invite expires after 24 hours and admits one enrollment. Returning approvers use “Sign in with passkey”.
+
+After verifying account sign-in, remove `STAGING_ACCESS_KEY` from local configuration and delete the hosted secret with `wrangler secret delete STAGING_ACCESS_KEY --config "$config"`. Account sign-in needs no replacement secret. To revoke access, set `staging_approvers.revoked_at` for the account or `staging_sessions.revoked_at` for an individual session to the current Unix time in milliseconds.
 
 ## Agent handoff
 
-Apply all migrations through `0007_staging_agents.sql` before publishing
+Apply all migrations through `0008_staging_approvers.sql` before publishing
 the staging Worker and assets. Give each executor its own agent key and use a
 key named `companion` for the companion. See **Hosted deploy** below.
-The browser uses the separate tester access key. The public VAPID key uses GET. Other API requests use POST with JSON. Browser requests must also supply the matching Origin.
+The browser reads session status and the public VAPID key with GET. Browser API writes use POST with JSON and the exact staging Origin.
 
 The following shell example uses curl and jq. Keep the same local action
 through proposal and redemption. A proposal waits up to five minutes and the
@@ -98,7 +113,7 @@ Add the binding and append the SQLite migration in the external hosted Wrangler 
 }
 ```
 
-Set the hosted config's `STAGING_ENABLED` to `"true"` and `STAGING_ORIGIN` to the exact HTTPS origin. Keep the hosted tester secret `STAGING_ACCESS_KEY` and Ed25519 `STAGING_SIGNING_JWK` configured. The existing `STAGING_AGENT_KEY` stays active as agent ID `legacy` during the migration. Proposals created before migration 0007 have a NULL owner and belong to `legacy`.
+Set the hosted config's `STAGING_ENABLED` to `"true"` and `STAGING_ORIGIN` to the exact HTTPS origin. Keep the Ed25519 `STAGING_SIGNING_JWK` configured. The optional `STAGING_ACCESS_KEY` enables bearer access during the transition. The existing `STAGING_AGENT_KEY` stays active as agent ID `legacy` during the migration. Proposals created before migration 0007 have a NULL owner and belong to `legacy`.
 
 Run these commands from the repo root in a shell with access to the staging account. Substitute the external hosted config path and its D1 database name. The script creates a new mode-600 file and emits the INSERT containing the key hash. Use a fresh filename and name for each additional executor.
 
@@ -118,7 +133,7 @@ wrangler deploy --config "$config"
 
 To revoke a D1-backed agent, run `node scripts/agent-key.mjs --revoke <agent-id>` and apply its output to the staging database with the same operator credentials. New requests are refused after the update. Each live object checks its connected recipients before broadcasting and closes revoked or untagged sockets at that point.
 
-The migration command must apply through `0007_staging_agents.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
+The migration command must apply through `0008_staging_approvers.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
 
 ```sh
 export PULSEGATE_STAGING_URL='https://<staging-host>'

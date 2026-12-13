@@ -22,16 +22,21 @@
       <button id="dismiss-hint" type="button" aria-label="Dismiss install hint">Dismiss</button>
     </p>
     <p id="offline" role="status" hidden>Offline, cannot approve.</p>
-    <form class="panel" id="access">
+    <div id="account" hidden>
+      <button id="signin">Sign in with passkey</button>
+      <button id="remembered" hidden>Use the remembered passkey</button>
+    </div>
+    <div id="enrollment" hidden><button id="enroll">Join with invite</button></div>
+    <button id="signout" hidden>Sign out</button>
+    <form class="panel" id="access" hidden>
       <label for="access-key">Staging access key</label>
-      <p id="key-hint">The staging access key from your tester invitation.</p>
+      <p id="key-hint">Available during the account migration.</p>
       <div class="field">
         <input id="access-key" type="password" required autocomplete="off" spellcheck="false" aria-describedby="key-hint">
         <button id="visibility" type="button" aria-label="Show access key">Show</button>
       </div>
       <button id="begin" type="submit">Continue</button>
     </form>
-    <div id="enrollment" hidden><button id="enroll">Register a passkey for this browser</button></div>
     <div id="alerts" hidden>
       <button id="enable-alerts" type="button">Turn on approval alerts</button>
       <span id="alerts-on" hidden>Alerts are on</span>
@@ -51,7 +56,6 @@
     </section>
     <p id="status" role="status" tabindex="-1"></p>
     <button id="again" hidden>Review another test action</button>
-    <button id="replace" hidden>Register a different passkey</button>
   </main>
 </body>
 </html>
