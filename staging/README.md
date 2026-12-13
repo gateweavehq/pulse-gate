@@ -102,6 +102,14 @@ migration 0005 triggers.
 
 ### Hosted deploy
 
+Include the same top-level `ratelimits` block as the local config. Enrollment and sign-in share a limit of 20 requests per IP per 60 seconds at each Cloudflare location. Reserve namespace ID `4101` for this limiter in the account.
+
+```jsonc
+"ratelimits": [
+  { "name": "CEREMONY_LIMITER", "namespace_id": "4101", "simple": { "limit": 20, "period": 60 } }
+]
+```
+
 Add the binding and append the SQLite migration in the external hosted Wrangler config. Preserve earlier migration entries. Include the socket and MCP routes in the existing Worker-first asset routes.
 
 ```jsonc

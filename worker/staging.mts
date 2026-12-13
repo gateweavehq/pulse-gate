@@ -24,6 +24,7 @@ interface Statement {
 }
 interface WriteResult { success: boolean; meta: { changes: number } }
 interface Env {
+  CEREMONY_LIMITER?: RateLimit;
   Approver: DurableObjectNamespace<Approver>;
   ApprovalLive: DurableObjectNamespace<ApprovalLive>;
   DB: { prepare(sql: string): Statement; batch(statements: Statement[]): Promise<WriteResult[]> };
@@ -338,9 +339,18 @@ export default {
       const agent = agentRoute ? await agentFrom(request, env) : null;
       if (agentRoute && !agent) return json({ error: "unauthorized" }, 401);
       if (!agentRoute && request.headers.get("origin") !== env.STAGING_ORIGIN) return json({ error: "unauthorized" }, 401);
-      const session = agentRoute ? null : await readSession(request, env);
       const ceremony = ["/api/enroll/start", "/api/enroll/finish",
         "/api/session/start", "/api/session/finish"].includes(url.pathname);
+      if (ceremony && env.CEREMONY_LIMITER) {
+        const key = "ceremony:" + (request.headers.get("CF-Connecting-IP") ?? "unknown");
+        const { success } = await env.CEREMONY_LIMITER.limit({ key });
+        if (!success) {
+          const response = json({ error: "busy" }, 429);
+          response.headers.set("Retry-After", "60");
+          return response;
+        }
+      }
+      const session = agentRoute ? null : await readSession(request, env);
       if (!agentRoute && !ceremony && !session) {
         const key = migrationKey(env);
         if (!key || !matchesHash(bearer(request), keyHash(key))) return json({ error: "unauthorized" }, 401);
@@ -365,6 +375,8 @@ export default {
           if (!validEndpoint(endpoint)) return json({ error: "invalid_endpoint" }, 400);
           if (subscribe) {
             await db.batch([
+              db.prepare(`DELETE FROM staging_push_subscriptions WHERE approver_id IN
+                (SELECT id FROM staging_approvers WHERE revoked_at IS NOT NULL)`),
               db.prepare("INSERT INTO staging_push_subscriptions(endpoint, created_at, approver_id) VALUES (?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET approver_id = coalesce(excluded.approver_id, approver_id)").bind(endpoint, Date.now(), session?.id ?? null),
               db.prepare(`DELETE FROM staging_push_subscriptions WHERE endpoint IN
                 (SELECT endpoint FROM staging_push_subscriptions ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 10)`),
