@@ -1,0 +1,153 @@
+import { pathToFileURL } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
+import * as Sentry from "@sentry/node";
+
+const recording = {
+  recordInputs: false, recordOutputs: false,
+  onSpanStart: span => span.setAttribute("gen_ai.provider.name", "openrouter"),
+};
+const agentName = "pulsegate-payments";
+const placeholder = "<held by the agent>";
+
+export function initTracing(dsn, url, sdk = Sentry) {
+  if (!dsn?.trim()) return;
+  const origin = url.origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  sdk.init({
+    dsn, environment: "staging", tracesSampleRate: 1.0,
+    tracePropagationTargets: [new RegExp("^" + origin + "(?:/|$)")],
+    dataCollection: {
+      userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false,
+      stackFrameVariables: false, genAI: { inputs: false, outputs: false },
+    },
+    defaultIntegrations: false,
+    integrations: [sdk.openAIIntegration(recording)],
+    // Instrument this ESM client explicitly, without a second module-load hook.
+    enableRuntimeChannelInjection: false,
+  });
+}
+
+export async function modelClient(apiKey, tracing, fetch) {
+  const { default: OpenAI } = await import("openai");
+  const client = new OpenAI({ apiKey, baseURL: "https://openrouter.ai/api/v1", fetch, logLevel: "off" });
+  return tracing ? Sentry.instrumentOpenAiClient(client, recording) : client;
+}
+
+export async function connectMcp(url, executorKey, tracing, send = fetch) {
+  const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+  const mcp = new Client({ name: agentName, version: "1.0.0" });
+  try {
+    await mcp.connect(new StreamableHTTPClientTransport(url, {
+      fetch: (input, init) => {
+        if (new URL(input).origin !== url.origin) throw new Error("Unexpected MCP origin");
+        const headers = new Headers(init?.headers);
+        headers.set("Authorization", "Bearer " + executorKey);
+        if (tracing) {
+          for (const [name, value] of Object.entries(Sentry.getTraceData())) headers.set(name, value);
+        }
+        return send(input, { ...init, headers, redirect: "error" });
+      },
+    }));
+    return mcp;
+  } catch (error) {
+    await mcp.close();
+    throw error;
+  }
+}
+
+export async function runAgent({ instruction, model, client, mcp, log = console.log, wait = sleep,
+  now = Date.now, signal = AbortSignal.timeout(300_000) }) {
+  const receipts = new Map();
+  let lastStatus = -Infinity;
+  let input = 0;
+  let output = 0;
+  const messages = [
+    { role: "system", content: "Use PulseGate for simulated payments. Request approval once, poll pending approvals, and redeem only after approval. Use the supplied receipt placeholder. Report the outcome." },
+    { role: "user", content: instruction },
+  ];
+  return Sentry.startSpan({
+    op: "gen_ai.invoke_agent", name: "invoke_agent " + agentName,
+    attributes: { "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": agentName, "gen_ai.request.model": model },
+  }, async () => {
+    try {
+      const listing = await mcp.listTools(undefined, { signal });
+      const tools = listing.tools.map(({ name, description, inputSchema }) =>
+        ({ type: "function", function: { name, description, parameters: inputSchema } }));
+      for (let turn = 0; turn < 8; turn++) {
+        signal.throwIfAborted();
+        const response = await client.chat.completions.create({ model, tools, messages }, { signal });
+        input += response.usage?.prompt_tokens ?? 0;
+        output += response.usage?.completion_tokens ?? 0;
+        const { message, finish_reason } = response.choices[0];
+        if (!message.tool_calls?.length) {
+          log(finish_reason === "stop" ? "Agent finished" : "Model stopped before completion");
+          return finish_reason === "stop" ? 0 : 1;
+        }
+        messages.push(message);
+        for (const call of message.tool_calls) {
+          const name = call.function.name;
+          if (!tools.some(tool => tool.function.name === name)) throw new Error("Unknown tool");
+          const result = await Sentry.startSpan({
+            op: "gen_ai.execute_tool", name: "execute_tool " + name,
+            attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name },
+          }, async () => {
+            const args = JSON.parse(call.function.arguments);
+            if (name === "get_approval_status") {
+              const delay = lastStatus + 3000 - now();
+              if (delay > 0) await wait(delay, undefined, { signal });
+              lastStatus = now();
+            }
+            if (name === "redeem_simulated_payment") {
+              if (!receipts.has(args.id)) return { status: "receipt_unavailable" };
+              args.receipt = receipts.get(args.id);
+            }
+            const reply = await mcp.callTool({ name, arguments: args }, { signal });
+            if (reply.isError || !reply.structuredContent) return { status: "failed" };
+            const data = reply.structuredContent;
+            if (name === "get_approval_status") {
+              if (data.receipt) receipts.set(args.id, data.receipt);
+              return { status: data.status, ...(receipts.has(args.id) && { receipt: placeholder }) };
+            }
+            if (name === "redeem_simulated_payment") {
+              receipts.delete(args.id);
+              return { status: data.simulated ? "redeemed" : "failed" };
+            }
+            return { status: "requested", id: data.id };
+          });
+          log(name + " " + result.status);
+          messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
+        }
+      }
+      log("Reached the 8-turn limit");
+      return 1;
+    } finally {
+      receipts.clear();
+      log(`Tokens: ${input} input, ${output} output`);
+    }
+  });
+}
+
+async function main() {
+  const env = process.env;
+  const url = new URL(env.PULSEGATE_MCP_URL || "https://pulse.gateweave.com/mcp");
+  initTracing(env.SENTRY_DSN, url);
+  let mcp;
+  try {
+    for (const name of ["PULSEGATE_EXECUTOR_KEY", "OPENROUTER_API_KEY"]) {
+      if (!env[name]?.trim()) { console.error("Missing " + name); return 1; }
+    }
+    const instruction = process.argv.slice(2).join(" ").trim();
+    if (!instruction) { console.error("Supply a payment instruction"); return 1; }
+    const client = await modelClient(env.OPENROUTER_API_KEY, !!env.SENTRY_DSN?.trim());
+    mcp = await connectMcp(url, env.PULSEGATE_EXECUTOR_KEY, !!env.SENTRY_DSN?.trim());
+    return await runAgent({ client, mcp, instruction, model: env.PULSEGATE_AGENT_MODEL || "anthropic/claude-haiku-5-5" });
+  } finally {
+    try { await mcp?.close(); } finally { await Sentry.flush(5000); }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try { process.exitCode = await main(); } catch {
+    console.error("Payment agent could not complete the run");
+    process.exitCode = 1;
+  }
+}
