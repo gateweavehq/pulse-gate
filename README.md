@@ -21,7 +21,27 @@ collect a single-use receipt after browser approval.
 The test payment is simulated and moves no money.
 [Hosted staging](https://pulse-staging.gateweave.com/)
 
-Agents can connect over Streamable HTTP at `https://pulse-staging.gateweave.com/mcp`.
+## MCP clients
+
+Connect over Streamable HTTP to `https://pulse-staging.gateweave.com/mcp`.
+Send `Authorization: Bearer <agent key>` with the key issued by the operator
+for your agent. Set a descriptive `User-Agent` such as `AcmeConnector/1.0`.
+Staging bot protection may reject a generic HTTP library default.
+
+| Tool | Inputs |
+| --- | --- |
+| `request_payment_approval` | `amountMinor` (EUR cents), `recipient` (email), optional `requireHuman` |
+| `request_human_approval` | `action`, `args`, optional `reason` and `requireHuman` |
+| `get_approval_status` | `id`, optional `claim` (defaults to `true`) |
+| `redeem_simulated_payment` | `id`, `receipt` |
+| `redeem_approved_action` | `id`, `receipt` |
+
+An approver’s rule may approve a small request immediately. Set
+`requireHuman: true` on either request tool to require a person to approve
+with a passkey. Poll with `claim: false` to read status and expiry without
+taking the receipt. Once approved, call again with the default to claim it
+once. Pass the single-use receipt directly to the executor for redemption
+against the approved action digest.
 
 ## How it works
 
