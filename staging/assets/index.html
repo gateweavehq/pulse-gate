@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Review an approval · PulseGate staging</title>
-  <meta name="theme-color" content="#0b7a45">
+  <meta name="theme-color" content="#f7f5f1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#181c19" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" href="/logo-light.svg">
@@ -12,63 +14,30 @@
   <script defer src="/app.js"></script>
 </head>
 <body class="staging approve-app">
-  <header class="mast"><span class="brand"><img src="/logo-light.svg" width="32" height="32" alt="">PulseGate · Staging</span></header>
+  <header class="mast"><span class="brand"><img src="/logo-light.svg" width="32" height="32" alt="">PulseGate · Staging</span>
+    <button id="signout" hidden>Sign out</button>
+  </header>
   <main>
+    <div id="update" role="status" hidden>A new version is ready <button id="reload">Reload</button></div>
     <div class="hero">
       <h1>Review an approval</h1>
-      <p id="intro">Review what will happen before you approve a request.</p>
+      <p id="intro">PulseGate asks you before an AI agent does something risky: a payment, a deletion, a production deploy. You approve or reject with your passkey.</p>
     </div>
     <p id="install-hint" hidden>To get approval alerts later, add this page to your Home Screen.
       <button id="dismiss-hint" type="button" aria-label="Dismiss install hint">Dismiss</button>
     </p>
     <p id="offline" role="status" hidden>Offline, cannot approve.</p>
     <div id="account" hidden>
-      <button id="signin">Sign in with passkey</button>
+      <button id="signin" class="approve">Sign in with passkey</button>
       <button id="remembered" hidden>Use the remembered passkey</button>
+      <button id="show-invite" aria-controls="enrollment" aria-expanded="false">I have an invite</button>
     </div>
-    <a href="/" id="waiting" hidden></a>
-    <section id="inbox" hidden aria-labelledby="inbox-title">
-      <h2 id="inbox-title">Waiting requests</h2>
-      <p id="inbox-status" role="status"></p>
-      <div id="requests"></div>
-      <button id="practice" type="button" hidden>Try a practice request</button>
-    </section>
-    <section class="request" id="review" aria-labelledby="title" hidden>
-      <p class="caption" id="requester"></p>
-      <h2 id="title" tabindex="-1"></h2>
-      <span id="risk" class="risk"></span>
-      <dl id="facts"></dl>
-      <p id="consequences"></p>
-      <p id="reason" hidden></p>
-      <p id="expiry" role="timer" aria-label="Time remaining"></p>
-      <details id="arguments"><summary>Details</summary><p id="summary" tabindex="-1"></p><pre id="details"></pre></details>
-      <div class="actions action-bar">
-        <button id="reject">Reject</button>
-        <button id="approve" class="approve">Approve with Face ID / passkey</button>
-        <button id="redeem" hidden>Run simulated action</button>
-      </div>
-    </section>
-    <section class="panel" id="passkey-recovery" aria-labelledby="passkey-recovery-title" hidden>
-      <h2 id="passkey-recovery-title">Continue in your browser</h2>
-      <p>Use the browser where you registered your passkey.</p>
-      <p id="passkey-recovery-detail"></p>
-      <div id="approval-recovery-link" hidden>
-        <label for="approval-recovery-url">Approval link</label>
-        <div class="field">
-          <input id="approval-recovery-url" type="url" readonly>
-          <button id="copy-approval-link" type="button">Copy link</button>
-        </div>
-      </div>
-    </section>
-    <p id="status" role="status" tabindex="-1"></p>
-    <button id="again" hidden>Review another test action</button>
-    <div id="alerts" hidden>
-      <button id="enable-alerts" type="button">Turn on approval alerts</button>
-      <span id="alerts-on" hidden>Alerts are on</span>
-      <button id="disable-alerts" type="button" hidden>Turn off</button>
+    <div id="enrollment" hidden>
+      <label for="invite">Invite code or link</label>
+      <input id="invite" type="password" autocomplete="off" spellcheck="false">
+      <button id="enroll">Join with invite</button>
     </div>
-    <details id="settings"><summary>Details</summary>
-      <div id="enrollment" hidden><button id="enroll">Join with invite</button></div>
+    <details id="settings" hidden><summary>Details</summary>
       <form class="panel" id="access" hidden>
         <label for="access-key">Staging access key</label>
         <p id="key-hint">Available during the account migration.</p>
@@ -78,8 +47,50 @@
         </div>
         <button id="begin" type="submit">Continue</button>
       </form>
-      <button id="signout" hidden>Sign out</button>
     </details>
+    <a href="#pending" id="waiting" hidden></a>
+    <div class="workspace">
+      <section id="inbox" hidden aria-label="Waiting requests"><h2>Waiting requests</h2><div id="requests"></div></section>
+      <div class="selection">
+        <p id="choose" hidden>Select a request to review its details.</p>
+        <section class="request" id="review" aria-labelledby="title" hidden>
+          <p class="caption" id="requester"></p>
+          <h2 id="title" tabindex="-1"></h2>
+          <span id="risk" class="risk"></span>
+          <dl id="facts"></dl>
+          <p id="consequences"></p>
+          <p id="reason" hidden></p>
+          <p id="expiry" role="timer" aria-label="Time remaining"></p>
+          <details id="arguments"><summary>Details</summary><p id="summary" tabindex="-1"></p><pre id="details"></pre></details>
+          <div class="actions action-bar">
+            <button id="reject">Reject</button>
+            <button id="approve" class="approve">Approve with Face ID / passkey</button>
+            <button id="redeem" hidden>Run simulated action</button>
+          </div>
+        </section>
+        <section class="panel" id="passkey-recovery" aria-labelledby="passkey-recovery-title" hidden>
+          <h2 id="passkey-recovery-title">Continue in your browser</h2>
+          <p>Use the browser where you registered your passkey.</p>
+          <p id="passkey-recovery-detail"></p>
+          <div id="approval-recovery-link" hidden>
+            <label for="approval-recovery-url">Approval link</label>
+            <div class="field">
+              <input id="approval-recovery-url" type="url" readonly>
+              <button id="copy-approval-link" type="button">Copy link</button>
+            </div>
+          </div>
+        </section>
+        <p id="status" role="status" tabindex="-1"></p>
+        <button id="practice" hidden>Try a practice request</button>
+        <button id="again" hidden>Review another test action</button>
+      </div>
+    </div>
+    <div id="alerts" hidden>
+      <span id="alerts-off">Alerts off</span>
+      <button id="enable-alerts" type="button">Turn on alerts</button>
+      <span id="alerts-on" hidden>Alerts on</span>
+      <button id="disable-alerts" type="button" hidden>Turn off</button>
+    </div>
   </main>
 </body>
 </html>

@@ -66,8 +66,9 @@ test("each matching path serves a single copy of each expected header", () => {
 test("approval manifest points to installable PNG icons in the built site", () => {
   const { icons, ...settings } = JSON.parse(read("manifest.webmanifest", staging));
   assert.deepEqual(settings, {
-    name: "PulseGate Approvals", short_name: "PulseGate", start_url: "/", scope: "/",
-    display: "standalone", theme_color: "#0b7a45", background_color: "#f7f5f1",
+    name: "PulseGate Staging", short_name: "PulseGate", start_url: "/#pending", scope: "/",
+    display: "standalone", theme_color: "#f7f5f1", background_color: "#f7f5f1",
+    shortcuts: [{ name: "Waiting requests", url: "/#pending" }],
   });
   assert.deepEqual(icons.map(icon => [icon.sizes, icon.purpose ?? "any"]).sort(),
     [["192x192", "any"], ["512x512", "any"], ["512x512", "maskable"]]);
@@ -97,4 +98,11 @@ test("built approval page fits safe areas and keeps decision buttons within reac
   assert.match(css, /\.approve-app \.action-bar\s*\{[^}]*position: sticky; bottom: 0;[^}]*padding-bottom: env\(safe-area-inset-bottom\)/);
   assert.match(css, /\.approve-app \.action-bar button\s*\{[^}]*min-height: 48px/);
   assert.match(css, /@media \(max-width: 430px\)[\s\S]*?#approve \{ grid-row: 1/);
+});
+
+test("staging sets light and dark theme colors and uses two columns on desktop", () => {
+  const html = read("index.html", staging);
+  assert.match(html, /name="theme-color" content="#f7f5f1" media="\(prefers-color-scheme: light\)"/);
+  assert.match(html, /name="theme-color" content="#181c19" media="\(prefers-color-scheme: dark\)"/);
+  assert.match(read("styles.css", staging), /@media \(min-width: 960px\)[\s\S]*?\.approve-app \.workspace[^{]*\{[^}]*grid-template-columns: 340px minmax\(0, 640px\)/);
 });

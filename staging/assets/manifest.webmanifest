@@ -1,11 +1,12 @@
 {
-  "name": "PulseGate Approvals",
+  "name": "PulseGate Staging",
   "short_name": "PulseGate",
-  "start_url": "/",
+  "start_url": "/#pending",
   "scope": "/",
   "display": "standalone",
-  "theme_color": "#0b7a45",
+  "theme_color": "#f7f5f1",
   "background_color": "#f7f5f1",
+  "shortcuts": [{ "name": "Waiting requests", "url": "/#pending" }],
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },

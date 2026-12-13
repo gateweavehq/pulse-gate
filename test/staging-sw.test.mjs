@@ -56,7 +56,7 @@ function worker(script = source) {
     const request = { url: origin + path, mode, method };
     return dispatch("fetch", { request }) ?? fetch(request);
   }
-  return { dispatch, load, calls, contents, state };
+  return { dispatch, load, calls, contents, state, registration: self.registration };
 }
 
 test("install caches only static shell files and activation removes only old shell versions", async () => {
@@ -148,4 +148,27 @@ test("POST to a cached asset uses only the network", async () => {
   const { load, calls } = worker();
   await load("/app.js", "cors", "POST");
   assert.deepEqual(calls, [["fetch", origin + "/app.js", "no-store"]]);
+});
+
+test("SKIP_WAITING activates the waiting worker on request", async () => {
+  const { dispatch, calls } = worker();
+  await dispatch("message", { data: { type: "other" } });
+  assert.deepEqual(calls, []);
+  await dispatch("message", { data: { type: "SKIP_WAITING" } });
+  assert.deepEqual(calls, [["skipWaiting"]]);
+});
+
+test("push sets a count-free badge when supported", async () => {
+  const { dispatch, registration } = worker();
+  const badges = [];
+  registration.setAppBadge = (...args) => badges.push(args);
+  await dispatch("push", { data: { json: () => ({ type: "approval-waiting" }) } });
+  assert.deepEqual(badges, [[]]);
+});
+
+test("the installed #pending start URL falls back to the offline shell", async () => {
+  const { dispatch, load, state } = worker();
+  await dispatch("install");
+  state.online = false;
+  assert.match(await (await load("/#pending")).text(), /data-offline/);
 });

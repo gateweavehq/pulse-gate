@@ -10,6 +10,7 @@ const reviewFields = {
 
 function domElement() {
   return {
+    setAttribute(name, value) { this[name] = value; },
     children: [], append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
     set innerHTML(_) { throw new Error("Server data must use textContent"); },
     addEventListener(type, listener) { this[type] = listener; },
@@ -122,7 +123,6 @@ for (const expired of [false, true]) {
     assert.equal(node("enrollment").hidden, false);
     await node("enroll").click(event);
     assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending"]);
-    assert.equal(node("inbox").hidden, false);
     await node("practice").click(event);
     assert.equal(node("review").hidden, false);
     assert.equal(node("requester").textContent, "Practice request (not from an agent)");
@@ -287,10 +287,14 @@ test("a registered tester can turn approval alerts on and off", async () => {
     "push/unsubscribe", "unsubscribe locally"]);
 });
 
-test("passkey sign-in opens an empty inbox without a shared key", async () => {
+test("signed-out sign-in is visible outside Details and offers invite entry", async () => {
+  const html = readFileSync(new URL("../staging/assets/index.html", import.meta.url), "utf8");
+  const visible = html.replace(/<details\b[\s\S]*?<\/details>/g, "");
+  assert.match(visible, /<button id="signin"(?:(?!hidden)[^>])*>Sign in with passkey<\/button>/);
+  assert.match(visible, /id="show-invite"[^>]*>I have an invite/);
   const nodes = new Map();
   function node(id) {
-    if (!nodes.has(id)) nodes.set(id, { ...domElement(), hidden: true, focus() {} });
+    if (!nodes.has(id)) nodes.set(id, { ...domElement(), focus() {}, addEventListener(type, listener) { this[type] = listener; } });
     return nodes.get(id);
   }
   const calls = [];
@@ -307,20 +311,25 @@ test("passkey sign-in opens an empty inbox without a shared key", async () => {
       if (route === "pending") return Response.json([]);
       if (route === "session/start") return Response.json({ id: "signin", options: {} });
       if (route === "session/finish") return Response.json({ credentialId: "credential" });
-      assert.fail(`Unexpected route: ${route}`);
+      assert.deepEqual(JSON.parse(init.body), { credentialId: "credential" });
+      return Response.json({ summary: "Fixed simulation" });
     },
   };
   vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(node("account").hidden, false);
   assert.equal(node("access").hidden, true);
+  assert.equal(node("enrollment").hidden, true);
+  node("show-invite").click();
+  assert.equal(node("enrollment").hidden, false);
   await node("signin").click({ preventDefault() {} });
   assert.equal(node("account").hidden, true);
   assert.equal(node("signout").hidden, false);
-  assert.equal(node("inbox").hidden, false);
-  assert.equal(node("review").hidden, true);
-  assert.equal(node("inbox-status").textContent, "No agent request is waiting right now.");
   assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending"]);
+  assert.equal(node("practice").hidden, false);
+  await node("practice").click({ preventDefault() {} });
+  assert.equal(node("review").hidden, false);
+  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "approval/start"]);
 });
 
 for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "expired-session"]) {
@@ -413,52 +422,44 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
   });
 }
 
-for (const scenario of ["one", "empty", "unavailable", "restored", "fresh"]) {
-  test(`the approval inbox handles ${scenario} without automatically starting practice`, async () => {
+for (const waiting of [true, false]) {
+  test(`a #pending notification tap ${waiting ? "opens the waiting agent request" : "falls back to the page when nothing waits"}`, async () => {
     const id = "opaque_pending_1";
     const routes = [];
     const replaced = [];
     let reloads = 0;
     const nodes = new Map();
     const node = key => {
-      if (!nodes.has(key)) nodes.set(key, { ...domElement(), hidden: true, focus() {} });
+      if (!nodes.has(key)) nodes.set(key, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
       return nodes.get(key);
     };
-    const root = scenario === "restored" || scenario === "fresh";
-    const location = { pathname: "/", hash: root ? "" : "#pending", reload() { reloads += 1; } };
+    const location = { pathname: "/", hash: "#pending", reload() { reloads += 1; } };
     const context = {
       window: { addEventListener() {} }, setInterval: () => 1, clearInterval() {},
       location, history: { replaceState: (...args) => replaced.push(args) },
       document: { createElement: domElement, getElementById: node, documentElement: { hasAttribute: () => false } },
-      localStorage: { getItem: () => "registered", setItem() {} }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+      localStorage: { getItem: () => "registered" }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
       navigator: { credentials: { get: async () => ({ toJSON: () => ({}) }) } },
       async fetch(path, init) {
         const route = path.replace("/api/", "");
-        if (route === "session") return Response.json({ signedIn: scenario !== "fresh", keyPathEnabled: false });
+        if (route === "session") return Response.json({ signedIn: true, keyPathEnabled: false });
         routes.push(route);
-        if (route === "session/start") return Response.json({ id: "session", options: {} });
-        if (route === "session/finish") return Response.json({ credentialId: "registered" });
-        assert.equal(route, "pending");
-        if (scenario === "unavailable") return Response.json({ error: "unknown" }, { status: 503 });
-        const row = { id, title: "Payment", summary: "Pay invoice", risk: "high", expiresAt: Date.now() + 60000 };
-        return Response.json(scenario === "one" || root ? [row] : []);
+        if (route === "pending") return Response.json(waiting ? [{ id }] : []);
+        return Response.json({ id: "challenge", options: {} });
       },
     };
     vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
     for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-    if (scenario === "fresh") await node("signin").click({ preventDefault() {} });
-    assert.deepEqual(routes, scenario === "fresh" ? ["session/start", "session/finish", "pending"] : ["pending"]);
-    if (scenario === "one") {
+    assert.equal(routes[0], "pending");
+    if (waiting) {
       assert.equal(location.hash, "#approve=" + id);
       assert.equal(reloads, 1);
+      assert.deepEqual(routes, ["pending"]);
     } else {
       assert.equal(reloads, 0);
-      assert.equal(node("inbox").hidden, false);
-      assert.equal(node("review").hidden, true);
-      assert.equal(node("requests").children.length, root ? 1 : 0);
-      assert.equal(node("inbox-status").textContent, root ? "" : scenario === "empty"
-        ? "No agent request is waiting right now." : "Staging is unavailable. Try again.");
-      assert.deepEqual(JSON.parse(JSON.stringify(replaced)), scenario === "empty" ? [[null, "", "/"]] : []);
+      assert.deepEqual(routes, ["pending"]);
+      assert.deepEqual(JSON.parse(JSON.stringify(replaced)), [[null, "", "/"]]);
+      assert.equal(node("status").textContent, "No requests waiting. You'll get a notification when an agent asks.");
     }
   });
 }
@@ -468,7 +469,7 @@ test("a #pending tap with no remembered passkey says only that nothing waits", a
   const replaced = [];
   const nodes = new Map();
   const node = key => {
-    if (!nodes.has(key)) nodes.set(key, { ...domElement(), hidden: true, focus() {} });
+    if (!nodes.has(key)) nodes.set(key, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
     return nodes.get(key);
   };
   const context = {
@@ -489,8 +490,7 @@ test("a #pending tap with no remembered passkey says only that nothing waits", a
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(routes, ["pending"]);
   assert.deepEqual(JSON.parse(JSON.stringify(replaced)), [[null, "", "/"]]);
-  assert.equal(node("inbox-status").textContent, "No agent request is waiting right now.");
-  assert.equal(node("practice").hidden, true);
+  assert.equal(node("status").textContent, "No requests waiting. You'll get a notification when an agent asks.");
 });
 
 test("two waiting requests open an inbox with a review button for each request", async () => {
@@ -520,4 +520,91 @@ test("two waiting requests open an inbox with a review button for each request",
   assert.deepEqual(buttons[1].children.map(el => el.textContent), ["Delete data", "Delete <img>", "Critical", "1 min left"]);
   buttons[1].click();
   assert.equal(location.hash, "#approve=opaque_34");
+});
+
+async function installedPage({ count = 0, waiting = true, badges = true } = {}) {
+  const nodes = new Map();
+  function node(id) {
+    if (!nodes.has(id)) nodes.set(id, { ...domElement(), hidden: true, focus() {} });
+    return nodes.get(id);
+  }
+  const messages = [];
+  const worker = { ...domElement(), postMessage(message) { messages.push(message.type); } };
+  const registration = { ...domElement(), waiting: waiting ? worker : null };
+  const serviceWorker = { ...domElement(), controller: {}, register: async () => registration };
+  const badgeCalls = [];
+  const routes = [];
+  const location = { hash: "", reloads: 0, reload() { this.reloads++; } };
+  const prompt = Promise.withResolvers();
+  const navigator = { serviceWorker, credentials: { get: () => prompt.promise } };
+  if (badges) {
+    navigator.setAppBadge = number => badgeCalls.push(number);
+    navigator.clearAppBadge = () => badgeCalls.push("clear");
+  }
+  const context = {
+    window: { ...domElement(), isSecureContext: true }, navigator, location, setInterval() {},
+    document: { createElement: domElement, getElementById: node, documentElement: { hasAttribute: () => false } },
+    localStorage: { getItem: () => "registered" }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+    async fetch(path) {
+      routes.push(path);
+      if (path === "/api/session") return Response.json({ signedIn: true, keyPathEnabled: false });
+      if (path === "/api/pending") return Response.json(Array.from({ length: count }, (_, i) => ({
+        id: "pending_" + i, title: "Delete data", summary: "Delete orders", risk: "critical", expiresAt: Date.now() + 60000,
+      })));
+      if (path === "/api/approval/start") return Response.json({ id: "challenge", options: {}, summary: "Practice" });
+      if (path === "/api/approval/finish") return Response.json({ token: "receipt" });
+      assert.fail(path);
+    },
+  };
+  vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+  await new Promise(resolve => setImmediate(resolve));
+  return { node, routes, badgeCalls, worker, registration, messages, serviceWorker, location, prompt };
+}
+
+const clickEvent = { preventDefault() {} };
+
+test("empty signed-in home starts practice only on request", async () => {
+  const { node, routes } = await installedPage();
+  assert.deepEqual(routes, ["/api/session", "/api/pending"]);
+  assert.equal(node("status").textContent, "No requests waiting. You'll get a notification when an agent asks.");
+  assert.equal(node("alerts").hidden, false);
+  assert.equal(node("alerts-off").hidden, false);
+  assert.equal(node("practice").hidden, false);
+  await node("practice").click(clickEvent);
+  assert.equal(routes.at(-1), "/api/approval/start");
+  assert.equal(node("requester").textContent, "Practice request (not from an agent)");
+});
+
+test("pending sets the app badge to three and clears it at zero", async () => {
+  assert.deepEqual((await installedPage({ count: 3 })).badgeCalls, [3]);
+  assert.deepEqual((await installedPage()).badgeCalls, ["clear"]);
+  assert.equal((await installedPage({ badges: false, count: 3 })).node("inbox").hidden, false);
+});
+
+test("Reload asks an already waiting or newly installed worker to activate", async () => {
+  for (const waiting of [true, false]) {
+    const { node, registration, worker, messages } = await installedPage({ waiting });
+    if (!waiting) {
+      assert.equal(node("update").hidden, true);
+      registration.installing = worker;
+      registration.updatefound();
+      worker.state = "installed";
+      worker.statechange();
+    }
+    assert.equal(node("update").hidden, false);
+    node("reload").click();
+    assert.deepEqual(messages, ["SKIP_WAITING"]);
+  }
+});
+
+test("controllerchange defers reload until approval finishes", async () => {
+  const { node, serviceWorker, prompt, location, routes } = await installedPage();
+  await node("practice").click(clickEvent);
+  const approval = node("approve").click(clickEvent);
+  serviceWorker.controllerchange();
+  assert.equal(location.reloads, 0);
+  prompt.resolve({ toJSON: () => ({}) });
+  await approval;
+  assert.equal(routes.at(-1), "/api/approval/finish");
+  assert.equal(location.reloads, 1);
 });
