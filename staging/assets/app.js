@@ -216,7 +216,8 @@ function showBrowserRecovery() {
   const link = byId("approval-recovery-url");
   byId("passkey-recovery-detail").textContent = invite
     ? "Open the original invitation from your message in that browser."
-    : "If you opened this page inside another app, use its Open in browser option.";
+    : "If you opened this page inside another app, use its Open in browser option." +
+      (proposalId && proposal ? " If the request is still in use, wait for the first passkey prompt to expire before retrying." : "");
   const showLink = Boolean(proposalId);
   byId("approval-recovery-link").hidden = !showLink;
   if (showLink) link.value = location.origin + "/#approve=" + proposalId;

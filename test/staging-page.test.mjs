@@ -296,7 +296,7 @@ test("passkey sign-in opens the review without a shared key", async () => {
   assert.deepEqual(calls, ["session", "session/start", "session/finish", "approval/start"]);
 });
 
-for (const mode of ["unavailable", "refused", "clipboard-blocked"]) {
+for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy"]) {
   test(`recovers the exact approval URL with browser scenario ${mode}`, async () => {
     const id = crypto.randomUUID();
     const nodes = new Map(), routes = [], copied = [];
@@ -330,7 +330,7 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked"]) {
       async fetch(path) {
         const route = path.replace("/api/", "");
         routes.push(route);
-        if (route === "session") return Response.json({ signedIn: true, keyPathEnabled: false });
+        if (route === "session") return Response.json({ signedIn: mode !== "legacy", keyPathEnabled: mode === "legacy" });
         if (route === "proposal") return Response.json({ status, tool: "payments.send",
           summary: "Review simulated payment", args: { amountMinor: 1234, recipient: "test@example.test", currency: "EUR" },
           expiresAt: Date.now() + 60000,
@@ -346,13 +346,21 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked"]) {
     };
     vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
     await new Promise(resolve => setImmediate(resolve));
+    if (mode === "legacy") {
+      node("access-key").value = "fixture";
+      await node("access").submit({ preventDefault() {} });
+    }
     await node("approve").click({ preventDefault() {} });
     assert.equal(node("passkey-recovery").hidden, false);
     assert.equal(node("approval-recovery-link").hidden, false);
     const canonical = "https://pulse.example.test/#approve=" + id;
     assert.equal(node("approval-recovery-url").value, canonical);
     assert.equal(node("approve").disabled, false);
-    assert.deepEqual(routes, mode === "unavailable" ? ["session", "proposal"] : ["session", "proposal", "approval/start", "approval/abandon"]);
+    const expected = ["session", "proposal"];
+    if (mode !== "unavailable") expected.push("approval/start");
+    if (mode !== "unavailable" && mode !== "legacy") expected.push("approval/abandon");
+    assert.deepEqual(routes, expected);
+    if (mode === "legacy") assert.match(node("passkey-recovery-detail").textContent, /wait for the first passkey prompt/);
     await node("copy-approval-link").click();
     if (mode === "clipboard-blocked") {
       assert.equal(focused, "approval-recovery-url");
