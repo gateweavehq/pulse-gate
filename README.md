@@ -127,7 +127,7 @@ changing the environment. Keep credentials out of Git and distributed builds.
 
 Run `npm start`, select **Use real measurement**, then **Start check**.
 The companion requests video, displays validation codes and the latest pulse
-and breathing rates, and ends each real check within 30 seconds. Approve,
+and breathing rates, and can run a real check for up to 45 seconds. Approve,
 Reject and closing the window end it earlier. Telemetry is disabled. When
 real measurement is unavailable, **Start check** can still run a labeled
 simulation. In staging mode, the browser passkey completes approval.
@@ -137,5 +137,6 @@ simulation. In staging mode, the browser passkey completes approval.
 
 Virtual cameras can spoof camera-based liveness. The planned presence signal
 would supplement passkey user verification and would never be the sole
-approval gate. The current flows store no raw video, vitals or face
-templates.
+approval gate. The approval service receives no camera frames or pulse
+readings. The optional developer recording mode saves them locally; see
+PRIVACY.md.
