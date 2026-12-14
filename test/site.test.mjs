@@ -105,7 +105,8 @@ test("design partner links appear once in the hero and once at the end", () => {
 
 test("marketing build includes privacy routing and crawl files", () => {
   assert.ok(readdirSync(site).includes("privacy.html"));
-  assert.equal(read("_redirects").trim(), "/privacy /privacy.html 200");
+  // Workers static assets serve /privacy from privacy.html by default; a /privacy rewrite would loop with that redirect.
+  assert.ok(!readdirSync(site).includes("_redirects"));
   assert.match(read("robots.txt"), /^Sitemap: https:\/\/pulse\.gateweave\.com\/sitemap\.xml$/m);
   const urls = [...read("sitemap.xml").matchAll(/<loc>(.*?)<\/loc>/g)].map(match => match[1]);
   assert.deepEqual(urls.sort(), ["https://pulse.gateweave.com/", "https://pulse.gateweave.com/privacy"]);
