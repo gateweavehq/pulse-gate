@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Privacy and camera use (draft)</title>
-  <meta name="description" content="How PulseGate uses your camera and microphone during an approval, what stays on your device and what the service stores.">
+  <meta name="description" content="How PulseGate uses your camera during a presence check, what stays on your device, what the service stores and which providers receive data.">
   <link rel="canonical" href="https://pulse.gateweave.com/privacy">
   <meta property="og:title" content="Privacy and camera use (draft)">
-  <meta property="og:description" content="How PulseGate uses your camera and microphone during an approval, what stays on your device and what the service stores.">
+  <meta property="og:description" content="How PulseGate uses your camera during a presence check, what stays on your device, what the service stores and which providers receive data.">
   <meta property="og:url" content="https://pulse.gateweave.com/privacy">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary">
@@ -34,16 +34,28 @@
       <p>Draft. Last updated 14 December 2026. Not legal advice.</p>
     </div>
     <section class="section">
-      <h2>Your choice at each approval</h2>
-      <p>PulseGate asks for your explicit consent each time. The camera and microphone are used only on your device during an approval you start. You can always approve with a passkey alone.</p>
+      <h2>Passkey first, camera optional</h2>
+      <p>You approve a request manually with a passkey in your browser. The camera is not needed for that. Rules you set can also approve eligible actions automatically. The desktop companion, still in testing, offers an optional presence check that you start yourself. It asks for video only, never the microphone.</p>
     </section>
     <section class="section">
-      <h2>What stays on your device</h2>
-      <p>Video never leaves your device. PulseGate stores no raw video, vitals or face templates. Pulse and breathing signals indicate presence. They do not identify you or provide medical measurements.</p>
+      <h2>The camera check</h2>
+      <p>The companion passes camera frames to the SmartSpectra SDK on your computer, which reads your pulse (and your breathing rate if the SDK supplies it), facial landmarks and simple movements such as a blink. PulseGate uses them to sense that a person is present and to guide the camera. It does not use them to identify you, and it does not send frames or readings to the approval service. SmartSpectra telemetry is turned off in our configuration; we have not yet verified the SDK's own network traffic, and will before launch.</p>
+      <p>The check stops when it ends. The companion keeps your camera settings on your computer. An optional developer recording mode can save video, still frames, pulse readings, breathing readings when available and diagnostic logs on your computer. PulseGate does not delete these files automatically.</p>
     </section>
     <section class="section">
       <h2>What the service stores</h2>
-      <p>The service stores the action hash, your decision, timestamps, the token ID and an audit event.</p>
+      <p>For each request: the proposed action and its arguments, the summary, the action hash, timestamps and the request status, plus the agent's reason if given, and any decision and receipt details where they apply. For your account: passkey credential IDs, public keys and sign-in counters (never your private key), plus short-lived sign-in challenges and sessions. The service runs on Cloudflare Workers, D1 and Durable Objects, and uses IP addresses to rate-limit sign-up and sign-in.</p>
+      <p>Sign-in challenges are valid for two minutes, requests at first for five minutes and browser sessions for twelve hours. When something expires it can no longer be used, but it is not necessarily deleted yet.</p>
+    </section>
+    <section class="section">
+      <h2>Other providers</h2>
+      <p><strong>Notifications:</strong> if you turn them on, we store your browser's push subscription. Your browser's push service (for example Google, Mozilla, Apple or Microsoft) delivers the notice. When your subscription has encryption keys, the notice is encrypted and carries the request ID; otherwise it has no content. Unsubscribing removes the subscription.</p>
+      <p><strong>Diagnostics:</strong> when enabled, Sentry receives traces with model and tool names, timings and token counts. Our configuration does not record model or tool inputs and outputs.</p>
+      <p><strong>Demo agent:</strong> the optional model-driven demo agent sends its instructions and conversation to OpenRouter for processing by the selected model. The Stripe test integration sends test payment details to Stripe's test environment.</p>
+    </section>
+    <section class="section">
+      <h2>Not settled yet</h2>
+      <p>The responsible organisation and a privacy contact, legal bases, how long account and request records are kept, and your rights and deletion requests are not published yet. They will be set with legal advice before public launch.</p>
     </section>
     <section class="section">
       <h2>Before public launch</h2>
