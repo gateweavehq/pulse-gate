@@ -4,44 +4,136 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>PulseGate by Gateweave</title>
+  <meta name="description" content="PulseGate lets you review an AI agent’s proposed action and approve it with a passkey. The agent gets a single-use receipt for that exact action.">
+  <link rel="canonical" href="https://pulse.gateweave.com/">
+  <meta property="og:title" content="PulseGate by Gateweave">
+  <meta property="og:description" content="PulseGate lets you review an AI agent’s proposed action and approve it with a passkey. The agent gets a single-use receipt for that exact action.">
+  <meta property="og:url" content="https://pulse.gateweave.com/">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary">
   <link rel="icon" href="/logo-light.svg">
   <link rel="stylesheet" href="/styles.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "PulseGate",
+    "description": "PulseGate lets you review an AI agent’s proposed action and approve it with a passkey. The agent gets a single-use receipt for that exact action.",
+    "applicationCategory": "SecurityApplication",
+    "operatingSystem": "Web, Windows, macOS",
+    "publisher": { "@type": "Organization", "name": "Gateweave" },
+    "url": "https://pulse.gateweave.com/"
+  }
+  </script>
   <script defer src="/example.js"></script>
 </head>
-<body>
-  <header class="mast"><span class="brand"><img src="/logo-light.svg" width="32" height="32" alt="">PulseGate</span></header>
+<body class="marketing">
+  <header class="mast">
+    <span class="brand"><img src="/logo-light.svg" width="32" height="32" alt="">PulseGate</span>
+    <a class="stage" href="#progress">Private staging</a>
+  </header>
   <main>
-    <div class="hero">
-      <h1>Agents propose. <span>A live human approves.</span></h1>
-      <p>An AI agent asks before taking an irreversible action. You see the exact action, prove your presence on the desktop companion and approve with a passkey. The agent receives a short-lived, single-use receipt bound to that exact action.</p>
-    </div>
-    <section class="request" aria-labelledby="request-title">
-      <p class="caption">Example — nothing is sent</p>
-      <h2 id="request-title">Send €4,900.00 to vendor@gateweave.com</h2>
-      <div class="actions">
-        <button id="reject">Reject</button>
-        <button id="approve" class="approve">Approve</button>
+    <div class="intro">
+      <div class="hero">
+        <h1>Agents propose. <span>A live human approves.</span></h1>
+        <p>PulseGate lets you review an AI agent’s proposed action and approve it with a passkey. The agent gets a single-use receipt for that exact action.</p>
+        <div class="actions">
+          <a class="primary" href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner</a>
+          <a href="https://github.com/gateweavehq/pulse-gate#readme">Read the integration guide</a>
+        </div>
       </div>
-      <p id="state" role="status">Waiting for your decision.</p>
+      <section class="request" aria-labelledby="request-title">
+        <p class="caption">Example — nothing is sent</p>
+        <h2 id="request-title">Send €4,900.00 <span>to vendor@gateweave.com</span></h2>
+        <div class="actions">
+          <button id="reject">Reject</button>
+          <button id="approve" class="approve">Approve</button>
+        </div>
+        <p id="state" role="status">Waiting for your decision.</p>
+        <div id="receipt" hidden>
+          <h3>Simulated receipt</h3>
+          <p>Send €4,900.00 to vendor@gateweave.com</p>
+          <dl>
+            <dt>Action digest (sample)</dt><dd><code>sha256:9f2c…e41a</code></dd>
+            <dt>Executor</dt><dd>demo-agent</dd>
+          </dl>
+          <p id="countdown" role="timer"></p>
+          <button id="redeem">Try redeeming again</button>
+        </div>
+      </section>
+    </div>
+    <!-- AGT-284: unhide when the demo video is recorded -->
+    <section class="section" hidden>
+      <h2>See it in 60 seconds</h2>
     </section>
     <section class="section">
       <h2>How it works</h2>
       <ol class="steps">
-        <li><strong>Propose</strong><span>The agent submits the action and its exact arguments.</span></li>
-        <li><strong>Present</strong><span>Review the request and prove you’re present on the companion.</span></li>
-        <li><strong>Approve</strong><span>Confirm with your passkey, or reject the request.</span></li>
-        <li><strong>Redeem</strong><span>The agent uses the receipt to run the approved action once.</span></li>
+        <li><strong>Propose</strong><span>The agent asks for approval over MCP.</span></li>
+        <li><strong>Review</strong><span>Tap a Web Push notification to check the amount and recipient.</span></li>
+        <li><strong>Decide</strong><span>Approve with your passkey or reject the request.</span></li>
+        <li><strong>Redeem</strong><span>The executor redeems the signed receipt once.</span></li>
       </ol>
     </section>
-    <section class="section">
+    <section class="section split">
       <h2>What the receipt guarantees</h2>
-      <p>Each receipt is bound to the action digest and its executor. It expires within 120 seconds and can be redeemed once. If the amount or recipient changes, redemption is refused.</p>
+      <p>Each Ed25519-signed receipt is bound to the action digest and the executor. It expires within 120 seconds. Change the amount or recipient, or try to use the same receipt twice, and PulseGate refuses redemption.</p>
     </section>
-    <section class="section">
-      <h2>Status</h2>
-      <p>The approval service runs in private staging. Public approvals are not open yet. The desktop companion and passkey flow are in testing.</p>
+    <section class="section split" id="progress">
+      <h2>Status, 14 December 2026</h2>
+      <div>
+        <p><strong>Private staging since 13 December 2026.</strong> Approvers can use a passkey on a phone or computer. Web Push notifications on the phone open the waiting request.</p>
+        <p>Agents connect over MCP with per-agent keys. An approver’s payment rule can approve small amounts automatically. Mark an action <code>requireHuman</code> to require a person’s decision.</p>
+        <p><strong>Public approvals are not open yet.</strong> The desktop companion’s live-presence check is in testing. There are no published prices.</p>
+      </div>
     </section>
+    <section class="section split">
+      <h2>What is verified</h2>
+      <ul>
+        <li>297 automated tests passed on 2026-12-14.</li>
+        <li>Signed receipts with a published JWKS</li>
+        <li>MCP tools <code>request_payment_approval</code> and <code>get_approval_status</code></li>
+        <li>Traces in Sentry follow a real model agent end to end, including model calls, token use, tool calls, the MCP server and the database.</li>
+      </ul>
+    </section>
+    <section class="section split">
+      <h2>Questions</h2>
+      <div>
+        <details>
+          <summary>What is PulseGate?</summary>
+          <p>PulseGate lets you approve a specific action proposed by an AI agent. Approval gives the agent a signed receipt it can use once. Rejection gives it no receipt.</p>
+        </details>
+        <details>
+          <summary>Who is it for?</summary>
+          <p>People who want to review an agent’s proposed payments and developers connecting agents to an approval process.</p>
+        </details>
+        <details>
+          <summary>How is a passkey different from live presence?</summary>
+          <p>A passkey verifies you when you approve. The desktop check in testing uses pulse and breathing to sense presence. These signals cannot identify you or provide medical measurements.</p>
+        </details>
+        <details>
+          <summary>What happens with my camera?</summary>
+          <p>You choose for each approval. The camera and microphone are used only on your device during an approval you start. You can always use just your passkey.</p>
+        </details>
+        <details>
+          <summary>What data leaves my device?</summary>
+          <p>The service stores the action hash, decision, timestamps, token ID and an audit event. Video stays on your device. PulseGate stores no raw video, vitals or face templates.</p>
+          <a href="/privacy">Privacy and camera use (draft)</a>
+        </details>
+        <details>
+          <summary>How do agents integrate over MCP?</summary>
+          <p>Each agent connects with its own key. Use <code>request_payment_approval</code> to propose a payment and <code>get_approval_status</code> to check the decision.</p>
+        </details>
+        <details>
+          <summary>Can I use it yet, and what does it cost?</summary>
+          <p>Approvals run on private staging only. Public approvals are not open yet and there are no published prices.</p>
+        </details>
+      </div>
+    </section>
+    <div class="closing">
+      <a class="primary" href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner</a>
+    </div>
   </main>
-  <footer>PulseGate by Gateweave <a href="https://github.com/gateweavehq/pulse-gate">GitHub repository</a></footer>
+  <footer>PulseGate by Gateweave <a href="/privacy">Privacy and camera use (draft)</a> <a href="https://github.com/gateweavehq/pulse-gate">GitHub repository</a></footer>
 </body>
 </html>

@@ -19,27 +19,33 @@ for (const [host, output, required] of [
       "fonts/fraunces.woff2", "fonts/dm-sans-LICENSE.txt", "fonts/fraunces-LICENSE.txt", "_headers"]) {
       assert.ok(files.includes(file), file);
     }
-    const html = read("index.html", output);
-    if (host === "staging") assert.match(html, /<h1>Review an approval<\/h1>/);
-    assert.doesNotMatch(html, /<style\b|\s(?:style|on\w+)\s*=/i);
-    for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-      assert.match(script[1], /\bsrc="\/[^"]+"/);
-      assert.equal(script[2].trim(), "");
-    }
-    for (const [, asset] of html.matchAll(/(?:href|src)="\/([^"]+)"/g)) {
-      assert.ok(files.includes(asset), asset);
+    for (const page of host === "marketing" ? ["index.html", "privacy.html"] : ["index.html"]) {
+      const html = read(page, output);
+      if (host === "staging") assert.match(html, /<h1>Review an approval<\/h1>/);
+      assert.doesNotMatch(html, /<style\b|\s(?:style|on\w+)\s*=/i);
+      for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+        if (host === "marketing" && script[1].trim() === 'type="application/ld+json"') {
+          JSON.parse(script[2]);
+          continue;
+        }
+        assert.match(script[1], /\bsrc="\/[^"]+"/);
+        assert.equal(script[2].trim(), "");
+      }
+      for (const [, asset] of html.matchAll(/(?:href|src)="\/([^"]+)"/g)) {
+        assert.ok(files.includes(host === "marketing" && asset === "privacy" ? "privacy.html" : asset), asset);
+      }
     }
   });
 }
 
 test("each matching path serves a single copy of each expected header", () => {
   const base = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-  const paths = [[site, "/"], [staging, "/"], [staging, "/styles.css"], [staging, "/app.js"],
+  const paths = [[site, "/"], [site, "/privacy"], [staging, "/"], [staging, "/styles.css"], [staging, "/app.js"],
     [staging, "/sw.js"], [staging, "/staging/sw.js"]];
   for (const [output, path] of paths) {
     const headers = {};
     let matches = false;
-    for (const line of read("_headers", output).split("\n")) {
+    for (const line of read("_headers", output).split(/\r?\n/)) {
       if (!line.trim() || line.trimStart().startsWith("#")) continue;
       if (line.startsWith("/")) {
         matches = line.endsWith("*") ? path.startsWith(line.slice(0, -1)) : path === line;
@@ -80,16 +86,83 @@ test("approval manifest points to installable PNG icons in the built site", () =
   }
 });
 
-test("homepage example switches between both decisions", () => {
+test("marketing status is dated and avoids public release and price claims", () => {
+  const html = read("index.html");
+  assert.match(html, /<h2>Status, 14 December 2026<\/h2>/);
+  assert.doesNotMatch(html, /available now|launched|general availability|pricing|\$|€\/month/i);
+});
+
+test("design partner links appear once in the hero and once at the end", () => {
+  const html = read("index.html");
+  const hero = html.match(/<div class="hero">([\s\S]*?)<\/div>/)[1];
+  const closing = html.match(/<div class="closing">([\s\S]*?)<\/div>\s*<\/main>/)[1];
+  const url = "https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&labels=design-partner";
+  assert.equal(html.match(/class="[^"]*\bprimary\b[^"]*"/g).length, 2);
+  for (const section of [hero, closing]) {
+    assert.ok(section.replaceAll("&amp;", "&").includes('<a class="primary" href="' + url + '">Become a design partner</a>'));
+  }
+});
+
+test("marketing build includes privacy routing and crawl files", () => {
+  assert.ok(readdirSync(site).includes("privacy.html"));
+  assert.equal(read("_redirects").trim(), "/privacy /privacy.html 200");
+  assert.match(read("robots.txt"), /^Sitemap: https:\/\/pulse\.gateweave\.com\/sitemap\.xml$/m);
+  const urls = [...read("sitemap.xml").matchAll(/<loc>(.*?)<\/loc>/g)].map(match => match[1]);
+  assert.deepEqual(urls.sort(), ["https://pulse.gateweave.com/", "https://pulse.gateweave.com/privacy"]);
+});
+
+test("marketing pages describe and identify the application without commercial claims", () => {
+  for (const [file, path] of [["index.html", "/"], ["privacy.html", "/privacy"]]) {
+    const html = read(file);
+    assert.match(html, /<meta name="description" content="[^"]+">/);
+    assert.ok(html.includes('<link rel="canonical" href="https://pulse.gateweave.com' + path + '">'));
+    const scripts = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+    assert.equal(scripts.length, 1);
+    const app = JSON.parse(scripts[0][1]);
+    assert.equal(app["@type"], "SoftwareApplication");
+    for (const key of ["offers", "aggregateRating", "review", "reviews"]) assert.ok(!(key in app), key);
+  }
+});
+
+test("demo section stays hidden until the video is recorded", () => {
+  assert.match(read("index.html"), /<section\b[^>]*\shidden(?=\s|>)[^>]*>\s*<h2>See it in 60 seconds<\/h2>/);
+});
+
+test("homepage example shows a simulated receipt, refuses reuse and supports rejection", () => {
+  const html = read("index.html");
+  assert.match(html, /<div id="receipt" hidden>\s*<h3>Simulated receipt<\/h3>/);
+  assert.match(html, /id="state" role="status"/);
   const nodes = new Map();
-  for (const [, id] of read("index.html").matchAll(/ id="([^"]+)"/g)) {
+  for (const [, id] of html.matchAll(/ id="([^"]+)"/g)) {
     nodes.set(id, { addEventListener(type, handler) { this[type] = handler; } });
   }
-  vm.runInNewContext(read("example.js"), { document: { getElementById: id => nodes.get(id) } });
-  for (const [button, outcome] of [["approve", "Approved"], ["reject", "Rejected"], ["approve", "Approved"]]) {
-    nodes.get(button).click();
-    assert.ok(nodes.get("state").textContent.startsWith(outcome));
-  }
+  let now = 0;
+  let tick;
+  vm.runInNewContext(read("example.js"), {
+    document: { getElementById: id => nodes.get(id) },
+    Date: { now: () => now },
+    setInterval(handler, delay) { assert.equal(delay, 1000); tick = handler; return 1; },
+    clearInterval(id) { if (id === 1) tick = undefined; },
+  });
+  nodes.get("approve").click();
+  assert.equal(nodes.get("receipt").hidden, false);
+  assert.match(nodes.get("state").textContent, /^Approved/);
+  assert.match(nodes.get("countdown").textContent, /expires in 120 s/);
+  nodes.get("redeem").click();
+  assert.equal(nodes.get("state").textContent, "Refused: this receipt was already used.");
+  now = 119000;
+  tick();
+  assert.match(nodes.get("countdown").textContent, /expires in 1 s$/);
+  now += 1000;
+  tick();
+  assert.equal(nodes.get("countdown").textContent, "Expired");
+  assert.equal(tick, undefined);
+  nodes.get("approve").click();
+  assert.match(nodes.get("countdown").textContent, /expires in 120 s/);
+  nodes.get("reject").click();
+  assert.equal(nodes.get("state").textContent, "Rejected. The agent receives no receipt.");
+  assert.equal(nodes.get("receipt").hidden, true);
+  assert.equal(tick, undefined);
 });
 
 test("built approval page fits safe areas and keeps decision buttons within reach", () => {

@@ -5,10 +5,12 @@ const root = path.resolve(__dirname, "..");
 const site = path.join(root, "site");
 const staging = path.join(root, "site-staging");
 
+const styles = fs.readFileSync(path.join(root, "web/styles.css"), "utf8");
+const [sharedStyles] = styles.split("/* Marketing only */");
 for (const output of [site, staging]) {
   fs.rmSync(output, { recursive: true, force: true });
   fs.mkdirSync(path.join(output, "fonts"), { recursive: true });
-  fs.copyFileSync(path.join(root, "web/styles.css"), path.join(output, "styles.css"));
+  fs.writeFileSync(path.join(output, "styles.css"), output === site ? styles : sharedStyles);
   fs.copyFileSync(path.join(root, "logo-light.svg"), path.join(output, "logo-light.svg"));
   for (const [family, variant] of [["dm-sans", "wght"], ["fraunces", "full"]]) {
     const pkg = path.dirname(require.resolve(`@fontsource-variable/${family}/package.json`));
@@ -17,7 +19,7 @@ for (const output of [site, staging]) {
   }
 }
 
-for (const file of ["index.html", "example.js", "_headers"]) {
+for (const file of ["index.html", "privacy.html", "example.js", "_headers", "_redirects", "robots.txt", "sitemap.xml"]) {
   fs.copyFileSync(path.join(root, "web", file), path.join(site, file));
 }
 fs.copyFileSync(path.join(root, "logo-wordmark.svg"), path.join(site, "logo-wordmark.svg"));
