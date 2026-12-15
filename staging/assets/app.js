@@ -425,10 +425,14 @@ function stopCapture(attempt) {
   attempt.closeGuide = null;
   for (const timer of attempt.timers) clearTimeout(timer);
   if (attempt.recorder?.state === "recording") attempt.recorder.stop();
+  attempt.frame?.stop();
+  attempt.frame = null;
+  attempt.framed?.getTracks().forEach(track => track.stop());
+  attempt.framed = null;
   attempt.stream?.getTracks().forEach(track => track.stop());
   attempt.stream = null;
   if (liveAttempt === attempt) {
-    byId("live-preview").srcObject = null;
+    byId("live-camera").srcObject = null;
     byId("live-frame").hidden = true;
     byId("live-record").hidden = true;
     byId("live-record").onclick = null;
@@ -473,13 +477,73 @@ function speakLive(text, volume = 1) {
   }
 }
 
-function judgeFraming(box, frame, luminance) {
-  if (!box) return "Put your face in the oval";
-  if (box.width < frame.width * 0.3) return "Move closer";
-  if (box.width > frame.width * 0.7) return "Move back a little";
-  const dx = (box.originX + box.width / 2 - frame.width / 2) / frame.width;
-  const dy = (box.originY + box.height / 2 - frame.height / 2) / frame.height;
-  if (Math.hypot(dx, dy) > 0.15) return "Center your face";
+function frameCamera(video, canvas) {
+  const { OUT_W, OUT_H, targetCrop, boxCrop, outsideDeadband, stepCrop, drawCrop } = cameraCrop;
+  canvas.width = OUT_W;
+  canvas.height = OUT_H;
+  const ctx = canvas.getContext("2d");
+  const videoFrames = typeof video.requestVideoFrameCallback === "function";
+  let crop, target, handle, lastFace;
+  let held = false, recording = false;
+  function draw(now) {
+    const { videoWidth: w, videoHeight: h } = video;
+    if (w && h) {
+      target ??= targetCrop(w, h);
+      crop ??= target;
+      if (!held) {
+        if (!recording && lastFace !== undefined && now - lastFace >= 1500) {
+          target = targetCrop(w, h);
+          lastFace = undefined;
+        }
+        // Stop even the last few pixels of easing once the recording is stable.
+        if (!recording || outsideDeadband(crop, target)) crop = stepCrop(crop, target);
+      }
+      drawCrop(ctx, video, crop, w, h);
+    }
+    handle = videoFrames ? video.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
+  }
+  draw(performance.now());
+  return {
+    update(box, now) {
+      if (held || !box) return;
+      lastFace = now;
+      const next = boxCrop(video.videoWidth, video.videoHeight, box);
+      if (!target || outsideDeadband(next, target)) target = next;
+    },
+    startRecording() { recording = true; },
+    holdCrop(value) {
+      held = value;
+      // Discard pending motion. Resume only from a fresh, forward-facing box.
+      if (held) target = crop;
+    },
+    stop() {
+      if (videoFrames) video.cancelVideoFrameCallback(handle);
+      else cancelAnimationFrame(handle);
+      ctx.clearRect(0, 0, OUT_W, OUT_H);
+    },
+  };
+}
+
+function prepareRecorder(attempt, canvas, mimeType) {
+  const options = { mimeType, videoBitsPerSecond: 2500000 };
+  // Safari can advertise the MIME type but reject a canvas track.
+  if (typeof canvas?.captureStream === "function") {
+    try {
+      attempt.framed = canvas.captureStream(30);
+      return new MediaRecorder(attempt.framed, options);
+    } catch {
+      attempt.framed?.getTracks().forEach(track => track.stop());
+      attempt.framed = null;
+    }
+  }
+  return new MediaRecorder(attempt.stream, options);
+}
+
+function judgeFraming(box, frame, luminance, multiple = false) {
+  if (multiple) return "Only one face, please";
+  if (!box) return "Look at the camera";
+  if (box.width < frame.width * 0.12) return "Move a little closer";
+  if (box.width > frame.width * 0.8) return "Move back a little";
   if (luminance.frame - luminance.face >= 60) return "Turn away from bright light behind you";
   if (luminance.face < 60) return "Find more light";
   return null;
@@ -511,7 +575,7 @@ async function loadFaceDetector() {
 
 function guidePreview(attempt, video, start) {
   const status = byId("live-status");
-  const oval = byId("live-oval");
+  const preview = byId("live-preview");
   const record = byId("live-record");
   const warning = byId("live-warning");
   let detector, animation, timeout;
@@ -529,12 +593,12 @@ function guidePreview(attempt, video, start) {
     close();
     if (attempt.started) return;
     attempt.checks = undefined;
-    status.textContent = "Center your face in the oval";
-    oval.className = "";
+    status.textContent = "Look at the camera";
+    preview.className = "";
     record.disabled = false;
     record.focus();
   }
-  oval.className = "";
+  preview.className = "";
   warning.hidden = true;
   record.disabled = true;
   status.textContent = "Loading face guide…";
@@ -556,6 +620,8 @@ function guidePreview(attempt, video, start) {
       if (now - last < (attempt.recording ? 250 : 80)) return;
       try {
         const { detections } = detector.detectForVideo(video, now);
+        const box = detections.length === 1 && detections[0].boundingBox;
+        attempt.frame.update(box, now);
         if (attempt.recording) {
           attempt.checks++;
           if (detections.length) attempt.found++;
@@ -566,15 +632,14 @@ function guidePreview(attempt, video, start) {
           warning.hidden = missing === undefined || now - missing <= 1000;
           return;
         }
-        const box = detections.length === 1 && detections[0].boundingBox;
         const frame = { width: video.videoWidth, height: video.videoHeight };
-        const hint = judgeFraming(box, frame, box && measureLight(ctx, video, box));
+        const hint = judgeFraming(box, frame, box && measureLight(ctx, video, box), detections.length > 1);
         if (hint !== previous || now - last > 500) {
           previous = hint;
           since = now;
           spoken = false;
           status.textContent = hint ?? "Hold still";
-          oval.className = hint ? "" : "ready";
+          preview.className = hint ? "" : "ready";
         }
         const elapsed = now - since;
         record.disabled = !!hint || elapsed < 1000;
@@ -598,13 +663,24 @@ function recordLive(attempt, schedule, mimeType) {
   const { plan, cues, duration } = schedule;
   const status = byId("live-status");
   const chunks = [];
-  const recorder = new MediaRecorder(attempt.stream, { mimeType, videoBitsPerSecond: 2500000 });
-  attempt.recorder = recorder;
   return new Promise((resolve, reject) => {
-    recorder.ondataavailable = event => chunks.push(event.data);
-    recorder.onerror = reject;
-    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType.split(";")[0] }));
-    recorder.start();
+    function begin(recorder) {
+      recorder.ondataavailable = event => chunks.push(event.data);
+      recorder.onerror = reject;
+      recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType.split(";")[0] }));
+      recorder.start();
+    }
+    attempt.frame.startRecording();
+    try {
+      begin(attempt.recorder);
+    } catch (error) {
+      // Some implementations defer track validation until start().
+      if (!attempt.framed || attempt.recorder.state !== "inactive") throw error;
+      attempt.framed.getTracks().forEach(track => track.stop());
+      attempt.framed = null;
+      attempt.recorder = prepareRecorder(attempt, null, mimeType);
+      begin(attempt.recorder);
+    }
     if (attempt.checks !== undefined) attempt.recording = { start: performance.now(), cue: cues[0] };
     const clock = attempt.audio.currentTime;
     const at = (ms, fn) => attempt.timers.push(setTimeout(fn, ms));
@@ -621,12 +697,13 @@ function recordLive(attempt, schedule, mimeType) {
     }
     at(start, () => announce("Look at the camera"));
     at(prepare, () => {
-      // Only the video is mirrored. Screen left is the viewer's own left.
+      // Only the preview is mirrored. Screen left is the viewer's own left.
       arrow.className = left ? "" : "right";
       arrow.hidden = false;
       announce(left ? "Get ready to turn left" : "Get ready to turn right");
     });
     at(first, () => {
+      attempt.frame.holdCrop(true);
       byId("live-warning").hidden = true;
       arrow.className = left ? "active" : "right active";
       hold.style.animationDuration = (second - first) + "ms";
@@ -638,7 +715,10 @@ function recordLive(attempt, schedule, mimeType) {
       hold.hidden = true;
       announce("Look back at the camera");
     });
-    at(end, () => announce("Hold still"));
+    at(end, () => {
+      attempt.frame.holdCrop(false);
+      announce("Hold still");
+    });
     for (const ms of [first, second]) {
       const tone = attempt.audio.createOscillator();
       const volume = attempt.audio.createGain();
@@ -660,7 +740,8 @@ async function startLive() {
   const { signal } = attempt.abort;
   const id = proposalId;
   const status = byId("live-status");
-  const video = byId("live-preview");
+  const video = byId("live-camera");
+  const preview = byId("live-preview");
   byId("live-copy").hidden = true;
   byId("live-start").hidden = true;
   byId("live-dismiss").textContent = "Cancel";
@@ -675,14 +756,15 @@ async function startLive() {
     await attempt.audio.resume();
     signal.throwIfAborted();
     attempt.stream = await navigator.mediaDevices.getUserMedia({
-      audio: false, video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+      audio: false, video: { facingMode: "user", width: { ideal: 640, max: 640 }, height: { ideal: 480, max: 480 }, frameRate: { ideal: 30 } },
     });
     signal.throwIfAborted();
     byId("live-frame").hidden = false;
     video.srcObject = attempt.stream;
     await video.play();
     signal.throwIfAborted();
-    byId("live-oval").hidden = false;
+    attempt.frame = frameCamera(video, preview);
+    attempt.recorder = prepareRecorder(attempt, preview, mime);
     const record = byId("live-record");
     record.hidden = false;
     await new Promise(resolve => {
@@ -697,8 +779,7 @@ async function startLive() {
     });
     signal.throwIfAborted();
     record.hidden = true;
-    byId("live-oval").hidden = attempt.checks === undefined;
-    byId("live-oval").className = "";
+    preview.className = "";
     status.textContent = "Getting ready…";
     status.focus();
     await attempt.audio.resume();
@@ -734,7 +815,7 @@ async function startLive() {
       message = "Live check passed. Use your passkey to approve.";
       await pollReview();
     } else if (response.status === 429) message = "Too many checks. Wait two minutes before trying again.";
-    else if (result.reason === "no_face") message = "We lost your face. Keep the phone steady at arm's length with your face in the oval, in even light.";
+    else if (result.reason === "no_face") message = "We lost your face. Keep your face in view and hold the phone steady in even light.";
     else if (result.reason === "no_live_signal") message = "We couldn't read a live signal. Face a window or a lamp and hold still before and after the turn.";
     else if (result.reason?.startsWith("step_missed:")) message = "We didn't see the whole turn. Turn when you hear 'turn now', hold until 'look back', then face the camera.";
     else if (result.reason === "too_short") message = "The video was too short. Keep this page open during the check.";

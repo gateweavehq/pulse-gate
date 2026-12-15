@@ -249,17 +249,25 @@ confirmation. No live keys, test cards only, amount bound in action hash.
 
 ## Optional browser live check
 
-After consent, the camera opens a mirrored preview with an oval. The staging
-site serves MediaPipe Tasks Vision, its WebAssembly loaders and BlazeFace
-short-range model locally. The guide checks about 12 times a second for
-one face spanning 30% to 70% of the frame width. Its center must be within
-0.15 of the oval center in normalized frame coordinates. The guide samples
+After consent, a mirrored canvas shows the camera preview. Your device frames your face and uploads only the framed video, so less of your background leaves your phone. If your browser cannot record the framed view, it uploads the full camera view instead.
+
+The staging site serves MediaPipe Tasks Vision, its WebAssembly loaders
+and BlazeFace short-range model locally. The guide checks about 12 times
+a second for one face spanning 12% to 80% of the source width. The box
+drives the companion's crop and easing logic. A separate camera frame
+callback draws a 640 by 480 image, mirrored only by CSS. During recording
+the crop stops easing within the deadband and stays fixed from the first
+tone through the end of the return window. The browser requests a 30 fps
+canvas stream and tries to construct the recorder with the selected format
+before Start. If capture or recorder setup fails, the preview stays framed.
+
+The guide samples
 the face and full frame at 32 by 32 pixels. A frame at least 60 points
 brighter than the face suggests backlight. Otherwise a mean face luminance
 below 60 on a 0 to 255 scale suggests low light.
 
 The guide speaks a hint once after two unchanged seconds. Good framing
-turns the oval green, enables Start after one second and starts the check
+turns the preview border green, enables Start after one second and starts the check
 after 1.5 continuous seconds. Missing WebAssembly, a load failure or a
 12-second load timeout leaves a manual Start button. Either start requests
 a nonce and begins recording. During recording, about four checks a second

@@ -70,3 +70,17 @@ test("draw loop eases to full frame after 1.5 seconds without landmark packets",
   assert.ok(width > 639);
   frame.stop();
 });
+
+test("browser boxes use source pixels for centring, zoom limits, overflow and deadband", () => {
+  const { boxCrop, outsideDeadband } = require("../dist/crop.js");
+  const box = (originX, originY, width) => boxCrop(640, 480, { originX, originY, width, height: 90 });
+  const crop = box(115, 90, 100);
+  assert.equal(crop.x + crop.w / 2, 165);
+  assert.equal(crop.y + 0.33 * crop.w * 0.75, 135);
+  assert.equal(crop.w, 420);
+  assert.equal(box(200, 100, 10).w, 256);
+  assert.equal(box(0, 0, 550).w, 640);
+  assert.equal(box(0, 0, 100).x, -0.3 * crop.w);
+  assert.equal(outsideDeadband(box(136, 90, 100), crop), false);
+  assert.equal(outsideDeadband(box(137, 90, 100), crop), true);
+});

@@ -1307,14 +1307,7 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   width: fit-content;
   max-width: 100%;
 }
-.approve-app #live-oval {
-  position: absolute;
-  inset: 9% 23%;
-  border: 3px solid white;
-  border-radius: 50%;
-  box-shadow: 0 0 0 2px black;
-}
-.approve-app #live-oval.ready { border-color: #44eb89; }
+.approve-app #live-preview.ready { border-color: #44eb89; }
 .approve-app #live-status { font-size: 1.25rem; font-weight: 650; }
 .approve-app #live-warning {
   position: absolute;
@@ -1355,6 +1348,7 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
 }
 .approve-app #live-arrow.right { transform: scaleX(-1); }
 .approve-app #live-preview {
+  border: 2px solid #909690;
   display: block;
   max-width: 100%;
   max-height: 42dvh;

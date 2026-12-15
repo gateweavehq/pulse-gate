@@ -145,16 +145,16 @@
       <h2 id="live-heading" tabindex="-1">Camera check</h2>
       <p id="live-status" tabindex="-1" role="status" aria-live="polite"></p>
       <div hidden id="live-frame">
-        <video muted playsinline id="live-preview" aria-label="Camera preview"></video>
-        <div id="live-oval" aria-hidden="true"></div>
-        <div hidden id="live-warning">Keep your face in the oval</div>
+        <video hidden muted playsinline id="live-camera"></video>
+        <canvas id="live-preview" aria-label="Camera preview"></canvas>
+        <div hidden id="live-warning">Keep your face in view</div>
         <div hidden id="live-arrow" aria-hidden="true">
           <svg viewBox="0 0 100 64"><path d="M4 32 39 4v17h56v22H39v17Z"/></svg>
         </div>
         <div hidden id="live-hold" aria-hidden="true"></div>
       </div>
       <div id="live-copy">
-        <p>Center your face in the oval. Recording starts automatically after 1.5 seconds of good framing or when you tap Start. We record about 16 seconds of video of your face without sound. The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. We delete it right away and never store it.</p>
+        <p>Your device frames your face automatically. If your browser cannot record that view, it sends the full camera view. Recording starts automatically after 1.5 seconds of good framing or when you tap Start. We record about 16 seconds of video of your face without sound. The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. We delete it right away and never store it.</p>
         <p>If the server is busy or times out, we may resend the same clip once.</p>
         <p>Only measurements without video may reach Presage. We still need to verify this traffic independently. The optional face guide runs on your device and sends only a rounded share of checks with a face alongside the video, without separate images or face boxes. We log that share, the outcome, face coverage, covered and total intervals, counts of frames showing a face each second, clip length in frames and device type, without readings. Logs are kept for a short time by our hosting provider. Your approval receipt includes the step names and check time.</p>
         <p>Turn up the volume. Face the camera in good light. Turn toward the arrow when you hear “turn now”. Hold until you hear “look back”, then face the camera and hold still. Without speech, turn when the arrow brightens and look back when it disappears.</p>

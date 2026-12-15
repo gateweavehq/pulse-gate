@@ -54,9 +54,15 @@ fs.writeFileSync(
   JSON.stringify({ ...manifest, theme_color: "#181c19", background_color: "#181c19" }),
 );
 const rejectReasons = JSON.stringify(require("../shared/reject-reasons.cjs"));
+// Include the companion crop logic in the offline shell and its cache key.
+const crop = require("esbuild-wasm").buildSync({
+  entryPoints: [path.join(root, "src/crop.ts")], bundle: true, write: false,
+  platform: "browser", format: "iife", globalName: "cameraCrop",
+}).outputFiles[0].text;
 const buildId = require("node:crypto")
   .createHash("sha256")
   .update(sharedStyles)
+  .update(crop)
   .update(consentText)
   .update(rejectReasons)
   .update(fs.readFileSync(page))
@@ -82,6 +88,6 @@ const app = path.join(staging, "app.js");
 fs.writeFileSync(
   app,
   `const rejectReasons = ${rejectReasons};\nconst ruleLimits = ${JSON.stringify(require("../shared/rule-limits.cjs"))};\nconst consentText = ${JSON.stringify(consentText)};\n` +
-    gesture +
+    crop + gesture +
     fs.readFileSync(app, "utf8"),
 );
