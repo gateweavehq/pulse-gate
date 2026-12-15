@@ -295,3 +295,22 @@ In Sentry’s staging environment, open `invoke_agent pulsegate-payments` to see
 To turn tracing off, unset `SENTRY_DSN` in the agent shell and remove the Worker secret with `wrangler secret delete SENTRY_DSN --config "$config"`.
 
 See [Claude Code PreToolUse setup](../integrations/claude-code/README.md) to review risky shell commands on your phone.
+
+## Optional browser check
+
+Leave the supplied config unchanged. In a private staging config next to it, merge the following entries, preserving existing Durable Object bindings and migrations. Run the [deployment steps](../README.md#browser-live-check-optional-server-path) with a paid Workers account. The optional Worker entry exports the existing staging handler and the Container class. Build the shared steps before Wrangler packages the Docker context.
+
+```jsonc
+// "main": "../worker/container.mts",
+// "build": { "command": "npm run build:site && npm run build:live" },
+// "containers": [{
+//   "class_name": "LiveCheck",
+//   "image": "../live/Dockerfile",
+//   "instance_type": "standard-3",
+//   "max_instances": 1
+// }],
+// Append to durable_objects.bindings
+// { "name": "LIVE_CHECK", "class_name": "LiveCheck" }
+// Append to migrations with the next unused tag
+// { "tag": "v3", "new_sqlite_classes": ["LiveCheck"] }
+```

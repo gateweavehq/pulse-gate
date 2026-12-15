@@ -36,7 +36,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -101,17 +101,17 @@ async function setup(t, beforeApprovers) {
     DB, STAGING_ENABLED: "true", STAGING_ORIGIN: origin, STAGING_ACCESS_KEY: randomBytes(32).toString("hex"),
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
-  async function request(route, { method = "POST", body = {}, raw, key = env.STAGING_ACCESS_KEY,
+  async function request(route, { method = "POST", body = {}, raw, contentType = "application/json", key = env.STAGING_ACCESS_KEY,
     cookie, ip, userAgent, headerOrigin = origin, urlOrigin = origin } = {}) {
     const path = route.startsWith("/") ? route : api + route;
-    const headers = { Origin: headerOrigin, "Content-Type": "application/json" };
+    const headers = { Origin: headerOrigin, "Content-Type": contentType };
     if (headerOrigin === null) delete headers.Origin;
     if (userAgent) headers["User-Agent"] = userAgent;
     if (ip) headers["CF-Connecting-IP"] = ip;
     if (cookie) headers.Cookie = cookie;
     if (key != null) headers.Authorization = `Bearer ${key}`;
     return staging.fetch(new Request(urlOrigin + path, {
-      method, headers, body: method === "GET" ? undefined : raw ?? JSON.stringify(body),
+      method, headers, body: method === "GET" || method === "HEAD" ? undefined : raw ?? JSON.stringify(body),
     }), env, { waitUntil(task) { background.push(task); } });
   }
   function seedPasskey(handle = userHandle, revoked = null) {
@@ -2804,4 +2804,203 @@ test("unlink stops companion live checks and leaves the agent key active", async
   await ok(await request("devices/companion/unlink", { cookie, body: { agentId: device.id } }));
   await refused(await request("agent/presence/start", { key: device.key, body: { id } }), 409, "presence_refused");
   assert.equal(sql.prepare("SELECT revoked_at FROM staging_agents WHERE id = ?").get(device.id).revoked_at, null);
+});
+
+async function liveAccount(t) {
+  const ctx = await policyAccount(t);
+  const { id } = await ctx.propose({ ...payment, requirePresence: true });
+  const start = (turnsOnly = false) => ctx.request("live/start", { cookie: ctx.cookie, body: { id, turnsOnly } });
+  const submit = (nonce, cookie = ctx.cookie) => ctx.request("live/submit?nonce=" + nonce, {
+    cookie, raw: "PRIVATE-CLIP", contentType: "video/mp4",
+  });
+  const calls = [];
+  const enable = (pass = true, respond) => {
+    ctx.env.LIVE_CHECK = {
+      idFromName: name => name,
+      get: () => ({
+        async fetch(url, init) {
+          calls.push({ url, schedule: JSON.parse(init.headers["X-Live-Plan"]), bytes: new TextDecoder().decode(init.body) });
+          if (respond) return respond(init);
+          return Response.json({ pass, reason: pass ? null : "no_face", steps: [{ reactionMs: 350 }], faceCoverage: 1 });
+        },
+      }),
+    };
+  };
+  return { ...ctx, id, start, submit, enable, calls };
+}
+
+test("browser live routes stay off and reject bearer-only starts", async t => {
+  const { request, start, submit, enable, id } = await liveAccount(t);
+  assert.equal((await start()).status, 404);
+  assert.equal((await submit("anything")).status, 404);
+  assert.equal((await request("live/start", { method: "HEAD" })).status, 404);
+  enable();
+  assert.equal((await request("live/start", { body: { id } })).status, 401);
+});
+
+test("browser live plan, single-use claim, minimized pass and real passkey receipt without companion", async t => {
+  const { sql, request, agent, id, cookie, start, submit, enable, calls } = await liveAccount(t);
+  enable();
+  const { issuedPlan } = await import("../dist/worker/presence.mjs");
+  const { nonce, plan, cues, duration, expiresAt } = await ok(await start(true));
+  assert.deepEqual(plan, issuedPlan(nonce, true));
+  assert.equal(expiresAt - sql.prepare("SELECT created_at FROM staging_presence").get().created_at, 120000);
+  assert.equal(cues[0].start, 3000);
+  assert.ok(duration >= 20000 && duration <= 22000);
+  assert.deepEqual(await ok(await submit(nonce)), { pass: true, reason: null });
+  assert.equal((await submit(nonce)).status, 409);
+  assert.deepEqual(calls, [{ url: "http://live/analyze", schedule: { plan, cues, duration }, bytes: "PRIVATE-CLIP" }]);
+  const row = sql.prepare("SELECT * FROM current_presence").get();
+  assert.equal(JSON.parse(row.result_json).method, "smartspectra-server");
+  assert.doesNotMatch(JSON.stringify(row), /PRIVATE-CLIP|reactionMs|faceCoverage/);
+  const assertion = authenticator(sql);
+  const challenge = await ok(await request("approval/start", { cookie, body: { proposalId: id, credentialId: credential.id } }));
+  await ok(await request("approval/finish", { cookie, body: { id: challenge.id, response: assertion(challenge.options.challenge) } }));
+  const { token } = await ok(await agent("status", { id }));
+  assert.deepEqual(decodeJwt(token).presence, { method: "smartspectra-server", challenge: plan, verifiedAt: row.used_at });
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_presence").get().n, 0);
+});
+
+test("browser live expiry, failure spends nonce, per-approver limit before forwarding", async t => {
+  const { sql, start, submit, calls, enable } = await liveAccount(t);
+  enable(false);
+  const expired = await ok(await start());
+  sql.prepare("UPDATE staging_presence SET expires_at = 0 WHERE id = ?").run(expired.nonce);
+  assert.equal((await submit(expired.nonce)).status, 409);
+  const { nonce } = await ok(await start());
+  assert.deepEqual(await ok(await submit(nonce)), { pass: false, reason: "no_face" });
+  assert.equal((await submit(nonce)).status, 409);
+  assert.equal((await submit((await ok(await start())).nonce)).status, 429);
+  assert.equal(calls.length, 1);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_presence WHERE result_hash IS NOT NULL").get().n, 0);
+});
+
+test("browser live cannot apply an in-flight pass after a new attempt", async t => {
+  const { env, sql, start, submit } = await liveAccount(t);
+  let replacement;
+  env.LIVE_CHECK = {
+    idFromName: name => name,
+    get: () => ({
+      async fetch() {
+        replacement = await ok(await start());
+        return Response.json({ pass: true });
+      },
+    }),
+  };
+  const { nonce } = await ok(await start());
+  assert.equal((await submit(nonce)).status, 409);
+  assert.notEqual(replacement.nonce, nonce);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_presence WHERE result_hash IS NOT NULL").get().n, 0);
+});
+
+for (const change of ["other approver", "changed action", "nonpending proposal"]) {
+  test("browser live refuses " + change + " before forwarding", async t => {
+    const { sql, start, submit, enable, calls, id } = await liveAccount(t);
+    enable();
+    const { nonce } = await ok(await start());
+    let cookie;
+    if (change === "other approver") {
+      const token = "o".repeat(43);
+      sql.prepare("INSERT INTO staging_approvers (id, name, created_at) VALUES ('other','Other',?)").run(Date.now());
+      sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at) VALUES (?, 'other', ?, ?)")
+        .run(hash(token), Date.now(), Date.now() + 60000);
+      cookie = "__Host-pg_session=" + token;
+    } else if (change === "changed action") {
+      sql.prepare("UPDATE staging_proposals SET action_hash = 'changed' WHERE id = ?").run(id);
+    } else {
+      // Isolate the binding check from the cleanup trigger that normally deletes this nonce.
+      sql.exec("DROP TRIGGER clear_completed_presence");
+      sql.prepare("UPDATE staging_proposals SET status = 'rejected' WHERE id = ?").run(id);
+    }
+    assert.equal((await submit(nonce, cookie)).status, 409);
+    assert.equal(calls.length, 0);
+    const row = sql.prepare("SELECT * FROM current_presence WHERE id = ?").get(nonce);
+    assert.equal(row.used_at, null);
+    assert.equal(row.result_hash, null);
+  });
+}
+
+test("browser live allows five starts per approver in two minutes", async t => {
+  const { start, enable, request, cookie, propose } = await liveAccount(t);
+  enable();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (let i = 0; i < 5; i++) await ok(await start());
+  const { id } = await propose({ ...payment, requirePresence: true });
+  const another = () => request("live/start", { cookie, body: { id } });
+  now += 119999;
+  await refused(await another(), 409, "presence_refused");
+  now++;
+  await ok(await another());
+});
+
+test("browser live filters unknown container reasons", async t => {
+  const { start, enable, submit } = await liveAccount(t);
+  enable(false, () => Response.json({ pass: false, reason: "private diagnostics" }));
+  assert.deepEqual(await ok(await submit((await ok(await start())).nonce)), { pass: false, reason: "processing_error" });
+});
+
+for (const delay of [180000, 180001]) {
+  test("browser live records a late claim after " + delay + " ms only within the ceiling", async t => {
+    const { sql, start, enable, submit, calls } = await liveAccount(t);
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    sql.prepare("UPDATE staging_proposals SET expires_at = ?").run(now + 400000);
+    enable(true, () => {
+      now += delay;
+      return Response.json({ pass: true });
+    });
+    const { nonce, expiresAt } = await ok(await start());
+    now = expiresAt - 1;
+    assert.equal((await submit(nonce)).status, delay === 180000 ? 200 : 409);
+    assert.equal(calls.length, 1);
+    assert.equal(!!sql.prepare("SELECT result_hash FROM staging_presence").get().result_hash, delay === 180000);
+  });
+}
+
+for (const mode of ["busy", "timeout", "second timeout", "container timeout"]) {
+  test("browser live refunds " + mode + " and limits timeout retries", async t => {
+    const { sql, start, submit, calls, enable } = await liveAccount(t);
+    const controller = new AbortController();
+    let timeout, signal;
+    t.mock.method(AbortSignal, "timeout", ms => {
+      timeout = ms;
+      return controller.signal;
+    });
+    enable(false, init => {
+      signal = init.signal;
+      if (mode === "busy") return Response.json({ error: "busy" }, { status: 503 });
+      if (mode === "container timeout") return Response.json({ pass: false, reason: "processing_error" },
+        { status: 503, headers: { "X-Live-Timeout": "1" } });
+      controller.abort();
+      throw controller.signal.reason;
+    });
+    const { nonce } = await ok(await start());
+    const failures = ["second timeout", "container timeout"].includes(mode) ? 2 : 1;
+    for (let i = 0; i < failures; i++) {
+      const response = await submit(nonce);
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { pass: false, reason: "processing_error" });
+      assert.equal(response.headers.get("Retry-After"), i === 0 ? "1" : null);
+      assert.equal(timeout, 90000);
+      assert.equal(signal, controller.signal);
+      // The first failure releases the nonce and refunds the attempt. A second
+      // timeout spends the nonce, so it also spends the attempt.
+      assert.equal(sql.prepare("SELECT attempts FROM live_limits").get().attempts, i === 0 ? 0 : 1);
+    }
+    enable();
+    assert.equal((await submit(nonce)).status, failures === 2 ? 409 : 200);
+    assert.equal(calls.length, 2);
+  });
+}
+
+test("browser live busy response cannot refund a newer limit window", async t => {
+  const { sql, start, submit, enable } = await liveAccount(t);
+  enable(false, () => {
+    sql.exec("UPDATE live_limits SET since = since + 120000, attempts = 2");
+    return Response.json({ error: "busy" }, { status: 503 });
+  });
+  const { nonce } = await ok(await start());
+  assert.equal((await submit(nonce)).status, 503);
+  assert.equal(sql.prepare("SELECT attempts FROM live_limits").get().attempts, 2);
 });

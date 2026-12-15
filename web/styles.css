@@ -1308,6 +1308,22 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   }
   #approve[data-holding=true][data-ready=true]::before { animation: none; --progress: 360deg; }
 }
+.approve-app #live-option {
+  width: 100%;
+  margin-block: 12px;
+  white-space: normal;
+}
+.approve-app #live-preview {
+  width: 100%;
+  max-height: 35dvh;
+  transform: scaleX(-1);
+  border-radius: 12px;
+}
+.approve-app #live-dialog button {
+  width: 100%;
+  margin-top: 8px;
+}
+
 /* Marketing only */
 .marketing { max-width: 1184px; overflow-wrap: anywhere; }
 .mast { justify-content: space-between; }
