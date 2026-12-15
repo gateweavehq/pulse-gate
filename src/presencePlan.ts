@@ -44,7 +44,7 @@ export function cueDelay(action: Action, rng?: () => number, slack = Infinity) {
 // Local timing for closing the eyes or starting the return to center.
 // This local check adds no new biometric or timing fields to the receipt.
 export const secondaryWindow = { minReaction: 150, maxReaction: 2000 };
-const secondaryMin = (action: Action) => action === E ? 1000 : 500;
+export const secondaryMin = (action: Action) => action === E ? 1000 : 500;
 export function secondaryDelay(action: Action, rng?: () => number, slack = Infinity) {
   return secondaryMin(action) + draw(Math.min(5000, slack) + 1, rng);
 }
@@ -52,7 +52,9 @@ export function secondaryDelay(action: Action, rng?: () => number, slack = Infin
 // Reserve the countdown, two full reactions plus 900 ms of motion and
 // sampling per step within the measurement window.
 export const stepOverheadMs = 4900;
-export const delayCapMs = 39000 - 3000 - 3 * stepOverheadMs;
+export const STEP_MS = 12_000;
+export const COUNTDOWN_MS = 3000;
+export const delayCapMs = 3 * (STEP_MS - stepOverheadMs);
 
 export function planDelays(plan: Action[], rng?: () => number, cap = delayCapMs) {
   // A retry may have very little budget left after completed steps.

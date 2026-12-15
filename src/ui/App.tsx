@@ -1,4 +1,4 @@
-import { consentText } from "../../shared/consent.cjs";
+import { consentSummary, consentText } from "../../shared/consent.cjs";
 import { SESSION_MS } from "../session";
 import { Guide } from "./Guide";
 import { useSyncExternalStore } from "react";
@@ -24,7 +24,7 @@ function CheckDetails({ state: s }: { state: Snapshot }) {
   ];
   return <details><summary><SlidersHorizontal />Check details<ChevronDown className="chevron" /></summary>
     <table aria-label="Measurement details"><tbody>{rows.map(([key, value]) => <tr key={String(key)}>
-      <th scope="row">{key}</th><td>{value === 0 ? 0 : value || "—"}</td></tr>)}</tbody></table>
+      <th scope="row">{key}</th><td>{value === 0 ? 0 : value || "Unavailable"}</td></tr>)}</tbody></table>
     <h3>Event log</h3><pre>{s.log.join("\n") || "No events yet."}</pre>
   </details>;
 }
@@ -63,7 +63,7 @@ export function App({ controller, staging = false }: { controller: Controller; s
         {active || busy ? <Button variant="outline" onClick={controller.close}>Cancel</Button>
           : !paused && !consent && <Button onClick={() => controller.start()} disabled={blocked} className="start"><Play />{s.timedOut ? "Try again" : "Start check"}</Button>}</div>
       {consent && <fieldset className="consent" aria-label="Camera consent">
-        <ul id="consent-summary"><li>Camera used only for this check</li><li>Video stays on this computer</li><li>Required checks send pass or fail, step names and timing</li></ul>
+        <ul id="consent-summary">{consentSummary.map(line => <li key={line}>{line}</li>)}</ul>
         {!s.real && <p>This simulation uses no camera and sends no result.</p>}
         {s.real && s.recordEnabled && <p>Developer recording is on. Video, stills and check logs will be saved on this computer until you delete them.</p>}
         <div className="section-head">

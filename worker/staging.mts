@@ -3,7 +3,7 @@ import { withSentry } from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
 import { autoApprovable, describeAction, maxPayment, needsLiveCheck, policyGuide, validateAction } from "./actions.mjs";
-import { presenceOperation, acceptedPresence } from "./presence.mjs";
+import { presenceOperation, acceptedPresence, prunePresence } from "./presence.mjs";
 import { sandboxPayment } from "./stripe.mjs";
 import { serveMcp } from "./staging-mcp.mjs";
 import {
@@ -236,8 +236,8 @@ function lookup(db: Env["DB"], id: unknown, owner?: string) {
 async function expireProposal(env: Env, p: Proposal) {
   if (p.status === "expired") {
     const expired = await env.DB.prepare(`UPDATE staging_proposals SET status = 'expired'
-      WHERE id = ? AND status = 'pending' AND expires_at <= ?`).bind(p.id, Date.now()).run();
-    if (changed(expired)) await publish(env, "expired", p.id);
+      WHERE id = ? AND status = 'pending' AND expires_at <= ? RETURNING id`).bind(p.id, Date.now()).first();
+    if (expired) await publish(env, "expired", p.id);
   }
 }
 
@@ -851,7 +851,7 @@ const handler = {
                 AND p.revoked_at IS NULL AND a.revoked_at IS NULL
                 AND (p.approver_id = ? OR (? IS NULL AND p.user_handle = ?))`)
             .bind(id, audience, Date.now(), session?.id ?? null, session?.id ?? null, userHandle).first<Credential & { deadline: number; nonce: string; actionHash: string; proposalId: string | null; presence_id: string | null; require_presence: number }>();
-          if (!snapshot) return unavailable();
+          if (!snapshot || (snapshot.require_presence && !session)) return unavailable();
           const privateKey = await importJWK(JSON.parse(env.STAGING_SIGNING_JWK) as JWK, "Ed25519");
           if (privateKey instanceof Uint8Array || privateKey.type !== "private") return json({ error: "staging_unavailable" }, 503);
           const { nonce, deadline, actionHash: digest, proposalId, presence_id, require_presence, ...credential } = snapshot;
@@ -866,9 +866,9 @@ const handler = {
           if (!token) return json({ error: "passkey_or_approval_refused" }, 403);
           if (!proposalId) return json({ token });
           const stored = await db.prepare(`UPDATE staging_proposals SET status = 'approved', token = ?, decided_by = 'passkey', decided_at = ?
-            WHERE id = ? AND challenge_id = ? AND action_hash = ? AND status = 'pending'`)
-            .bind(token, Date.now(), proposalId, id, digest).run();
-          if (!changed(stored)) return unavailable();
+            WHERE id = ? AND challenge_id = ? AND action_hash = ? AND status = 'pending' RETURNING id`)
+            .bind(token, Date.now(), proposalId, id, digest).first();
+          if (!stored) return unavailable();
           await publish(env, "approved", proposalId);
           return json({ approved: true });
         }
@@ -923,6 +923,9 @@ const traced = withSentry((env: Env) => ({
 }), { ...handler });
 
 export default {
+  scheduled(_event: ScheduledController, env: Env) {
+    return prunePresence(env.DB, Date.now());
+  },
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     return (env.SENTRY_DSN?.trim() ? traced : handler).fetch(request, env, ctx);
   },

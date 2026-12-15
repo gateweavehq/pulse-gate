@@ -16,7 +16,7 @@ The public Worker ([worker/index.ts](worker/index.ts)) still returns HTTP 503
 for challenge, verification, redemption and key discovery.
 
 The staging Worker ([worker/staging.mts](worker/staging.mts)) runs the full
-passkey flow. The presence tier needs migrations through 0013, a companion key
+passkey flow. The presence tier needs migrations through 0014, a companion key
 linked to the enrolled approver and that approver’s signed-in browser.
 See [agent handoff](staging/README.md#agent-handoff). Agents can propose EUR test payments and
 collect a single-use receipt after browser approval.

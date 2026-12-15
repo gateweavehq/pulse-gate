@@ -2,7 +2,7 @@ import { base64url } from "jose";
 import { z } from "zod";
 import { canonicalJSON } from "../shared/action.mjs";
 import type { PolicyDatabase } from "./issuance.js";
-import { pickPlan, sideOf, timing } from "../src/presencePlan.js";
+import { COUNTDOWN_MS, pickPlan, secondaryMin, secondaryWindow, sideOf, timing } from "../src/presencePlan.js";
 
 // The first 32 bits of a v4 UUID are random. Reconstruct the issued plan
 // from the stored nonce without trusting a client-supplied plan.
@@ -39,6 +39,15 @@ async function hash(value: unknown) {
   return base64url.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
 }
 
+// Keep even expired attempts while the proposal is live. Otherwise an
+// earlier pass could become current again after a later attempt expires.
+export async function prunePresence(db: PolicyDatabase, now: number) {
+  await db.prepare(`DELETE FROM staging_presence WHERE rowid IN (
+    SELECT r.rowid FROM staging_presence r JOIN staging_proposals s ON s.id = r.proposal_id
+    WHERE s.status <> 'pending' OR s.expires_at <= ? LIMIT 100
+  )`).bind(now).run();
+}
+
 export async function presenceOperation(db: PolicyDatabase, agentId: string, body: Record<string, unknown>, start: boolean) {
   const now = Date.now();
   if (typeof body.id !== "string") return null;
@@ -47,11 +56,7 @@ export async function presenceOperation(db: PolicyDatabase, agentId: string, bod
     WHERE s.id = ? AND s.require_presence = 1 AND s.status = 'pending' AND s.expires_at > ?`;
   if (start) {
     const turnsOnly = body.turnsOnly === true;
-    // Keep the latest attempt through proposal expiry, both to explain expiry
-    // and to prevent an older pass resurfacing when a newer nonce times out.
-    await db.prepare(`DELETE FROM staging_presence WHERE expires_at <= ?
-      AND NOT EXISTS (SELECT 1 FROM staging_proposals s WHERE s.id = staging_presence.proposal_id
-        AND s.status = 'pending' AND s.expires_at > ?)`).bind(now, now).run();
+    await prunePresence(db, now);
     const nonce = crypto.randomUUID();
     const created = await db.prepare(`INSERT INTO staging_presence
       (id, proposal_id, action_hash, agent_id, approver_id, created_at, expires_at, turns_only)
@@ -68,14 +73,22 @@ export async function presenceOperation(db: PolicyDatabase, agentId: string, bod
   const parsed = submission.safeParse(body);
   if (!parsed.success) return null;
   const { nonce, result: check } = parsed.data;
-  const issued = await db.prepare(`SELECT turns_only FROM staging_presence
+  const issued = await db.prepare(`SELECT turns_only, created_at FROM staging_presence
     WHERE id = ? AND proposal_id = ? AND agent_id = ? AND used_at IS NULL AND expires_at > ?`)
-    .bind(nonce, body.id, agentId, now).first<{ turns_only: number }>();
+    .bind(nonce, body.id, agentId, now).first<{ turns_only: number; created_at: number }>();
   if (!issued) return null;
   const plan = issuedPlan(nonce, !!issued.turns_only);
   if (check.challenge.some((step, i) => step.action !== plan[i])) return null;
   if (check.completedAt > now + 5000 || check.completedAt < now - 60_000) return null;
   const accepted = check.attention === "ok";
+  if (accepted) {
+    // The companion starts its countdown after receiving the nonce. Each
+    // step also has an unreported return or eye-closing cue and reaction.
+    const minimumMs = check.challenge.reduce((total, { action, cueDelayMs, reactionMs }) =>
+      total + cueDelayMs + Math.max(reactionMs, timing(action).minReaction)
+        + secondaryMin(action) + secondaryWindow.minReaction, COUNTDOWN_MS);
+    if (minimumMs > now - issued.created_at + 2000) return null;
+  }
   // A low result spends the nonce, leaving no accepted result to sign.
   const record = issued.turns_only ? { ...check, plan: "turns" } : check;
   const resultHash = accepted ? await hash(record) : null;

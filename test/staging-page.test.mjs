@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { consentText } from "../shared/consent.cjs";
+import { consentSummary, consentText } from "../shared/consent.cjs";
 import vm from "node:vm";
 import { policyGuide } from "../dist/worker/actions.mjs";
 
 const reviewFields = {
   title: "Send a payment", agentName: "Finance", risk: "high", reason: "Pay invoice 34", receiptExpiresAt: Date.now() + 120000,
-  facts: [["Recipient", "<img>"]], consequence: "€12.34 will be sent to vendor@gateweave.com. Test only — no money moves.",
+  facts: [["Recipient", "<img>"]], consequence: "€12.34 will be sent to vendor@gateweave.com. Test only. No money moves.",
 };
 
 function runPage(context) {
@@ -854,8 +854,7 @@ async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {})
       }
     },
   };
-  const summary = readFileSync("staging/assets/index.html", "utf8").match(/id="camera-summary">(.+?)<\/ul>/)[1];
-  for (const [, textContent] of summary.matchAll(/<li>(.*?)<\/li>/g)) {
+  for (const textContent of consentSummary) {
     node("camera-summary").append({ cloneNode: () => ({ textContent }) });
   }
   runPage(context);
@@ -988,10 +987,8 @@ test("Rules levels link in order and keep the shared consent on a policy failure
   assert.equal(node("rules").textContent, "Could not load automatic approvals.");
   assert.match(node("always-list").children[0].textContent, /Could not load/);
   assert.equal(node("preferences").hidden, false);
-  const companion = readFileSync("src/ui/App.tsx", "utf8");
   assert.equal(node("guide-consent").textContent, consentText);
-  assert.equal(node("guide-summary").children.map(line => "<li>" + line.textContent + "</li>").join(""),
-    companion.match(/id="consent-summary">(.+?)<\/ul>/)[1]);
+  assert.deepEqual(node("guide-summary").children.map(line => line.textContent), consentSummary);
   const direct = await mobilePage("#live-guide");
   assert.equal(direct.node("live-guide").open, true);
   assert.equal(direct.node("preferences").hidden, false);
@@ -1073,6 +1070,7 @@ test("deletion needs an exact target and a continuous hold, with a reduced-motio
   });
   const button = node("approve");
   assert.match(button.className, /destructive/);
+  assert.ok(button["aria-label"].includes(button.textContent));
   assert.match(button["aria-label"], /1.5 seconds.*Space or Enter/);
   assert.equal(node("why").textContent, "Deleting data always asks you");
   assert.equal(node("consequences").textContent, "This cannot be undone. Test only.");
@@ -1102,6 +1100,7 @@ test("deletion needs an exact target and a continuous hold, with a reduced-motio
   assert.equal(button.textContent, "Hold 1.5 s");
   context.tick();
   assert.equal(button.textContent, "Hold 1.0 s");
+  assert.equal(button["aria-label"], button.textContent);
   button.keyup({ key: "Enter" });
   context.window.timer.callback();
   assert.equal(prompts, 0);
@@ -1258,6 +1257,23 @@ async function guardedPage(index = 0, args = { amountMinor: 490000 }) {
     release: () => button.pointerup(pointer),
   });
 }
+
+test("mouse readiness ends 4.5 seconds after pointerdown even with delayed preparation", async () => {
+  for (const elapsed of [1500, 4600]) {
+    const page = await guardedPage();
+    let now = 100;
+    page.context.performance = { now: () => now };
+    page.button.pointerdown({ type: "pointerdown", pointerType: "mouse", pointerId: 7, timeStamp: now, button: 0 });
+    page.context.window.timer.callback();
+    now += elapsed;
+    await new Promise(resolve => setImmediate(resolve));
+    if (elapsed === 1500) assert.equal(page.context.window.timer.delay, 3000);
+    now = 4700;
+    page.release();
+    assert.equal(page.prompts(), 0);
+    assert.equal(page.button.textContent, "Hold again to approve");
+  }
+});
 
 for (const source of ["pointerdown", "touchstart"]) {
   test(`second contact cancels an unfinished hold via ${source}`, async () => {

@@ -93,7 +93,10 @@ test("spoken guide respects persistent mute and skips unavailable speech", t => 
   assert.match(renderToString(createElement(Guide, { state: { phase: "consent", completed: [] } })), /aria-label="Unmute voice"/);
   sequence();
   assert.deepEqual(spoken, []);
+  const cue = { phase: "waiting", completed: [], challenge: "turn-right", turnNow: true };
+  assert.match(renderToString(createElement(Guide, { state: cue })), /aria-live="assertive">Turn right/);
   saveVoiceMuted(false);
+  assert.doesNotMatch(renderToString(createElement(Guide, { state: cue })), /aria-live="assertive">Turn right/);
   sequence();
   assert.deepEqual(spoken, ["Close your eyes at the tone, open them at the next tone.", "Close your eyes", "Open your eyes", "Hold still. Wait for the tone.", "Turn left", "Face forward", "Turn right", "Done"]);
 });

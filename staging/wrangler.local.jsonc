@@ -3,6 +3,7 @@
   "main": "../worker/staging.mts",
   "compatibility_date": "2026-10-03",
   "compatibility_flags": ["nodejs_compat"],
+  "triggers": { "crons": ["* * * * *"] },
   "workers_dev": false,
   "preview_urls": false,
   "build": { "command": "npm run build:site" },

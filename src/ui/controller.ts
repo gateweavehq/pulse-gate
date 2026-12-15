@@ -248,7 +248,7 @@ export class Controller {
       this.previewTimer = setTimeout(() => {
         this.releasePreview();
         this.update({ previewOnly: false, notice: "Camera turned off. Press Start check to try again." });
-      }, 45_000);
+      }, SESSION_MS);
     }
     this.update({ phase: "idle", challenge: null, remaining: 0, dim: false, notice, previewOnly, error: true, timedOut: true });
   }

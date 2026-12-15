@@ -1209,7 +1209,7 @@ async function begin() {
   byId("title").textContent = proposal.summary;
   byId("risk").textContent = "High";
   byId("summary").textContent = proposal.summary;
-  byId("consequences").textContent = "€4,900.00 will be sent to vendor@gateweave.com. Test only — no money moves.";
+  byId("consequences").textContent = "€4,900.00 will be sent to vendor@gateweave.com. Test only. No money moves.";
   byId("review").hidden = false;
   byId("status").textContent = "";
   byId("title").focus();
@@ -1260,7 +1260,7 @@ const approval = handle("approve", async typed => {
   proposal = undefined;
   vibrate();
   if (proposalId) return finishDecision(true);
-  announce("Approved — the single-use receipt is ready.");
+  announce("Approved. The single-use receipt is ready.");
 });
 
 handle("reject", async () => {

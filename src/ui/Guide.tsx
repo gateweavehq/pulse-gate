@@ -48,6 +48,7 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
   const opening = s.phase === "waiting" && s.challenge === "close-eyes" && s.openEyes;
   const now = s.phase === "waiting" && !s.dim && !!s.challenge &&
     (s.challenge === "close-eyes" ? s.closing || opening : s.turnNow && (!s.turned || s.returning));
+  const voiced = !muted && typeof SpeechSynthesisUtterance !== "undefined" && !!globalThis.speechSynthesis?.speak;
   const last = s.completed.at(-1);
   useEffect(() => {
     speak(prompt, muted);
@@ -74,7 +75,7 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
         saveVoiceMuted(!muted);
         setMuted(!muted);
       }}>{muted ? <VolumeX /> : <Volume2 />}{muted ? "Unmute" : "Mute"}</button>
-      <span className="sr-only" aria-live="assertive">{now && prompt}</span>
+      <span className="sr-only" aria-live="assertive">{now && !voiced && prompt}</span>
       {active && <div data-cue={now} role="status" aria-live={now ? "off" : "polite"} aria-atomic="true">
         {s.countdown > 0 && <><b aria-hidden="true">{s.countdown}</b><span className="px-14 text-lg leading-tight">{intro[0]}<br />{intro[1]}</span></>}
         {showCue && <div aria-hidden="true" key={s.challenge} className={reduced || (!closing && !s.turnNow) ? "cue" : "cue animate-guide"}>

@@ -8,8 +8,7 @@ export const instructions = {
   "turn-right": "Turn right at the tone",
 };
 export { pickPlan, type Action } from "./presencePlan";
-export const STEP_MS = 12_000;
-export const COUNTDOWN_MS = 3000;
+export { STEP_MS, COUNTDOWN_MS } from "./presencePlan";
 
 function centre(s: Partial<SignalSample>) {
   const points = s.landmarks;

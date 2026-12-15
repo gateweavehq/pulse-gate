@@ -76,6 +76,9 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     if (active) return;
     message.textContent = "";
     const hold = { started: event.timeStamp, key: event.key, pointerId: event.pointerId };
+    // Mouse activation starts at pointerdown. A late challenge must not
+    // extend the release window beyond that activation.
+    if (event.pointerType === "mouse") hold.mouseDeadline = event.timeStamp + 4500;
     const pending = prepare?.();
     hold.prepared = !pending;
     pending?.then(ok => {
@@ -90,15 +93,20 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     button.setAttribute("data-holding", "true");
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       let ticks = 3;
-      const display = () => { button.textContent = "Hold " + (ticks-- / 2).toFixed(1) + " s"; };
+      const display = () => {
+        button.textContent = "Hold " + (ticks-- / 2).toFixed(1) + " s";
+        button.setAttribute("aria-label", button.textContent);
+      };
       display();
       hold.countdown = window.setInterval(display, 500);
     }
     function arm() {
       if (button.hidden || button.disabled || document.hidden) return reset();
+      const remaining = hold.mouseDeadline === undefined ? readyMs : Math.min(readyMs, hold.mouseDeadline - performance.now());
+      if (remaining <= 0) return expire(hold);
       hold.ready = true;
-      hold.expiresAt = Date.now() + readyMs;
-      hold.timer = window.setTimeout(() => expire(hold), readyMs);
+      hold.expiresAt = Date.now() + remaining;
+      hold.timer = window.setTimeout(() => expire(hold), remaining);
       button.setAttribute("data-ready", "true");
       button.textContent = "Release to approve";
       button.setAttribute("aria-label", button.textContent);
@@ -114,11 +122,12 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     }, 1500);
   }
 
-  const instructions = "Approve. Hold for 1.5 seconds with your finger, mouse, Space or Enter. Release to approve.";
+  const instructions = "Hold to approve. Hold for 1.5 seconds with your finger, mouse, Space or Enter. Release to approve.";
   function release(event) {
     if (!active || event.key !== active.key || event.pointerId !== active.pointerId) return;
     // A release can reach the event queue before a delayed expiry timer.
-    if (active.ready && Date.now() >= active.expiresAt) return expire(active);
+    if (active.ready && (Date.now() >= active.expiresAt ||
+        (active.mouseDeadline !== undefined && performance.now() >= active.mouseDeadline))) return expire(active);
     const { ready, elapsed } = active;
     reset();
     if (elapsed && !ready) return releasedWhileWaiting?.();

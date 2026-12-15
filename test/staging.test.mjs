@@ -36,7 +36,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -412,7 +412,7 @@ test("agent key is independent of tester key and Origin", async t => {
 
 const paymentView = {
   title: "Send a payment", risk: "high", facts: [["Amount", "€12.34"], ["Recipient", payment.args.recipient]],
-  consequence: "€12.34 will be sent to vendor@gateweave.com. Test only — no money moves.", agentName: null, reason: null,
+  consequence: "€12.34 will be sent to vendor@gateweave.com. Test only. No money moves.", agentName: null, reason: null,
 };
 const paymentResult = { simulated: true, executed: "simulated", action: "payments.send" };
 
@@ -1947,7 +1947,7 @@ test("history requires a session, orders decisions and survives invalid stored a
   assert.equal((await ok(await history())).length, 30);
 });
 
-async function presenceAccount(t, turnsOnly = false) {
+async function presenceAccount(t, turnsOnly = false, elapsed = 12000) {
   const ctx = await policyAccount(t);
   const { sql, request, propose } = ctx;
   const owner = sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id;
@@ -1960,6 +1960,7 @@ async function presenceAccount(t, turnsOnly = false) {
   const { id } = proposal;
   const start = () => browser("start", { proposalId: id, credentialId: credential.id });
   const { nonce, expiresAt, approverName, plan } = await ok(await request("agent/presence/start", { key: device.key, body: turnsOnly ? { id, turnsOnly } : { id } }));
+  sql.prepare("UPDATE staging_presence SET created_at = created_at - ? WHERE id = ?").run(elapsed, nonce);
   assert.equal(approverName, sql.prepare("SELECT name FROM staging_approvers WHERE id = ?").get(owner).name);
   const result = { method: "smartspectra", liveSignal: true, attention: "ok", completedAt: Date.now(),
     challenge: plan.map(action => ({ action, side: action === "close-eyes" ? null : action.slice(5),
@@ -1990,6 +1991,57 @@ test("finish rejects plan mismatch, wrong side and out-of-window timing", async 
   b.reactionMs = 180;
   c.reactionMs = 2020;
   await ok(await submit());
+});
+
+test("instant submission fails even at minimum turn timings", async t => {
+  const { submit, result } = await presenceAccount(t, true, 0);
+  for (const step of result.challenge) step.reactionMs = 200;
+  await refused(await submit(), 409, "presence_refused");
+});
+
+test("elapsed time covers countdown, reported timings and minimum returns within two seconds", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { submit, result } = await presenceAccount(t, true, 0);
+  for (const step of result.challenge) step.cueDelayMs = 3000;
+  // 3000 + 3 * (3000 + 450 + 500 + 150) = 15300.
+  t.mock.timers.tick(13299);
+  await refused(await submit(), 409, "presence_refused");
+  t.mock.timers.tick(1);
+  await ok(await submit());
+});
+
+test("legacy bearer without a session cannot finish a presence challenge", async t => {
+  const { request, submit, start, sql } = await presenceAccount(t);
+  await ok(await submit());
+  const { id } = await ok(await start());
+  sql.prepare("UPDATE approval_passkeys SET user_handle = ?").run(userHandle);
+  await refused(await request("approval/finish", { body: { id } }), 409, "approval_unavailable");
+});
+
+for (const end of ["reject", "expire"]) {
+  test(`${end} clears presence timings immediately`, async t => {
+    const { sql, submit, browser, agent, id } = await presenceAccount(t);
+    await ok(await submit());
+    if (end === "reject") await ok(await browser("reject", { proposalId: id }));
+    else {
+      sql.exec("UPDATE staging_proposals SET expires_at = 0");
+      assert.equal((await ok(await agent("status", { id }))).status, "expired");
+    }
+    assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_presence").get().n, 0);
+  });
+}
+
+test("scheduled cleanup removes at most 100 expired proposal attempts per run", async t => {
+  const { sql, submit, env } = await presenceAccount(t);
+  await ok(await submit());
+  sql.exec(`UPDATE staging_proposals SET expires_at = 0;
+    WITH RECURSIVE copies(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM copies WHERE i < 100)
+    INSERT INTO staging_presence(id, proposal_id, action_hash, agent_id, approver_id, created_at, expires_at)
+    SELECT i, proposal_id, action_hash, agent_id, approver_id, created_at, 0 FROM staging_presence, copies`);
+  for (const remaining of [1, 0]) {
+    await staging.scheduled({}, env);
+    assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_presence").get().n, remaining);
+  }
 });
 
 test("presence required without a record refuses approval and writes no receipt", async t => {
@@ -2025,8 +2077,10 @@ test("presence nonce refuses another proposal with identical digest and another 
 });
 
 test("low attention spends the nonce and leaves the proposal pending", async t => {
-  const { start, submit, id, agent, receipts, result } = await presenceAccount(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { start, submit, id, agent, receipts, result } = await presenceAccount(t, false, 0);
   await refused(await submit({ result: { ...result, attention: "low" } }), 409, "presence_refused");
+  t.mock.timers.tick(12000);
   await refused(await submit(), 409, "presence_refused");
   await refused(await start(), 409, "presence_required");
   assert.equal((await ok(await agent("status", { id }))).status, "pending");
@@ -2077,10 +2131,12 @@ test("passkey binds digest, presence id and result hash and issues exact signed 
   const finish = value => browser("finish", { id: challenge.id, response: assertion(value) });
   await refused(await finish(sha(base)), 403, "passkey_or_approval_refused");
   assert.equal(receipts(), 0);
+  sql.exec("CREATE TEMP TABLE legacy_attempt AS SELECT * FROM staging_presence");
+  const verifiedAt = sql.prepare("SELECT used_at FROM staging_presence").get().used_at;
   await ok(await finish(expected));
   assert.equal(receipts(), 1);
   const { token } = await ok(await agent("status", { id }));
-  const verifiedAt = sql.prepare("SELECT used_at FROM staging_presence").get().used_at;
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_presence").get().n, 0);
   const claim = { method: "smartspectra", challenge: result.challenge.map(step => step.action), verifiedAt };
   assert.deepEqual(decodeJwt(token).presence, claim);
   const dir = await mkdtemp(join(tmpdir(), "presence-"));
@@ -2092,7 +2148,10 @@ test("passkey binds digest, presence id and result hash and issues exact signed 
     { encoding: "utf8" });
   assert.equal(cli.status, 0);
   assert.deepEqual(JSON.parse(cli.stdout).presence, claim);
+  // Simulate approval before the cleanup migration, redemption after it.
+  sql.exec("INSERT INTO staging_presence SELECT * FROM legacy_attempt");
   await ok(await agent("redeem", { ...payment, id, token }));
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_presence").get().n, 0);
 });
 
 test("accepted presence allows a 180 second phone handoff from acceptance", async t => {
@@ -2151,6 +2210,7 @@ test("a superseded check at passkey finish requires a fresh check and permits a 
   const { nonce, plan } = await ok(await request("agent/presence/start", { key: device.key, body: { id, turnsOnly: true } }));
   await refused(await browser("finish", { id: first.id, response: assertion(first.options.challenge) }), 409, "presence_required");
   assert.equal(receipts(), 0);
+  sql.prepare("UPDATE staging_presence SET created_at = created_at - 12000 WHERE id = ?").run(nonce);
   const challenge = plan.map(action => ({ action, side: action.slice(5), cueDelayMs: 1000, reactionMs: 450 }));
   await ok(await submit({ nonce, result: { ...result, challenge } }));
   const next = await ok(await start());

@@ -452,7 +452,7 @@ test("consent gates getUserMedia and nonce on every check and Cancel keeps the r
     assert.match(html, /Cancel/);
     assert.match(html, /<ul id="consent-summary"><li>Camera used only for this check<.*Video stays on this computer.*Required checks send pass or fail, step names and timing.*Continue.*<details><summary>Details.*id="consent-text"/s);
     const browser = require("node:fs").readFileSync("staging/assets/index.html", "utf8");
-    assert.match(browser, /Camera used only for this check.*<details id="camera-details"><summary>Details<.*id="consent-text"/s);
+    assert.match(browser, /id="camera-summary".*<details id="camera-details"><summary>Details<.*id="consent-text"/s);
     const copy = html.match(/id="consent-text">([^<]+)/)[1].replaceAll("&#x27;", "\u0027");
     assert.equal(copy, "The camera is used only for this check. Video is processed on this computer and never leaves it. The SmartSpectra software checks its license with Presage's servers; video and images never leave this computer. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names, sides, cue delays and reaction times, and completion time. You can cancel at any time.");
     assert.equal(copy, require("../shared/consent.cjs").consentText);
@@ -702,7 +702,7 @@ test("the SDK session cap stops a pending nonce request below the insight interv
   const { SESSION_MS } = require("../dist/session");
   const { ui, sample, signal } = await preflight(t, () => new Promise(() => {}));
   sample(30);
-  t.mock.timers.tick(44999);
+  t.mock.timers.tick(require("../dist/session").SESSION_MS - 1);
   assert.equal(signal.stop.mock.callCount(), 0);
   t.mock.timers.tick(1);
   assert.equal(signal.stop.mock.callCount(), 1);
@@ -831,6 +831,10 @@ test("selected virtual camera is refused before a nonce unless both debug flags 
     [true, false, "DroidCam", false],
     [true, true, "fake_device_0", true],
     [false, false, "USB camera", true],
+    [false, false, "OBSBOT Tiny 2", true],
+    [false, false, "Community Camera", true],
+    ...["OBS Virtual Camera", "OBS-Camera", "ManyCam", "Snap Camera", "e2eSoft VCam",
+      "Unity Video Capture", "OBSBOT Virtual Camera", "Fake Camera"].map(label => [false, false, label, false]),
   ]) {
     const window = {};
     const events = new (require("node:events").EventEmitter)();
@@ -886,7 +890,7 @@ test("idle failed preview releases the camera at 45 seconds", async t => {
   sample(12, 5);
   t.mock.timers.tick(6000);
   assert.match(ui.snapshot().notice, /^Too dark/);
-  t.mock.timers.tick(44999);
+  t.mock.timers.tick(require("../dist/session").SESSION_MS - 1);
   assert.equal(signal.stop.mock.callCount(), 0);
   t.mock.timers.tick(1);
   assert.equal(signal.stop.mock.callCount(), 1);

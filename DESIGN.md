@@ -33,8 +33,16 @@ A conditional update spends a nonce once. A low submission spends it without
 an accepted result. Acceptance starts a separate 180-second handoff window
 capped by proposal expiry. The companion shows the server deadline.
 
-New starts prune expired records once their proposals are no longer pending
-or have expired. Retaining attempt order prevents an older pass from becoming
+For a pass, the Worker compares time since nonce issuance with the three-second
+countdown plus each reported cue delay and reaction (at least the plan minimum).
+It also reserves 500 ms per turn or 1000 ms per eye step for the second delay
+and 150 ms per secondary reaction. The total may exceed elapsed time by up
+to two seconds. Interrupted checks can still report a low result immediately.
+
+Migration 0014 deletes attempts on approval, rejection, expiry or redemption.
+A scheduled sweep every minute and each new start delete up to 100 attempts
+per run for expired or completed proposals, including unobserved expiries.
+Retaining attempt order while pending prevents an older pass from becoming
 current when a newer unfinished nonce expires. For a pending proposal, the
 approver gets HTTP 409 with `presence_expired` for their expired accepted
 result or `presence_required` when they lack one. An unavailable proposal
@@ -79,8 +87,9 @@ The countdown explains how to follow the tones. The two-second response
 windows allow for audio output latency and time to reach the head-turn threshold.
 
 * **Turn.** The guide says “Hold still. Wait for the tone.” The controller
-  reveals the side to the arrow, text, voice and assertive live region when
-  it starts the first tone after 1000–5000 ms, including with reduced motion.
+  reveals the side with an arrow, text and voice at the first tone after
+  1000–5000 ms, including with reduced motion. If voice is muted or
+  unavailable, an assertive live region announces the direction.
   A rolling 500 ms median tracks the resting
   position. Drift over 2% can hold the cue up to three seconds. A 3% move
   toward the target anticipates it. After the tone, onset at 1.5% must occur
@@ -159,6 +168,9 @@ These estimates assume time for all starts. A single fixed guess matches
 the default plan with probability 1/10 per nonce, or 27.1% over three starts
 versus 41.0% over five. With turns-only the corresponding match probabilities
 are 1/2 per nonce and 87.5% over three. Matching still requires passing timing.
+When the client chooses turns-only, one fixed all-turn clip has an estimated
+pass rate of about 2% per nonce and 6% per two-minute window, compared with
+0.4% and 1.2% for the default plans.
 The client sees the plan and can select a matching clip.
 The timing checks do not stop a live operator, real-time
 synthesis or a modified client reporting invented results. Passkey user
@@ -167,9 +179,17 @@ verification remains required.
 For guarded approvals the browser fetches the challenge when the hold begins.
 The 1.5-second timer only arms the button. A matching pointerup or keyup
 starts WebAuthn synchronously within four seconds of “Release to approve”.
+Mouse holds also expire 4.5 seconds after pointerdown to keep the passkey
+request within the browser’s transient activation window.
 After that the ring resets and the user must hold again. Releasing while
 the challenge is still loading also requires another hold. Releasing early
 cancels the gesture. The page can reuse an unused challenge until expiry.
+
+## Deploy
+
+Deploy the Worker and companion together because the three-step result
+format changed. Apply migration 0014 and configure the minute-by-minute
+cleanup trigger as described in [Hosted deploy](staging/README.md#hosted-deploy).
 
 ## Passkey assertion verification
 

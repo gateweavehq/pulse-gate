@@ -111,7 +111,7 @@ After verifying account sign-in, remove `STAGING_ACCESS_KEY` from local configur
 
 ## Agent handoff
 
-Apply all migrations through `0013_turns_only.sql` before publishing
+Apply all migrations through `0014_presence_cleanup.sql` before publishing
 the staging Worker and assets. Requests pending when 0012 is applied stay
 passkey-only until they expire (at most 5 minutes). Wait 5 minutes before
 demonstrating enforcement, then create a fresh request.
@@ -193,6 +193,12 @@ migration 0005 triggers.
 
 ### Hosted deploy
 
+Deploy the Worker and companion together. The three-step result format includes sides, cue delays and reaction times. Mixed versions refuse live checks. Apply migration 0014 and include the following top-level trigger in the hosted Wrangler config so cleanup runs even when no new checks start.
+
+```jsonc
+"triggers": { "crons": ["* * * * *"] }
+```
+
 Include the same top-level `ratelimits` block as the local config. Enrollment and sign-in share a limit of 20 requests per IP per 60 seconds at each Cloudflare location. Reserve namespace ID `4101` for this limiter in the account.
 
 ```jsonc
@@ -235,7 +241,7 @@ wrangler deploy --config "$config"
 
 To revoke a D1-backed agent, run `node scripts/agent-key.mjs --revoke <agent-id>` and apply its output to the staging database with the same operator credentials. New requests are refused after the update. Each live object checks its connected recipients before broadcasting and closes revoked or untagged sockets at that point.
 
-The migration command must apply through `0013_turns_only.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
+The migration command must apply through `0014_presence_cleanup.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
 
 ```sh
 export PULSEGATE_STAGING_URL='https://<staging-host>'
