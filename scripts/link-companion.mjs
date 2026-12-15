@@ -2,16 +2,24 @@ import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 
-export function execute(args, platform = process.platform, run = execFileSync) {
+export function commandArgs(args, platform) {
   const shell = platform === "win32";
   // Node joins shell arguments without quoting. Keep SQL and paths single
   // arguments and reject cmd expansion, control characters and embedded quotes.
   if (shell) args = args.map((arg, index) => {
     const value = index === args.length - 1 ? arg.replace(/\s+/g, " ") : arg;
     if (/["%!&|<>^\r\n]/.test(value)) throw Error("Unsafe Windows argument");
-    return '"' + value + '"';
+    return `"${value}"`;
   });
-  const output = run("wrangler", args, { shell, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return args;
+}
+
+export function execute(args, platform = process.platform, run = execFileSync) {
+  const output = run("wrangler", commandArgs(args, platform), { shell: platform === "win32", encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return parseResults(output);
+}
+
+export function parseResults(output) {
   const [statement] = JSON.parse(output);
   if (!statement?.success || !Array.isArray(statement.results)) throw Error();
   return statement.results;
@@ -36,6 +44,10 @@ export function linkCompanion(argv, run = execute, log = console.log) {
     try { return run(["d1", "execute", "DB", "--remote", "--json", "--config", config, "--command", sql]); }
     catch { throw Error("Staging D1 operation failed"); }
   }
+  return linkDevice(query, agent, approver, values["dry-run"], log);
+}
+
+export function linkDevice(query, agent, approver, dryRun = false, log = () => {}) {
   const device = resolve(query("SELECT id, name FROM staging_agents WHERE revoked_at IS NULL"), "agent", agent);
   if (device.name !== "companion") throw Error("Only agents named companion can run live checks");
   const owner = resolve(query("SELECT id, name FROM staging_approvers WHERE revoked_at IS NULL"), "approver", approver);
@@ -43,7 +55,7 @@ export function linkCompanion(argv, run = execute, log = console.log) {
   const current = () => query(`SELECT a.id, a.name FROM staging_companions c
     JOIN staging_approvers a ON c.approver_id = a.id WHERE c.agent_id = ${id}`)[0];
   log(`current ${agent} → ${current()?.name ?? "unlinked"}`);
-  if (values["dry-run"]) return log(`would link ${agent} → ${owner.name}`);
+  if (dryRun) return log(`would link ${agent} → ${owner.name}`);
   query(`INSERT INTO staging_companions (agent_id, approver_id)
     SELECT d.id, a.id FROM staging_agents d CROSS JOIN staging_approvers a
     WHERE d.id = ${id} AND a.id = ${literal(owner.id)} AND d.name = 'companion'
