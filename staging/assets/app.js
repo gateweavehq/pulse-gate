@@ -405,8 +405,6 @@ function syncPresence() {
   const panel = byId("presence-panel");
   panel.hidden = !state;
   if (!state) {
-    // A hidden element is still read as the description, so both go.
-    byId("approve").removeAttribute("aria-describedby");
     byId("presence-steps").textContent = "";
     return;
   }
@@ -424,7 +422,6 @@ function syncPresence() {
     );
   const text = presenceText[state];
   if (byId("presence-steps").textContent !== text) byId("presence-steps").textContent = text;
-  byId("approve").setAttribute("aria-describedby", "presence-steps");
 }
 
 function updateControls() {
@@ -467,6 +464,7 @@ function updateControls() {
     byId("typed-approve").disabled = true;
   }
   syncPresence();
+  byId("wrong-recipient").disabled = byId("reject").hidden || byId("reject").disabled;
   if (
     proposalId &&
     reviewed?.tool === "data.delete" &&
@@ -474,7 +472,7 @@ function updateControls() {
   ) {
     byId("approve").disabled = true;
   }
-  approval.sync();
+  approval.syncControls(byId("approve").disabled, byId("presence-panel").hidden ? undefined : "presence-steps");
   byId("redeem").hidden = Boolean(proposalId) || !token;
   byId("again").hidden = Boolean(proposalId) || byId("review").hidden || pending || Boolean(token);
 }
@@ -2169,13 +2167,19 @@ function consequenceText(item) {
   );
 }
 
+function setFirstPayment(first) {
+  byId("first-payment").hidden = !first;
+  approval.requireRecipient(first);
+}
+
 function reviewAction(item) {
   const amount = item.args?.amountMinor;
   const deletion = item.tool === "data.delete";
   byId("review-id").textContent = "Reviewing #" + proposalId.slice(-6) + " · " + agentLabel(item);
   readable(byId("title"), localMoney(item.summary).replace(/ \(test only\)$/, ""));
   byId("amount-words").textContent = amount ? amountWords(amount) : "";
-  byId("first-payment").hidden = !item.firstPayment;
+  const first = item.tool === "payments.send" && item.firstPayment === true && Boolean(item.args?.recipient?.trim());
+  setFirstPayment(first);
   byId("requester").textContent = "Agent: " + agentLabel(item);
   byId("reason").hidden = false;
   byId("reason").textContent = item.reason ? "Reason: " + item.reason : "The agent gave no reason.";
@@ -2358,9 +2362,10 @@ async function begin() {
   byId("enrollment").hidden = true;
   if (signedIn && location.hash !== "#practice") history.pushState(null, "", "#practice");
   byId("review-id").textContent = "Practice";
+  setFirstPayment(false);
   approval.configure(true, 490000);
   byId("typed-approve").className = byId("approve").className = "approve";
-  byId("delete-confirm").hidden = byId("first-payment").hidden = byId("camera-consent").hidden = true;
+  byId("delete-confirm").hidden = byId("camera-consent").hidden = true;
   byId("amount-words").textContent = amountWords(490000);
   byId("why").textContent = "Practice approval for a payment over €100";
   byId("facts").replaceChildren(element("dt", "Recipient"), element("dd", "vendor@gateweave.com"));
@@ -2425,6 +2430,10 @@ const approval = handle("approve", async (typed) => {
     }
     throw error;
   }
+  if (approval.missingRecipient()) {
+    linkedChallengePending = false;
+    return announce("Approval cancelled: confirm you recognise the recipient.", true);
+  }
   ({ token } = await api("approval/finish", { id: proposal.id, response: passkey.toJSON() }));
   linkedChallengePending = false;
   proposal = undefined;
@@ -2452,14 +2461,29 @@ function countNote() {
     : remaining + (remaining === 1 ? " character left." : " characters left.");
 }
 rejectNote.addEventListener("input", countNote);
-byId("reject").addEventListener("click", () => {
+// A sticky decision bar can cover a focused control inside the viewport.
+for (const id of ["recognise-recipient", "wrong-recipient"]) {
+  const control = byId(id);
+  control.addEventListener("focus", () => {
+    if (
+      control.matches(":focus-visible") &&
+      control.getBoundingClientRect().bottom > byId("reject").getBoundingClientRect().top - 16
+    ) {
+      control.scrollIntoView({ block: "center" });
+    }
+  });
+}
+byId("recognise-recipient").addEventListener("change", updateControls);
+byId("wrong-recipient").addEventListener("click", () => openReject("wrong_recipient"));
+byId("reject").addEventListener("click", () => openReject());
+function openReject(reason) {
   if (byId("reject").hidden || byId("reject").disabled) return;
-  for (const radio of reasonInputs) radio.checked = false;
+  for (const radio of reasonInputs) radio.checked = radio.value === reason;
   rejectNote.value = "";
   countNote();
   rejectSheet.showModal();
-  reasonInputs[0].focus();
-});
+  (reasonInputs.find((radio) => radio.checked) ?? reasonInputs[0]).focus();
+}
 function closeReject() {
   rejectSheet.close();
   const reject = byId("reject");
