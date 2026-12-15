@@ -11,6 +11,7 @@ export function serveMcp(request: Request, agentId: string, operation: Operation
   const handler = createMcpHandler(() => {
     const server = new McpServer({ name: "pulsegate-staging", version: "1.0.0" });
     if (tracing) wrapMcpServerWithSentry(server, { recordInputs: false, recordOutputs: false });
+    const requirePresence = z.boolean().optional().describe("Require a SmartSpectra check and a passkey.");
     const requireHuman = z.boolean().optional().describe("Require a passkey decision even if an auto-approval rule matches.");
     const id = z.string().max(2048);
     async function call(route: Parameters<Operation>[0], body: Record<string, unknown>, text: string, legacy = false) {
@@ -45,8 +46,8 @@ export function serveMcp(request: Request, agentId: string, operation: Operation
     }
     server.registerTool("request_payment_approval", {
       description: "Request approval for a simulated EUR payment to an email address. Supply an integer amount in cents from 1 to 1000000.",
-      inputSchema: z.strictObject({ amountMinor: z.number(), recipient: z.string(), requireHuman }),
-    }, ({ requireHuman, ...args }) => call("propose", { tool: "payments.send", requireHuman, args: { ...args, currency: "EUR" } }, "Approval requested.", true));
+      inputSchema: z.strictObject({ amountMinor: z.number(), recipient: z.string(), requireHuman, requirePresence }),
+    }, ({ requireHuman, requirePresence, ...args }) => call("propose", { tool: "payments.send", requireHuman, requirePresence, args: { ...args, currency: "EUR" } }, "Approval requested.", true));
     server.registerTool("get_approval_status", {
       description: "Check approval. By default this claims the receipt once. Set claim: false to peek at status and expiry only. The receipt is single use and must go straight to the executor.",
       inputSchema: z.strictObject({ id, claim: z.boolean().optional() }),
@@ -67,9 +68,9 @@ export function serveMcp(request: Request, agentId: string, operation: Operation
       // Advertise the catalog but let propose explain unknown actions consistently.
       inputSchema: z.strictObject({
         action: z.string().meta({ enum: actionNames }), args: z.record(z.string(), z.unknown()),
-        reason: z.string().optional(), requireHuman,
+        reason: z.string().optional(), requireHuman, requirePresence,
       }),
-    }, ({ action, args, reason, requireHuman }) => call("propose", { tool: action, args, reason, requireHuman }, "Approval requested."));
+    }, ({ action, args, reason, requireHuman, requirePresence }) => call("propose", { tool: action, args, reason, requireHuman, requirePresence }, "Approval requested."));
     server.registerTool("redeem_approved_action", {
       description: "Redeem a single-use receipt for the approved action.",
       inputSchema: z.strictObject({ id, receipt: z.string().max(2048) }),

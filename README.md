@@ -7,8 +7,8 @@
 PulseGate adds a step-up approval for AI agents. A person approves one exact
 action with a passkey that verifies the user. The server records the approval
 atomically and signs a short-lived receipt that the executor can redeem only
-once. Live presence through SmartSpectra pulse and breathing measurements is a
-planned layer. The Electron companion defaults to mock signals and can run a local camera check.
+once. Staging requires a live SmartSpectra camera check for selected proposals.
+The Electron companion defaults to mock mode. Simulation cannot satisfy a required check.
 
 ## Status
 
@@ -16,7 +16,9 @@ The public Worker ([worker/index.ts](worker/index.ts)) still returns HTTP 503
 for challenge, verification, redemption and key discovery.
 
 The staging Worker ([worker/staging.mts](worker/staging.mts)) runs the full
-passkey flow behind an access key. Agents can propose EUR test payments and
+passkey flow. The presence tier needs migration 0012, a companion key
+linked to the enrolled approver and that approver’s signed-in browser.
+See [agent handoff](staging/README.md#agent-handoff). Agents can propose EUR test payments and
 collect a single-use receipt after browser approval.
 The test payment is simulated and moves no money.
 [Hosted staging](https://pulse-staging.gateweave.com/)
@@ -30,34 +32,41 @@ Staging bot protection may reject a generic HTTP library default.
 
 | Tool | Inputs |
 | --- | --- |
-| `request_payment_approval` | `amountMinor` (EUR cents), `recipient` (email), optional `requireHuman` |
-| `request_human_approval` | `action`, `args`, optional `reason` and `requireHuman` |
+| `request_payment_approval` | `amountMinor` (EUR cents), `recipient` (email), optional `requireHuman`, `requirePresence` |
+| `request_human_approval` | `action`, `args`, optional `reason`, `requireHuman`, `requirePresence` |
 | `get_approval_status` | `id`, optional `claim` (defaults to `true`) |
 | `redeem_simulated_payment` | `id`, `receipt` |
 | `redeem_approved_action` | `id`, `receipt` |
 
 An approver’s rule may approve a small request immediately. Set
 `requireHuman: true` on either request tool to require a person to approve
-with a passkey. Poll with `claim: false` to read status and expiry without
+with a passkey. Set `requirePresence: true` on either tool or the REST
+`/api/agent/propose` body to require the camera check too. Critical actions
+and EUR payments or refunds of €100 or more always require both. Poll with `claim: false` to read status and expiry without
 taking the receipt. Once approved, call again with the default to claim it
 once. Pass the single-use receipt directly to the executor for redemption
 against the approved action digest.
 
 ## How it works
 
-1. The companion displays the oldest pending proposal. A presence check opens a
-   60-second window to scan its QR code or open the approval page locally. The
-   tester reviews the server-generated summary and approves with a passkey.
+1. Review the proposal in the companion. For required checks, select real
+   measurement. The companion requests a single-use nonce, looks for a live
+   pulse and prompts two random blink or turn steps. Low attention pauses the
+   check. Re-check after ten seconds or defer and leave the proposal pending.
+   An accepted check gives up to 60 seconds to scan the QR code or open the
+   approval page locally, review the action and approve with a passkey.
 2. The action digest is the lowercase SHA-256 hex of the UTF-8 bytes of the
    RFC 8785 canonical JSON object containing the tool name and arguments
    (`tool` and `args`). The executor recomputes it from the validated
    instruction it will execute. [Action digest code](shared/action.mjs)
-3. After verifying the passkey, the server records the receipt, marks the
+3. For required checks the passkey challenge includes the digest and the
+   accepted presence record’s ID and hash. After verifying the passkey, the server records the receipt, marks the
    challenge approved and updates the passkey counter in one D1 operation.
    [Issuance code](worker/issuance.ts) ·
    [Migration 0003](migrations/0003_atomic_approval_issuance.sql)
 4. After D1 commits, the server signs an Ed25519 receipt bound to the action
-   digest and executor. The receipt lasts at most 120 seconds.
+   digest and executor. When required, its `presence` claim gives the method,
+   ordered step names and server verification time. The receipt lasts at most 120 seconds.
    [Approval service](worker/approval.mts)
 5. Redemption checks the signed receipt against the executor and action
    digest. A conditional database update consumes a matching, unused,
@@ -126,8 +135,8 @@ a local `.env` beside the root `package.json`. Restart the companion after
 changing the environment. Keep credentials out of Git and distributed builds.
 
 Run `npm start`, select **Use real measurement**, then **Start check**.
-The companion requests video, displays validation codes and the latest pulse
-and breathing rates, and can run a real check for up to 45 seconds. Approve,
+The companion requests video, displays signal quality, the pulse trace
+and step instructions, and can run a real check for up to 45 seconds. Approve,
 Reject and closing the window end it earlier. Telemetry is disabled. When
 real measurement is unavailable, **Start check** can still run a labeled
 simulation. In staging mode, the browser passkey completes approval.
@@ -135,8 +144,8 @@ simulation. In staging mode, the browser passkey completes approval.
 
 ## Honest limits
 
-Virtual cameras can spoof camera-based liveness. The planned presence signal
-would supplement passkey user verification and would never be the sole
-approval gate. The approval service receives no camera frames or pulse
+The check runs on the device. The passkey binds its result to this person
+and this action, but it is not remote proof against a modified client.
+Virtual cameras can spoof camera-based liveness. The approval service receives no camera frames or pulse
 readings. The optional developer recording mode saves them locally; see
 PRIVACY.md.

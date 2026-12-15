@@ -141,10 +141,7 @@ button:disabled, [data-disabled] { cursor: default; }
 .instrument-head, .window-time { font-size: 12px; color: var(--muted-foreground); }
 .instrument-head span:first-child { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; color: var(--foreground); font-size: 14px; }
 .instrument-head svg, summary svg, figcaption svg { width: 16px; height: 16px; }
-.readout { display: flex; align-items: baseline; gap: 8px; padding-block: 5px 3px; }
-.readout strong { font-size: 42px; letter-spacing: -.06em; font-weight: 500; line-height: 1.3; font-variant-numeric: tabular-nums; }
-.readout span { color: var(--muted-foreground); font-size: 14px; }
-.trace { display: block; width: 100%; height: 60px; }
+.trace { display: block; width: 100%; height: 84px; }
 .trace path { fill: none; stroke: var(--trace); stroke-width: 1; }
 .trace polyline { fill: none; stroke: currentColor; stroke-width: 1.8; vector-effect: non-scaling-stroke; }
 .trace { color: var(--trace-ink); }
@@ -210,21 +207,20 @@ header :is(a, button, input, select, textarea, [tabindex], [role=button]) { -web
   .camera-on { transition: opacity 200ms var(--settle); }
   .camera-off { animation: fade-in 200ms var(--settle); }
   .verified-trace { animation: fade-in 520ms var(--settle); }
-  [data-phase=verified] .readout strong { animation: bpm-settle 520ms var(--settle); }
   [data-phase=verified] .approve-button { animation: unlock 180ms var(--settle); }
 }
 @keyframes iris-close {
   from { clip-path: circle(150% at var(--face-x, 50%) var(--face-y, 50%)); }
   to { clip-path: circle(0 at var(--face-x, 50%) var(--face-y, 50%)); }
 }
-@keyframes bpm-settle { from { transform: scale(1.04); } to { transform: scale(1); } }
 @keyframes unlock { from { opacity: .65; transform: translateY(1px); } to { opacity: 1; transform: translateY(0); } }
 @media (prefers-reduced-motion: reduce) {
+  .trace { display: none; }
   .presence-motion .camera[data-verified=true] .camera-collapse { grid-template-rows: 1fr; }
   .presence-motion .camera[data-verified=true] .frame { animation: fade-out 150ms both; }
   .presence-motion .camera-on { transition: opacity 150ms; }
   .presence-motion :is(.camera-off, .verified-trace),
-  .presence-motion[data-phase=verified] :is(.approve-button, .readout strong) { animation: fade-in 150ms; }
+  .presence-motion[data-phase=verified] .approve-button { animation: fade-in 150ms; }
 }
 
 .camera[data-simulated=true] .frame { width: 100%; height: 100px; aspect-ratio: auto; }

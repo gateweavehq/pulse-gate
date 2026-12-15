@@ -2,7 +2,7 @@
  * Simulated signal source so the UI runs without camera/SDK/credits.
  * Emits ~72 bpm pulse waveform + ~14 breaths/min, locking after ~3 s.
  */
-class MockSignal {
+export class MockSignal {
   private timer: ReturnType<typeof setInterval> | null = null;
   private startedAt = 0;
 

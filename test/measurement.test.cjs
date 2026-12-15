@@ -340,8 +340,8 @@ test("verified destroys the SDK and stops its input track before preview detach"
   vm.runInNewContext(readFileSync(require.resolve("../dist/smartspectra.js"), "utf8"), {
     window, exports: {}, navigator: { mediaDevices: { getUserMedia: async () => stream } },
     require: name => {
-      if (name.endsWith("/renderer")) return { SmartSpectraSDK: class { constructor(options) { assert.deepEqual([...options.requestedMetrics], [15, 11, 12]); return sdk; } },
-        MetricType: { PULSE_RATE: 15, FACE_LANDMARKS: 11, BLINKING: 12 }, ValidationCode: { kOk: 0 } };
+      if (name.endsWith("/renderer")) return { SmartSpectraSDK: class { constructor(options) { assert.deepEqual([...options.requestedMetrics], [15, 11, 16, 12]); return sdk; } },
+        MetricType: { PULSE_RATE: 15, FACE_LANDMARKS: 11, ARTERIAL_PRESSURE_TRACE: 16, BLINKING: 12 }, ValidationCode: { kOk: 0 } };
       if (name.endsWith("/messages")) return { decodeMetrics: packet => packet };
       return {};
     },
@@ -660,4 +660,18 @@ test("video append without O_NOFOLLOW refuses a substituted symlink", t => {
   }
   write("second");
   assert.equal(fs.readFileSync(outside, "utf8"), "original");
+});
+
+test("real waveform uses fresh SDK trace points once and cannot supply the pulse lock", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  const packet = { cardio: { arterialPressureTrace: [
+    { timestamp: 100000, value: -.2 }, { timestamp: 133333, value: .4 },
+  ] } };
+  s.events.emit("metrics", packet);
+  s.events.emit("metrics", packet);
+  assert.deepEqual(s.ui.snapshot().wave, [-.2, .4]);
+  assert.equal(s.ui.snapshot().pulse, null);
+  s.ui.close();
 });

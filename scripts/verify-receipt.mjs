@@ -54,7 +54,7 @@ async function verify() {
   if (expected !== undefined && (!/^[0-9a-f]{64}$/i.test(expected) || payload.act !== expected.toLowerCase())) {
     return { valid: false, reason: "action_hash" };
   }
-  return { valid: true, kid, iss, aud, jti, iat, exp, actionHashMatched: expected === undefined ? null : true };
+  return { valid: true, ...(payload.presence && { presence: payload.presence }), kid, iss, aud, jti, iat, exp, actionHashMatched: expected === undefined ? null : true };
 }
 
 try {

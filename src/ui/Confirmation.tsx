@@ -24,6 +24,7 @@ export function Confirmation({ part, phase, simulated, answer }: ConfirmationPro
   const respond = (approved: boolean) => answer({ id: part.approval.id, approved });
   let description = "Start a presence check to unlock approval.";
   if (phase === "waiting") description = "Approval unlocks after two seconds of steady pulse.";
+  if (phase === "paused") description = "Review the request before trying again.";
   if (ready) description = "Pulse confirmed. You can approve or reject.";
   if (approved) description = simulated ? "Approved in mock mode." : "Approved locally. Measurement stopped.";
   if (phase === "rejected") description = "Rejected. The request was declined.";
@@ -34,7 +35,7 @@ export function Confirmation({ part, phase, simulated, answer }: ConfirmationPro
       <ItemTitle role="heading" aria-level={2}>{part.input.summary}</ItemTitle>
       <ItemDescription role="status" id="request-help">{description}</ItemDescription>
     </ItemContent>
-    {!done && <ItemActions>
+    {!done && phase !== "paused" && <ItemActions>
       <Button variant="outline" onClick={() => respond(false)}>Reject</Button>
       <Button ref={approve} className="approve-button" disabled={!ready} aria-describedby="request-help" onClick={() => respond(true)}>{ready ? <Check /> : <LockKeyhole />}Approve</Button>
     </ItemActions>}

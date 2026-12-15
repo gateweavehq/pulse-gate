@@ -16,7 +16,9 @@ window.createRealSignal = (): RealSignal => {
     // Pulse is measured from the face. Breathing needs the chest in view and is
     // not needed to tell a live person is present, so it is not requested.
     // Face landmarks drive the live guide around the face in the debug view.
-    requestedMetrics: [MetricType.PULSE_RATE, MetricType.FACE_LANDMARKS, ...(supportsBlinking ? [MetricType.BLINKING] : [])],
+    requestedMetrics: [MetricType.PULSE_RATE, MetricType.FACE_LANDMARKS,
+      ...(typeof MetricType.ARTERIAL_PRESSURE_TRACE === "number" ? [MetricType.ARTERIAL_PRESSURE_TRACE] : []),
+      ...(supportsBlinking ? [MetricType.BLINKING] : [])],
   });
   let stopped = false;
   let stream: MediaStream | undefined;
@@ -26,6 +28,7 @@ window.createRealSignal = (): RealSignal => {
   let applied: MediaTrackConstraints = {};
   // Timestamp (microseconds) of the newest pulse measurement already counted.
   let lastPulseTs = 0;
+  let lastTraceTs = 0;
   let constraints = Promise.resolve();
   let physical: MediaStreamTrack | undefined;
   let notify = (_note: string) => {};
@@ -92,6 +95,15 @@ window.createRealSignal = (): RealSignal => {
       sdk.on("metrics", (bytes: Uint8Array) => {
         try {
           const metrics = decodeMetrics(bytes);
+          // Keep every new point in a batched packet, independent of pulse lock.
+          sample.trace = [];
+          for (const point of metrics.cardio?.arterialPressureTrace ?? []) {
+            const timestamp = Number(point.timestamp);
+            if (timestamp > lastTraceTs && Number.isFinite(point.value)) {
+              sample.trace.push(point.value);
+              lastTraceTs = timestamp;
+            }
+          }
           const hadPulse = sample.pulseBpm !== null;
           const reading = metrics.cardio?.pulseRate?.at(-1);
           const pulse = reading?.value;
@@ -99,8 +111,11 @@ window.createRealSignal = (): RealSignal => {
           const pulseTs = Number(reading?.timestamp?.toString?.() ?? reading?.timestamp ?? 0);
           const freshPulse = typeof pulse === "number" && Number.isFinite(pulse) && pulse > 0
             && Number.isFinite(pulseTs) && pulseTs > lastPulseTs;
-          if (freshPulse) lastPulseTs = pulseTs;
-          if (freshPulse) sample.pulseBpm = pulse;
+          if (freshPulse) {
+            lastPulseTs = pulseTs;
+            sample.pulseBpm = pulse;
+            sample.pulseStable = reading.stable;
+          }
           if (!hadPulse && sample.pulseBpm !== null && tuner) {
             // Remember what worked for this camera; a frame-rate floor only if the camera accepted it.
             saveTuning(camera, { ...tuner.tuning, minFps: applied.frameRate ? tuner.tuning.minFps : 0 });
@@ -112,13 +127,14 @@ window.createRealSignal = (): RealSignal => {
             const points = (latest.value ?? [])
               .map((p: { x?: number | null; y?: number | null }) => [p.x, p.y])
               .filter((p: unknown[]): p is [number, number] => p.every(v => typeof v === "number" && Number.isFinite(v)));
-            sample.landmarks = points.length ? points : undefined;
+            sample.landmarks = points;
             frame?.update(sample.landmarks);
           }
           sample.blinking = metrics.face?.blinking?.map((b: { detected: boolean; timestamp: number | { toString(): string } }) =>
             ({ detected: b.detected, timestamp: Number(b.timestamp?.toString()) }));
           publish(freshPulse);
           sample.blinking = undefined;
+          sample.trace = undefined;
         } catch {
           onError();
         }

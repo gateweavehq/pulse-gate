@@ -51,7 +51,8 @@ export async function approveByPolicy(db: PolicyDatabase, ruleId: string,
 
 function signReceipt(challenge: VerifiedApproval["challenge"], jti: string, nowMs: number,
   config: ApprovalTokenConfig & { privateKey: CryptoKey }, policy?: string) {
-  return new SignJWT({ act: challenge.actionHash, nonce: challenge.nonce, ...(policy && { policy }) })
+  return new SignJWT({ act: challenge.actionHash, nonce: challenge.nonce, ...(policy && { policy }),
+    ...(challenge.presence && { presence: challenge.presence }) })
     .setProtectedHeader({ alg: algorithm, typ: tokenType, kid: config.keyId })
     .setIssuer(config.issuer)
     .setAudience(challenge.audience)

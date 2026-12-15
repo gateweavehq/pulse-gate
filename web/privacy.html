@@ -34,12 +34,13 @@
       <p>Draft. Last updated 14 December 2026. Not legal advice.</p>
     </div>
     <section class="section">
-      <h2>Passkey first, camera optional</h2>
-      <p>You approve a request manually with a passkey in your browser. The camera is not needed for that. Rules you set can also approve eligible actions automatically. The desktop companion, still in testing, offers an optional presence check that you start yourself. It asks for video only, never the microphone.</p>
+      <h2>Passkeys and camera checks</h2>
+      <p>You approve a request manually with a passkey in your browser. Some requests also require a camera check. Rules you set can also approve eligible actions automatically. The desktop companion, still in testing, offers a presence check that you start yourself. It asks for video only, never the microphone.</p>
     </section>
     <section class="section">
       <h2>The camera check</h2>
       <p>The companion passes camera frames to the SmartSpectra SDK on your computer, which reads your pulse (and your breathing rate if the SDK supplies it), facial landmarks and simple movements such as a blink. PulseGate uses them to sense that a person is present and to guide the camera. It does not use them to identify you, and it does not send frames or readings to the approval service. SmartSpectra telemetry is turned off in our configuration; we have not yet verified the SDK's own network traffic, and will before launch.</p>
+      <p>For required checks the linked companion sends the request ID and a single-use nonce, method, pulse detection flag, two step names and durations, completion time and attention result. The service stores the account and device link, request and nonce details, accepted result and its hash. The receipt shares only the method, step names and verification time from the check. A modified client can misreport the result.</p>
       <p>The check stops when it ends. The companion keeps your camera settings on your computer. An optional developer recording mode can save video, still frames, pulse readings, breathing readings when available and diagnostic logs on your computer. PulseGate does not delete these files automatically.</p>
     </section>
     <section class="section">

@@ -111,9 +111,22 @@ After verifying account sign-in, remove `STAGING_ACCESS_KEY` from local configur
 
 ## Agent handoff
 
-Apply all migrations through `0009_proposal_reason.sql` before publishing
+Apply all migrations through `0012_presence.sql` before publishing
 the staging Worker and assets. Give each executor its own agent key and use a
 key named `companion` for the companion. See **Hosted deploy** below.
+For required checks, enroll the approver first. Link the device's existing
+agent ID to the intended account in D1, using the IDs from `staging_agents`
+and `staging_approvers`. Verify the account and device with their owner.
+
+```sql
+INSERT INTO staging_companions (agent_id, approver_id)
+VALUES ('<companion-agent-id>', '<enrolled-approver-id>');
+```
+
+The shared legacy key cannot attest. Use real measurement and sign into that
+account in the browser. Add `"requirePresence":true` beside `"tool"` in the
+example below to test this with a small payment.
+
 The browser reads session status and the public VAPID key with GET. Browser API writes use POST with JSON and the exact staging Origin.
 
 The following shell example uses curl and jq. Keep the same local action
@@ -208,7 +221,7 @@ wrangler deploy --config "$config"
 
 To revoke a D1-backed agent, run `node scripts/agent-key.mjs --revoke <agent-id>` and apply its output to the staging database with the same operator credentials. New requests are refused after the update. Each live object checks its connected recipients before broadcasting and closes revoked or untagged sockets at that point.
 
-The migration command must apply through `0009_proposal_reason.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
+The migration command must apply through `0012_presence.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
 
 ```sh
 export PULSEGATE_STAGING_URL='https://<staging-host>'

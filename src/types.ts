@@ -1,14 +1,16 @@
-export type GateState = "idle" | "waiting" | "verified" | "approved" | "rejected";
+export type GateState = "paused" | "submitting" | "idle" | "waiting" | "verified" | "approved" | "rejected";
 
 export interface SignalSample {
   /** beats per minute, null until locked */
   pulseBpm: number | null;
   /** This event carries a newly measured pulse. */
   freshPulse: boolean;
+  pulseStable?: boolean;
   /** breaths per minute, null until locked */
   breathRate: number | null;
   /** normalized pulse waveform point, -1..1 */
   waveform: number;
+  trace?: number[];
   /** SDK validation hint, e.g. "kOk", "kFaceNotFound" */
   validation: string;
   /** numeric SDK validation code, when the SDK reported one */
@@ -54,9 +56,17 @@ export interface RealSignal {
 }
 
 export type ProposalStatus = "pending" | "approved" | "redeemed" | "expired" | "rejected";
+export interface PresenceResult {
+  method: "smartspectra";
+  pulseDetected: true;
+  challenge: { action: import("./liveness").Action; duration: number }[];
+  completedAt: number;
+  attention: "ok" | "low";
+}
 export interface StagingProposal {
-  id: string; tool: "payments.send"; summary: string; digest?: string; approvalUrl: string; expiresAt: number;
-  args: { amountMinor: number; recipient: string; currency: "EUR" };
+  requirePresence?: boolean;
+  id: string; tool: string; summary: string; digest?: string; approvalUrl: string; expiresAt: number;
+  args?: { amountMinor: number; recipient: string; currency: "EUR" };
 }
 
 declare global {
@@ -66,6 +76,8 @@ declare global {
       pending(): Promise<StagingProposal[]>;
       status(id: string): Promise<{ status: ProposalStatus }>;
       watchStatus(id: string, update: (status: ProposalStatus) => void): () => void;
+      startPresence(id: string): Promise<{ nonce: string }>;
+      finishPresence(input: { id: string; nonce: string; result: PresenceResult }): Promise<{ expiresAt: number }>;
       openApproval(id: string): Promise<void>;
       saveRecording?(session: string, name: string, bytes: Uint8Array): Promise<void>;
     };
