@@ -1,7 +1,7 @@
 import rejectReasons from "../shared/reject-reasons.cjs";
 import ruleLimits from "../shared/rule-limits.cjs";
 import { notFound } from "./not-found.js";
-import { withSentry } from "@sentry/cloudflare";
+import * as Sentry from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
 import { autoApprovable, describeAction, maxPayment, needsLiveCheck, policyGuide, validateAction } from "./actions.mjs";
@@ -296,7 +296,7 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     }
     if (!response.ok) return fail(503);
     const result = await response.json<{ pass: boolean; reason: string; faceCoverage: number; frames: number;
-      covered: number; total: number; perSec: number[] }>();
+      covered: number; total: number; perSec: number[]; srcW: number; srcH: number; rotation: number }>();
     const reasons = ["not_accepted", "no_face", "too_short", "processing_error", "no_live_signal",
       "step_missed:turn-left", "step_missed:turn-right", "step_missed:close-eyes"];
     let reason = reasons.includes(result.reason) ? result.reason : "processing_error";
@@ -311,6 +311,11 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
       && perSec.every(n => Number.isInteger(n) && n >= 0 && n <= 30) ? perSec.join(",") : "";
     const share = request.headers.get("X-Client-Face") ?? "";
     const clientFace = /^(0\.[0-9]|1\.0)$/.test(share) ? share : "na";
+    const size = (n: number) => Number.isInteger(n) && n >= 1 && n <= 4096 ? n : "na";
+    const srcW = size(result.srcW), srcH = size(result.srcH);
+    const rotation = [0, 90, 180, 270, -90, -180, -270].includes(result.rotation) ? result.rotation : "na";
+    const flag = request.headers.get("X-Framed");
+    const framed = flag === "0" || flag === "1" ? flag : "na";
     try {
       if (result.pass === true) {
         reason = "not_accepted";
@@ -319,7 +324,10 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
         return json({ pass: true, reason: null });
       }
     } finally {
-      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace}`);
+      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed}`);
+      Sentry.logger.info("live_check verdict", {
+        reason, coverage: coverage.toFixed(1), frames, bins, perSec: counts, clientFace, ua, srcW, srcH, rotation, framed,
+      });
     }
     return json({ pass: false, reason });
   } catch (error) {
@@ -1219,7 +1227,8 @@ const handler = {
   },
 };
 
-const traced = withSentry((env: Env) => ({
+// SDK 11 captures structured logs by default.
+const traced = Sentry.withSentry((env: Env) => ({
   dsn: env.SENTRY_DSN,
   environment: "staging",
   tracesSampleRate: 1.0,

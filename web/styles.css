@@ -1307,6 +1307,7 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   width: fit-content;
   max-width: 100%;
 }
+.approve-app #live-frame:has(#live-preview.ready) #live-camera.plain,
 .approve-app #live-preview.ready { border-color: #44eb89; }
 .approve-app #live-status { font-size: 1.25rem; font-weight: 650; }
 .approve-app #live-warning {
@@ -1347,6 +1348,14 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   to { transform: scaleX(1); }
 }
 .approve-app #live-arrow.right { transform: scaleX(-1); }
+.approve-app #live-camera:not(.plain) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.approve-app #live-camera.plain,
 .approve-app #live-preview {
   border: 2px solid #909690;
   display: block;

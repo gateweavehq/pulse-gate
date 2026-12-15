@@ -11,22 +11,43 @@ import { collector, failure } from "./evaluate.mjs";
 const maxBytes = 25 * 1024 * 1024;
 const frameSize = 640 * 480 * 3;
 
+function inputArgs(file) {
+  return [
+    "-protocol_whitelist", file ? "file" : "pipe",
+    "-f", file ? "mov" : "matroska",
+    "-threads", "2", "-i", file ?? "pipe:0",
+  ];
+}
+
+function processOptions(signal) {
+  return { env: { PATH: process.env.PATH }, signal, killSignal: "SIGKILL" };
+}
+
+export async function probe(bytes, file, signal) {
+  const output = await new Promise((resolve, reject) => {
+    const child = childProcess.execFile("ffprobe", [
+      "-v", "error", "-select_streams", "v:0",
+      "-show_entries", "stream=coded_width,coded_height,width,height:stream_side_data=rotation:stream_tags=rotate",
+      "-of", "json", ...inputArgs(file),
+    ], { ...processOptions(signal), maxBuffer: 16384 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    child.stdin.on("error", () => {});
+    child.stdin.end(file ? undefined : bytes);
+  });
+  const [stream] = JSON.parse(output).streams;
+  const rotation = Number(stream.side_data_list?.find(item => item.rotation != null)?.rotation ?? stream.tags?.rotate ?? 0);
+  return {
+    srcW: stream.coded_width || stream.width,
+    srcH: stream.coded_height || stream.height,
+    rotation,
+  };
+}
+
 export async function* decode(bytes, file, signal) {
   const child = childProcess.spawn(
     "ffmpeg",
     [
-      "-v",
-      "error",
-      "-nostdin",
-      "-xerror",
-      "-protocol_whitelist",
-      file ? "file" : "pipe",
-      "-f",
-      file ? "mov" : "matroska",
-      "-threads",
-      "2",
-      "-i",
-      file ?? "pipe:0",
+      "-v", "error", "-nostdin", "-xerror", "-autorotate", "1",
+      ...inputArgs(file),
       "-map",
       "0:v:0",
       "-vf",
@@ -39,7 +60,7 @@ export async function* decode(bytes, file, signal) {
       "rgb24",
       "pipe:1",
     ],
-    { stdio: ["pipe", "pipe", "ignore"], env: { PATH: process.env.PATH }, signal, killSignal: "SIGKILL" },
+    { stdio: ["pipe", "pipe", "ignore"], ...processOptions(signal) },
   );
   const closed = new Promise((resolve) => {
     child.on("error", () => resolve(-1));
@@ -128,7 +149,7 @@ function prepareClips(directory) {
 }
 
 export function liveServer({
-  sdkModule, decoder = decode, drain = 3000, clipDir = "/dev/shm/pulsegate-live",
+  sdkModule, probeClip = probe, decoder = decode, drain = 3000, clipDir = "/dev/shm/pulsegate-live",
   destroyGraceMs = 1000, exit = process.exit,
 } = {}) {
   prepareClips(clipDir);
@@ -153,7 +174,7 @@ export function liveServer({
     const expired = new Promise((_, reject) => {
       job.signal.addEventListener("abort", () => reject(job.signal.reason), { once: true });
     });
-    let file;
+    let file, metadata;
     // One active job, capped by ffmpeg at 690 RGB frames (607 MiB).
     const frames = [];
     let destruction;
@@ -185,6 +206,9 @@ export function liveServer({
         job.signal.throwIfAborted();
       }
       try {
+        // Diagnostics are best effort and never determine the verdict.
+        metadata = await probeClip(bytes, file, job.signal).catch(() => undefined);
+        job.signal.throwIfAborted();
         for await (const frame of decoder(bytes, file, job.signal)) {
           frames.push(frame);
           job.signal.throwIfAborted();
@@ -197,7 +221,7 @@ export function liveServer({
           drain,
           job,
         );
-        return [200, result];
+        return [200, { ...result, ...metadata }];
       } finally {
         await reset();
       }
@@ -212,7 +236,7 @@ export function liveServer({
         const watchdog = setTimeout(() => exit(1), destroyGraceMs);
         await reset().finally(() => clearTimeout(watchdog)).catch(() => exit(1));
       } else {
-        send(200);
+        send(200, { ...failure("processing_error"), ...metadata });
       }
     } finally {
       clearTimeout(totalTimer);

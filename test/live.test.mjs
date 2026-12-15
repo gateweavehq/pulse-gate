@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { test } from "node:test";
 import { collector } from "../live/evaluate.mjs";
-import { decode, liveServer } from "../live/server.mjs";
+import { decode, liveServer, probe } from "../live/server.mjs";
 
 const schedule = {
   plan: ["turn-left"],
@@ -86,7 +86,8 @@ async function setup(t, mode, options = {}) {
     options.clipDir = mkdtempSync("/dev/shm/live-test-");
     t.after(() => rmSync(options.clipDir, { recursive: true, force: true }));
   }
-  const server = liveServer({ sdkModule, decoder, drain: 0, ...options }).listen(0, "127.0.0.1");
+  const probeClip = async () => ({ srcW: 1280, srcH: 960, rotation: -90 });
+  const server = liveServer({ sdkModule, probeClip, decoder, drain: 0, ...options }).listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
   const base = "http://127.0.0.1:" + server.address().port;
@@ -125,7 +126,8 @@ for (const mode of [
     const pass = ["pass", "boundary", "breathing"].includes(mode);
     assert.equal(result.reason, pass ? null : mode === "early" ? "step_missed:turn-left" : mode);
     assert.equal(result.pass, pass);
-    assert.deepEqual(Object.keys(result).sort(), ["covered", "faceCoverage", "frames", "liveSignal", "pass", "perSec", "reason", "steps", "total"]);
+    assert.deepEqual(Object.keys(result).sort(), ["covered", "faceCoverage", "frames", "liveSignal", "pass", "perSec", "reason", "rotation", "srcH", "srcW", "steps", "total"]);
+    assert.deepEqual([result.srcW, result.srcH, result.rotation], [1280, 960, -90]);
     for (const step of result.steps) assert.deepEqual(Object.keys(step).sort(), ["action", "detected", "reactionMs"]);
     if (pass)
       assert.deepEqual(
@@ -377,3 +379,51 @@ for (const mode of ["pass", "processing_error", "decode_error"]) {
     assert.ok(frames.length && frames.every(frame => frame.readUInt16LE() === 0));
   });
 }
+
+test("container probes only the first video stream with restricted input and prefers display rotation", async t => {
+  let stream;
+  const calls = [];
+  t.mock.method(childProcess, "execFile", (name, args, options, callback) => {
+    const call = { name, args, options };
+    calls.push(call);
+    return { stdin: { on() {}, end(bytes) {
+      call.bytes = bytes;
+      callback(null, JSON.stringify({ streams: [stream] }));
+    } } };
+  });
+  const ctx = await setup(t, "pass", { probeClip: probe });
+  stream = { coded_width: 1280, coded_height: 960, tags: { rotate: "90" }, side_data_list: [{}, { rotation: -90 }] };
+  const result = await (await ctx.post()).json();
+  assert.deepEqual([result.srcW, result.srcH, result.rotation], [1280, 960, -90]);
+  stream = { width: 720, height: 480, tags: { rotate: "90" } };
+  const file = "/dev/shm/example.mp4";
+  assert.deepEqual(await probe(null, file, ctx.decoderSignal()), { srcW: 720, srcH: 480, rotation: 90 });
+  for (const [i, { name, args, options, bytes }] of calls.entries()) {
+    assert.equal(name, "ffprobe");
+    assert.deepEqual(args.slice(2, 4), ["-select_streams", "v:0"]);
+    assert.match(args[5], /coded_width,coded_height.*stream_side_data=rotation:stream_tags=rotate/);
+    assert.deepEqual(args.slice(-8), ["-protocol_whitelist", i ? "file" : "pipe",
+      "-f", i ? "mov" : "matroska", "-threads", "2", "-i", i ? file : "pipe:0"]);
+    assert.deepEqual(options.env, { PATH: process.env.PATH });
+    assert.equal(options.signal, ctx.decoderSignal());
+    assert.equal(options.killSignal, "SIGKILL");
+    assert.equal(bytes?.toString(), i ? undefined : "clip");
+  }
+});
+
+test("ffmpeg enables autorotation before decoding the first video stream to rawvideo", async t => {
+  const spawn = childProcess.spawn;
+  let command;
+  t.mock.method(childProcess, "spawn", (name, args, options) => {
+    command = [name, ...args];
+    return spawn(process.execPath, ["-e", "process.stdin.resume()"], options);
+  });
+  await Array.fromAsync(decode(Buffer.from("clip"), undefined, new AbortController().signal));
+  assert.equal(command[0], "ffmpeg");
+  const rotate = command.indexOf("-autorotate");
+  assert.ok(rotate > 0 && rotate < command.indexOf("-i"));
+  assert.equal(command[rotate + 1], "1");
+  assert.ok(!command.includes("-noautorotate"));
+  assert.equal(command[command.indexOf("-map") + 1], "0:v:0");
+  assert.ok(command.includes("rawvideo"));
+});

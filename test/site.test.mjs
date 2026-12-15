@@ -548,3 +548,23 @@ test("public type, touch targets and muted text in both themes", () => {
     assert.ok((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 7);
   }
 });
+
+test("site and live builds prefer native esbuild and fall back when binaries are absent", () => {
+  for (const script of ["site", "live"]) {
+    const source = readFileSync(new URL("../scripts/build-" + script + ".cjs", import.meta.url), "utf8");
+    assert.ok(source.includes('require("./esbuild.cjs")'));
+    assert.ok(!source.includes('require("esbuild-wasm")'));
+  }
+  const helper = readFileSync(new URL("../scripts/esbuild.cjs", import.meta.url), "utf8");
+  for (const native of [true, false]) {
+    const module = {};
+    const resolve = name => {
+      if (native && name === "@esbuild/win32-x64/esbuild.exe") return name;
+      throw Object.assign(Error(), { code: "MODULE_NOT_FOUND" });
+    };
+    const require = Object.assign(name => name === "node:module" ? { createRequire: () => ({ resolve }) }
+      : name === "node:path" ? { basename: path => path } : name, { resolve: name => name });
+    vm.runInNewContext(helper, { module, require, process: { platform: "win32", arch: "x64", env: {} } });
+    assert.equal(module.exports, native ? "esbuild" : "esbuild-wasm");
+  }
+});

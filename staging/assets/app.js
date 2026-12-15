@@ -402,6 +402,7 @@ const presenceText = {
 
 let liveAvailable;
 let liveAttempt;
+let rawRecordingOnly = false;
 
 function syncLive(state) {
   const option = byId("live-option");
@@ -477,46 +478,85 @@ function speakLive(text, volume = 1) {
   }
 }
 
-function frameCamera(video, canvas) {
+function frameCamera(video, canvas, showRaw) {
   const { OUT_W, OUT_H, targetCrop, boxCrop, outsideDeadband, stepCrop, drawCrop } = cameraCrop;
   canvas.width = OUT_W;
   canvas.height = OUT_H;
   const ctx = canvas.getContext("2d");
   const videoFrames = typeof video.requestVideoFrameCallback === "function";
   let crop, target, handle, lastFace;
-  let held = false, recording = false;
+  let held = false, abortRecording;
+  let lastFrame = performance.now(), mediaTime = video.currentTime;
+  let timer, plain = false, resolveReady;
+  const ready = new Promise(resolve => { resolveReady = resolve; });
+  function progress() {
+    lastFrame = performance.now();
+    resolveReady();
+  }
+  // Run independently of the callbacks that may stall on WebKit.
+  function frozen() {
+    if ((!videoFrames || plain) && video.currentTime > mediaTime) progress();
+    mediaTime = video.currentTime;
+    return performance.now() - lastFrame >= 1000;
+  }
+  function check() {
+    if (frozen()) {
+      if (abortRecording) return abortRecording();
+      if (!plain) {
+        plain = true;
+        canvas.hidden = true;
+        video.className = "plain";
+        showRaw();
+        resolveReady();
+      }
+    }
+    timer = setTimeout(check, 100);
+  }
+  function nextFrame(now) {
+    if (videoFrames) progress();
+    draw(now);
+  }
   function draw(now) {
     const { videoWidth: w, videoHeight: h } = video;
-    if (w && h) {
+    if (!plain && w && h) {
       target ??= targetCrop(w, h);
       crop ??= target;
       if (!held) {
-        if (!recording && lastFace !== undefined && now - lastFace >= 1500) {
+        if (!abortRecording && lastFace !== undefined && now - lastFace >= 1500) {
           target = targetCrop(w, h);
           lastFace = undefined;
         }
         // Stop even the last few pixels of easing once the recording is stable.
-        if (!recording || outsideDeadband(crop, target)) crop = stepCrop(crop, target);
+        if (!abortRecording || outsideDeadband(crop, target)) crop = stepCrop(crop, target);
       }
       drawCrop(ctx, video, crop, w, h);
     }
-    handle = videoFrames ? video.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
+    handle = videoFrames ? video.requestVideoFrameCallback(nextFrame) : requestAnimationFrame(nextFrame);
   }
   draw(performance.now());
+  check();
   return {
+    ready, frozen,
     update(box, now) {
       if (held || !box) return;
       lastFace = now;
       const next = boxCrop(video.videoWidth, video.videoHeight, box);
       if (!target || outsideDeadband(next, target)) target = next;
     },
-    startRecording() { recording = true; },
+    startRecording(abort) {
+      clearTimeout(timer);
+      check();
+      abortRecording = abort;
+      if (plain) lastFrame = performance.now();
+    },
     holdCrop(value) {
       held = value;
       // Discard pending motion. Resume only from a fresh, forward-facing box.
       if (held) target = crop;
     },
     stop() {
+      clearTimeout(timer);
+      resolveReady();
       if (videoFrames) video.cancelVideoFrameCallback(handle);
       else cancelAnimationFrame(handle);
       ctx.clearRect(0, 0, OUT_W, OUT_H);
@@ -527,7 +567,7 @@ function frameCamera(video, canvas) {
 function prepareRecorder(attempt, canvas, mimeType) {
   const options = { mimeType, videoBitsPerSecond: 2500000 };
   // Safari can advertise the MIME type but reject a canvas track.
-  if (typeof canvas?.captureStream === "function") {
+  if (!rawRecordingOnly && typeof canvas?.captureStream === "function") {
     try {
       attempt.framed = canvas.captureStream(30);
       return new MediaRecorder(attempt.framed, options);
@@ -666,11 +706,19 @@ function recordLive(attempt, schedule, mimeType) {
   return new Promise((resolve, reject) => {
     function begin(recorder) {
       recorder.ondataavailable = event => chunks.push(event.data);
-      recorder.onerror = reject;
+      recorder.onerror = error => {
+        rawRecordingOnly = true;
+        reject(error);
+      };
       recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType.split(";")[0] }));
       recorder.start();
     }
-    attempt.frame.startRecording();
+    function cameraStopped() {
+      attempt.frozen = true;
+      reject(new Error("camera stopped"));
+    }
+    attempt.frame.startRecording(cameraStopped);
+    attempt.recorder ??= prepareRecorder(attempt, null, mimeType);
     try {
       begin(attempt.recorder);
     } catch (error) {
@@ -681,6 +729,7 @@ function recordLive(attempt, schedule, mimeType) {
       attempt.recorder = prepareRecorder(attempt, null, mimeType);
       begin(attempt.recorder);
     }
+    attempt.usedFraming = !!attempt.framed;
     if (attempt.checks !== undefined) attempt.recording = { start: performance.now(), cue: cues[0] };
     const clock = attempt.audio.currentTime;
     const at = (ms, fn) => attempt.timers.push(setTimeout(fn, ms));
@@ -728,7 +777,10 @@ function recordLive(attempt, schedule, mimeType) {
       tone.start(clock + ms / 1000);
       tone.stop(clock + ms / 1000 + 0.14);
     }
-    at(duration, () => stopCapture(attempt));
+    at(duration, () => {
+      if (attempt.frame.frozen()) cameraStopped();
+      stopCapture(attempt);
+    });
   });
 }
 
@@ -755,15 +807,26 @@ async function startLive() {
     attempt.audio = new AudioContext();
     await attempt.audio.resume();
     signal.throwIfAborted();
-    attempt.stream = await navigator.mediaDevices.getUserMedia({
-      audio: false, video: { facingMode: "user", width: { ideal: 640, max: 640 }, height: { ideal: 480, max: 480 }, frameRate: { ideal: 30 } },
-    });
+    try {
+      attempt.stream = await navigator.mediaDevices.getUserMedia({
+        audio: false, video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 30 } },
+      });
+    } catch (error) {
+      if (error.name !== "OverconstrainedError" || signal.aborted) throw error;
+      attempt.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: "user" } });
+    }
     signal.throwIfAborted();
     byId("live-frame").hidden = false;
+    video.className = "";
+    preview.hidden = false;
     video.srcObject = attempt.stream;
     await video.play();
     signal.throwIfAborted();
-    attempt.frame = frameCamera(video, preview);
+    attempt.frame = frameCamera(video, preview, () => {
+      attempt.framed?.getTracks().forEach(track => track.stop());
+      attempt.framed = null;
+      attempt.recorder = null;
+    });
     attempt.recorder = prepareRecorder(attempt, preview, mime);
     const record = byId("live-record");
     record.hidden = false;
@@ -784,6 +847,8 @@ async function startLive() {
     status.focus();
     await attempt.audio.resume();
     signal.throwIfAborted();
+    await attempt.frame.ready;
+    signal.throwIfAborted();
     message = "Could not start the check. Try again in two minutes.";
     const start = await fetch("/api/live/start", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }), signal,
@@ -799,7 +864,10 @@ async function startLive() {
     message = "The check could not finish. Try again.";
     const upload = () => fetch("/api/live/submit?nonce=" + encodeURIComponent(schedule.nonce), {
       method: "POST", body: clip, signal,
-      headers: attempt.checks ? { "X-Client-Face": (attempt.found / attempt.checks).toFixed(1) } : {},
+      headers: {
+        "X-Framed": attempt.usedFraming ? "1" : "0",
+        ...(attempt.checks ? { "X-Client-Face": (attempt.found / attempt.checks).toFixed(1) } : {}),
+      },
     });
     let response = await upload();
     if (response.status === 503 && response.headers.get("Retry-After") === "1") {
@@ -820,7 +888,7 @@ async function startLive() {
     else if (result.reason?.startsWith("step_missed:")) message = "We didn't see the whole turn. Turn when you hear 'turn now', hold until 'look back', then face the camera.";
     else if (result.reason === "too_short") message = "The video was too short. Keep this page open during the check.";
   } catch {
-    // Only display local copy, never camera or server error details.
+    if (attempt.frozen) message = "The camera stopped. Try again.";
   } finally {
     stopCapture(attempt);
     if (liveAttempt === attempt) {

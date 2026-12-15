@@ -55,7 +55,7 @@ fs.writeFileSync(
 );
 const rejectReasons = JSON.stringify(require("../shared/reject-reasons.cjs"));
 // Include the companion crop logic in the offline shell and its cache key.
-const crop = require("esbuild-wasm").buildSync({
+const crop = require("./esbuild.cjs").buildSync({
   entryPoints: [path.join(root, "src/crop.ts")], bundle: true, write: false,
   platform: "browser", format: "iife", globalName: "cameraCrop",
 }).outputFiles[0].text;

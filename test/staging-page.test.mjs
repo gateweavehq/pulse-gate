@@ -2357,7 +2357,7 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
   const dialog = node("live-dialog");
   dialog.showModal = () => { dialog.open = true; };
   dialog.close = () => { dialog.open = false; };
-  Object.assign(node("live-camera"), { play: async () => {}, videoWidth: 640, videoHeight: 480 });
+  Object.assign(node("live-camera"), { play: async () => {}, currentTime: 0, videoWidth: 640, videoHeight: 480 });
   const draw = test.mock.fn();
   node("live-preview").getContext = () => ({ fillRect() {}, drawImage: draw, clearRect() {} });
   let repaint;
@@ -2437,7 +2437,9 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
     await flush();
     assert.equal(cameras, i);
     const frames = draw.mock.callCount();
+    node("live-camera").currentTime++;
     repaint(performance.now());
+    timers.get(100)();
     assert.equal(draw.mock.callCount(), frames + 1);
     assert.equal(starts, i - 1);
     assert.equal(node("live-status").textContent, "Look at the camera");
@@ -2511,7 +2513,7 @@ test("judgeFraming names one problem at a time at the face count, size and light
   assert.equal(judge(40, 0, 0, 60, 120), "Turn away from bright light behind you");
 });
 
-async function guidedPage({ unavailable = false, capture = "supported" } = {}) {
+async function guidedPage({ unavailable = false, capture = "supported", overconstrained = false, stalled = false } = {}) {
   const { context, node } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
   const spoken = [], requests = [], timers = new Map();
   let next, now = 0, detections, closed = 0;
@@ -2520,6 +2522,7 @@ async function guidedPage({ unavailable = false, capture = "supported" } = {}) {
   const tick = async (ms, count = 1) => {
     detections = Array(count).fill(face);
     now = ms;
+    if (!stalled && ms) draw(ms);
     next(ms);
     await flush();
   };
@@ -2545,7 +2548,12 @@ async function guidedPage({ unavailable = false, capture = "supported" } = {}) {
     WebAssembly, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
     speechSynthesis: { speak: cue => spoken.push(cue.text), cancel() {} },
   });
-  context.navigator.mediaDevices = { getUserMedia: async () => raw };
+  const constraints = [];
+  context.navigator.mediaDevices = { async getUserMedia(options) {
+    constraints.push(JSON.parse(JSON.stringify(options)));
+    if (overconstrained && constraints.length === 1) throw Object.assign(Error(), { name: "OverconstrainedError" });
+    return raw;
+  } };
   context.document.createElement = () => ({ getContext: () => ({
     drawImage() {}, getImageData: () => ({ data: new Uint8Array(4096).fill(110) }),
   }) });
@@ -2594,7 +2602,8 @@ async function guidedPage({ unavailable = false, capture = "supported" } = {}) {
   await flush();
   const frame = vm.runInContext("liveAttempt.frame", context);
   const hold = test.mock.method(frame, "holdCrop");
-  return { node, spoken, requests, tick, flush, button: node("live-record"),
+  if (unavailable && !stalled) draw(now);
+  return { node, done, constraints, spoken, requests, tick, flush, button: node("live-record"),
     raw, framed, preview, draws, recorders, timers, hold, face, draw: () => draw(now),
     async finish() {
     timers.get(16000)();
@@ -2631,7 +2640,7 @@ test("face guide waits for good framing and speaks a stable hint only after two 
   await finish();
 });
 
-test("face guide auto-starts at 1.5 seconds and sends only the original clip and one-decimal clientFace", async () => {
+test("face guide auto-starts at 1.5 seconds and sends the clip, framing flag and one-decimal clientFace", async () => {
   const { node, tick, requests, spoken, finish } = await guidedPage();
   for (let t = 0; t < 1500; t += 100) await tick(t);
   assert.equal(requests.length, 0);
@@ -2652,7 +2661,7 @@ test("face guide auto-starts at 1.5 seconds and sends only the original clip and
   assert.deepEqual(Object.keys(JSON.parse(requests[0].init.body)), ["id"]);
   const upload = requests[1].init;
   assert.equal(await upload.body.text(), "original clip");
-  assert.deepEqual({ ...upload.headers }, { "X-Client-Face": "0.2" });
+  assert.deepEqual({ ...upload.headers }, { "X-Client-Face": "0.2", "X-Framed": "1" });
 });
 
 test("face guide falls back to manual Start on detector load failure", async () => {
@@ -2662,7 +2671,7 @@ test("face guide falls back to manual Start on detector load failure", async () 
   button.onclick();
   await flush();
   await finish();
-  assert.deepEqual(Object.keys(requests[1].init.headers), []);
+  assert.deepEqual({ ...requests[1].init.headers }, { "X-Framed": "1" });
 });
 
 test("browser preview has a readiness border and no positioning prompt", () => {
@@ -2732,4 +2741,69 @@ test("browser holds the crop from the first tone through the return window", asy
   draw();
   assert.notDeepEqual(draws.at(-1), fixed);
   await finish();
+});
+
+test("camera source stays rendered while the canvas is visible", () => {
+  const html = readFileSync("staging/assets/index.html", "utf8");
+  assert.match(html, /<video muted playsinline id="live-camera">/);
+  const css = readFileSync("web/styles.css", "utf8");
+  const rule = css.match(/#live-camera:not\(.plain\)\s*\{([^}]+)\}/)[1];
+  assert.doesNotMatch(css, /#live-camera[^{]*\{[^}]*display:\s*none/);
+  for (const prop of ["position: absolute", "width: 1px", "height: 1px", "opacity: 0", "pointer-events: none"])
+    assert.ok(rule.includes(prop));
+});
+
+test("camera requests ideal resolution and retries overconstrained video once", async () => {
+  const { constraints, node } = await guidedPage({ overconstrained: true });
+  assert.deepEqual(constraints, [
+    { audio: false, video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 30 } } },
+    { audio: false, video: { facingMode: "user" } },
+  ]);
+  node("live-dialog").close = () => {};
+  node("live-dismiss").onclick();
+});
+
+test("preview freeze shows plain video and selects raw before recording", async () => {
+  const { node, timers, tick, raw, recorders, finish, requests, preview } = await guidedPage({ stalled: true });
+  for (let t = 0; t <= 1000; t += 500) await tick(t);
+  timers.get(100)();
+  assert.equal(preview.hidden, true);
+  assert.equal(node("live-camera").className, "plain");
+  await tick(1500);
+  assert.equal(recorders[0].state, "inactive");
+  assert.equal(recorders.at(-1).stream, raw);
+  assert.equal(recorders.at(-1).state, "recording");
+  await finish();
+  assert.equal(requests[1].init.headers["X-Framed"], "0");
+});
+
+test("mid-recording freeze aborts without uploading", async () => {
+  const { node, timers, tick, requests, flush, draw, recorders } = await guidedPage({ stalled: true });
+  for (let t = 0; t <= 1000; t += 500) await tick(t);
+  draw();
+  await tick(1500);
+  await tick(2501);
+  assert.equal(recorders[0].state, "recording");
+  timers.get(100)();
+  await flush();
+  assert.equal(node("live-status").textContent, "The camera stopped. Try again.");
+  assert.equal(recorders[0].state, "inactive");
+  assert.deepEqual(requests.map(r => r.url), ["/api/live/start"]);
+});
+
+test("async recorder error keeps retry on raw for this page", async () => {
+  const { node, tick, requests, done, recorders, raw, flush, timers, draw } = await guidedPage();
+  for (let t = 0; t <= 1500; t += 500) await tick(t);
+  recorders[0].onerror(Error());
+  await done;
+  assert.equal(node("live-status").textContent, "The recording failed. Try again.");
+  assert.equal(requests.length, 1);
+  const retry = node("live-start").onclick();
+  await flush();
+  draw();
+  for (let t = 1600; t <= 3100; t += 500) await tick(t);
+  assert.equal(recorders.at(-1).stream, raw);
+  timers.get(16000)();
+  await retry;
+  assert.equal(requests.at(-1).init.headers["X-Framed"], "0");
 });
