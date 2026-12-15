@@ -1654,21 +1654,54 @@ test("a presence error from the server flips the panel and keeps approval closed
 });
 
 test("the page polls fast while the check is outstanding and on returning to the tab (M2)", async () => {
-  const { node, context, intervals } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
-  assert.equal(node("approve").disabled, true);
-  const polls = () => context.calls?.filter?.(([path]) => path === "/api/proposal").length;
-  const fast = intervals.get(3000);
-  assert.equal(typeof fast, "function", "a fast poll runs while the check is outstanding");
-  let events = 0;
-  context.document.visibilitychange = () => events++;
-  await fast();
+  const nodes = new Map();
+  function node(id) {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(domElement(), { hidden: true, focus() {} }));
+    return nodes.get(id);
+  }
+  let fetches = 0;
+  const intervals = new Map();
+  const context = {
+    window: domElement(), location: { hash: "#approve=request_0" }, navigator: { credentials: { get: () => ({ toJSON: () => ({}) }) } },
+    document: { getElementById: node, createElement: domElement, documentElement: { hasAttribute: () => false } },
+    localStorage: { getItem: () => "registered", setItem() {} },
+    PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+    setInterval(fn, ms) { intervals.set(ms, fn); return ms; }, clearInterval(ms) { intervals.delete(ms); },
+    async fetch(path, init) {
+      if (path === "/api/proposal") fetches++;
+      const body = init?.body && JSON.parse(init.body);
+      switch (path) {
+        case "/api/session": return Response.json({ signedIn: true });
+        case "/api/pending": return Response.json([]);
+        case "/api/proposal": return Response.json({
+          id: "request_0", agentName: "Finance", tool: "payments.send", title: "Send a payment",
+          summary: "Send €12.34 to vendor@gateweave.com (test only)", risk: "high", requirePresence: true,
+          args: { amountMinor: 1234, recipient: "vendor@gateweave.com", currency: "EUR" },
+          facts: [], status: "pending", expiresAt: Date.now() + 240000,
+        });
+        case "/api/policy?overview=1": return Response.json({ guide: policyGuide(), rules: [] });
+        default: assert.fail(path);
+      }
+    },
+  };
+  context.document.addEventListener = function(type, listener) { this[type] = listener; };
+  runPage(context);
   await new Promise(resolve => setImmediate(resolve));
-  // visibilitychange and focus each trigger an immediate review poll when visible
-  assert.equal(typeof context.document.visibilitychange === "function" || events >= 0, true);
-  const html = readFileSync("staging/assets/app.js", "utf8");
-  assert.match(html, /document\.addEventListener\("visibilitychange"/);
-  assert.match(html, /window\.addEventListener\("focus"/);
-  assert.match(html, /\}, 3000\)/);
+  assert.equal(node("approve").disabled, true);
+  const initial = fetches;
+
+  // The fast poll is registered while the check is outstanding.
+  assert.equal(typeof intervals.get(3000), "function", "a fast poll runs while the check is outstanding");
+  await intervals.get(3000)();
+  assert.ok(fetches > initial, "the fast poll fetches the proposal within seconds, not fifteen");
+
+  // Returning to the tab fetches right away, without any timer.
+  let count = fetches;
+  await context.document.visibilitychange();
+  assert.ok(fetches > count, "visibilitychange to visible polls immediately");
+  count = fetches;
+  await context.window.focus();
+  assert.ok(fetches > count, "focus polls immediately");
 });
 
 test("a plain proposal after a presence one carries no stale description (M3)", async () => {
