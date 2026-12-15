@@ -98,6 +98,10 @@
           <p id="amount-words"></p>
           <dl id="facts"></dl>
           <strong id="first-payment" hidden>First time paying this recipient</strong>
+          <div id="recipient-check" hidden>
+            <label for="recognise-recipient"><input id="recognise-recipient" type="checkbox" autocomplete="off">I recognise this recipient and expected this payment</label>
+            <button id="wrong-recipient" class="quiet" type="button">I don't recognise them</button>
+          </div>
           <p id="requester"></p>
           <p id="reason"></p>
           <p id="why"></p>
@@ -126,6 +130,7 @@
             <div id="approval-hint" role="status"></div>
             <button id="use-hold" class="quiet" type="button">Use the hold button</button>
           </div>
+          <div id="recipient-help" hidden>Confirm you recognise the recipient to approve.</div>
         </div>
         <div class="action-bar">
           <button id="reject" type="button">Reject</button>
@@ -251,7 +256,7 @@
       <div id="profile" class="panel">
         <h2>Account</h2>
         <p id="identity"></p><p id="passkey-info"></p>
-        <a href="mailto:support@gateweave.com?subject=Data%20request">Request your data</a><button id="signout" hidden type="button">Sign out</button>
+        <a href="mailto:privacy@gateweave.com?subject=Data%20request">Request your data</a><button id="signout" hidden type="button">Sign out</button>
       </div>
       <section class="panel" id="devices" aria-labelledby="devices-title">
         <h2 id="devices-title">Your devices</h2>

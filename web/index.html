@@ -12,6 +12,8 @@
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary">
   <link rel="icon" href="/logo-light.svg">
+  <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/plus-jakarta-sans-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
   <script type="application/ld+json">
   {
@@ -37,8 +39,9 @@
         <h1>Agents propose. <span>A live human approves.</span></h1>
         <p>PulseGate lets you review an AI agent’s proposed action and approve it with a passkey. The agent gets a single-use receipt for that exact action.</p>
         <div class="actions">
-          <a class="primary" href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner <span aria-hidden="true">↗</span><small>Opens a public GitHub issue</small></a>
-          <a href="https://github.com/gateweavehq/pulse-gate#readme">Read the integration guide <span aria-hidden="true">↗</span><span class="sr-only"> opens on GitHub</span></a>
+          <a class="primary" href="/beta">Join the Founding Beta<small>Email only. 200 seats, nothing charged.</small></a>
+          <a href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner <span class="ext" aria-hidden="true">↗&#xFE0E;</span> <small>Opens a public GitHub issue</small></a>
+          <a href="https://github.com/gateweavehq/pulse-gate#readme">Read the integration guide <span class="ext" aria-hidden="true">↗&#xFE0E;</span><span class="sr-only"> opens on GitHub</span></a>
         </div>
       </div>
       <section class="request" aria-labelledby="request-title">
@@ -46,10 +49,15 @@
         <h2 id="request-title" tabindex="-1">Send €4,900.00 <span>to vendor@gateweave.com</span></h2>
         <strong id="first-payment">First time paying this recipient</strong>
         <div id="review" hidden>
+          <div id="recipient-check" hidden>
+            <label for="recognise-recipient"><input id="recognise-recipient" type="checkbox" autocomplete="off">I recognise this recipient and expected this payment</label>
+            <button id="wrong-recipient" class="quiet" type="button">I don't recognise them</button>
+          </div>
           <p>Four thousand nine hundred euros</p>
           <p><strong>demo-agent</strong> wants to pay the vendor for an outstanding invoice.</p>
           <p><strong>Why PulseGate asks</strong><br>This high-risk payment exceeds the €100 threshold for a live check. This example skips the camera and passkey.</p>
           <p>Approval cannot be undone. Hold for 1.5 seconds with your finger, mouse, Space or Enter, then release.</p>
+          <div id="recipient-help" hidden>Confirm you recognise the recipient to approve.</div>
         </div>
         <div class="actions">
           <button id="review-payment" type="button" aria-controls="review">Review payment</button>
@@ -134,7 +142,7 @@
         <details>
           <summary>What data leaves my device?</summary>
           <p>The service stores the request (action, arguments, summary, hash, status), any decision and receipt details, timestamps and your passkey's public credential. The companion does not send camera frames or raw readings to the service. Push notices, diagnostics and the demo agent use outside providers, listed on the privacy page.</p>
-          <a href="/privacy">Privacy and camera use (draft)</a>
+          <a href="/privacy">Privacy and camera use</a>
         </details>
         <details>
           <summary>How do agents integrate over MCP?</summary>
@@ -147,9 +155,9 @@
       </div>
     </section>
     <div class="closing">
-      <a class="primary" href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner <span aria-hidden="true">↗</span><small>Opens a public GitHub issue</small></a>
+      <a class="primary" href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner <span class="ext" aria-hidden="true">↗&#xFE0E;</span><small>Opens a public GitHub issue</small></a>
     </div>
   </main>
-  <footer>PulseGate by Gateweave <a href="/privacy">Privacy and camera use (draft)</a> <a href="https://github.com/gateweavehq/pulse-gate">GitHub repository <span aria-hidden="true">↗</span><span class="sr-only"> opens on GitHub</span></a></footer>
+  <footer>PulseGate by Gateweave <a href="/beta">Founding Beta</a> <a href="/privacy">Privacy and camera use</a> <a href="https://github.com/gateweavehq/pulse-gate">GitHub repository <span class="ext" aria-hidden="true">↗&#xFE0E;</span><span class="sr-only"> opens on GitHub</span></a></footer>
 </body>
 </html>

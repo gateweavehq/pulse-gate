@@ -3,15 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Privacy and camera use (draft)</title>
-  <meta name="description" content="PulseGate’s desktop companion processes live check video on your device. For browser checks, we process video in memory on our server.">
+  <title>Privacy and camera use</title>
+  <meta name="description" content="How PulseGate uses your camera during a live check: the desktop companion processes video on your device, and a browser check is processed in memory on our server. What the service stores and which providers receive data.">
   <link rel="canonical" href="https://pulse.gateweave.com/privacy">
-  <meta property="og:title" content="Privacy and camera use (draft)">
-  <meta property="og:description" content="PulseGate’s desktop companion processes live check video on your device. For browser checks, we process video in memory on our server.">
+  <meta property="og:title" content="Privacy and camera use">
+  <meta property="og:description" content="How PulseGate uses your camera during a live check: the desktop companion processes video on your device, and a browser check is processed in memory on our server. What the service stores and which providers receive data.">
   <meta property="og:url" content="https://pulse.gateweave.com/privacy">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary">
   <link rel="icon" href="/logo-light.svg">
+  <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/plus-jakarta-sans-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
   <script type="application/ld+json">
   {
@@ -30,41 +32,78 @@
   <header class="mast"><a class="brand" href="/"><img src="/logo-light.svg" width="32" height="32" alt="">PulseGate</a></header>
   <main>
     <div class="hero">
-      <h1>Privacy and camera use (draft)</h1>
-      <p>Draft for private staging. Not legal advice.</p>
+      <h1>Privacy and camera use</h1>
+      <p>Last updated 15 December 2026. This page is being reviewed by a lawyer before public launch.</p>
     </div>
     <section class="section">
-      <h2>Passkeys and live checks</h2>
-      <p>You approve a request manually with a passkey in your browser. Some requests also require a live check. Rules you set can also approve eligible actions automatically. The desktop companion, still in testing, offers a live check that you start yourself. It asks for video only, never the microphone.</p>
+      <h2>What we process and why (legal basis)</h2>
+      <p><strong>Approvals.</strong> We use your approver account, public passkey credential, sessions, rules, requests, decisions and receipts to provide the service you ask for (GDPR Art. 6(1)(b)).</p>
+      <p><strong>Security.</strong> We use IP addresses to limit attempts and prevent abuse. Security logs help us investigate failures. Our legitimate interest is keeping PulseGate secure (Art. 6(1)(f)).</p>
+      <p><strong>Live checks.</strong> We process camera frames to derive a live presence signal. We rely on your explicit consent on the consent screen (Art. 6(1)(a) and, if any special-category data is involved, Art. 9(2)(a)).</p>
+      <p><strong>Push notifications.</strong> With your consent we use your browser subscription to alert you to requests (Art. 6(1)(a)). Turn off alerts in PulseGate to withdraw consent.</p>
+      <p><strong>Performance traces.</strong> Our legitimate interest in finding slow or failing operations is the basis for optional Sentry tracing and error reports (Art. 6(1)(f)).</p>
+      <p><strong>Demo agent.</strong> Only when you start the optional AI demo do we send instructions and conversation to OpenRouter to run it for you (Art. 6(1)(b)).</p>
+      <p><strong>Test payments.</strong> When configured, we use Stripe test mode to simulate the payment you request (Art. 6(1)(b)).</p>
     </section>
     <section class="section">
-      <h2>Optional browser camera check (draft)</h2>
+      <h2>Passkeys and live checks</h2>
+      <p>You approve manually with a passkey in your browser. Rules you set can approve eligible actions automatically. Some requests require a live check before you can approve them. You start it in the desktop companion, which is still in testing, or, where offered, in your browser. It asks for video only, never the microphone.</p>
+    </section>
+    <section class="section">
+      <h2>Optional browser camera check</h2>
       <p>If you choose this option, we ask for consent each time. Start the camera records about 20 seconds of video of your face without sound. Not now leaves the request pending.</p>
       <p>The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. We delete the clip right away and never store it. Only measurements without video may reach Presage. The SDK contacts Presage for its license and models. Telemetry is off. We still need to verify this traffic independently.</p>
       <p>We keep only pass or fail from the measurements. We also keep the request and check details described below, including a single-use code, step names and verification time. We do not keep readings, face points or reaction times from this check.</p>
     </section>
     <section class="section">
       <h2>The desktop live check</h2>
-      <p>The companion asks for consent before opening the camera every time, including on a retry. Only Continue allows it to open the camera or request a check code. You can cancel at any time. Cancel leaves the request pending.</p>
-      <p>SmartSpectra processes video on this computer to measure a live presence signal using small changes in skin colour, facial landmarks and blinks when supported. This signal cannot identify you or tell how well you are. Video and images stay on this computer. The approval service receives no frames or raw readings.</p>
-      <p>The SmartSpectra SDK contacts Presage to validate its API key. Telemetry is off. We request no insights and stop the software within 45 seconds to stay below the <a href="https://presagetech.com/docs/smartspectra-sdk/llm-insights.md">60-second automatic insight interval <span aria-hidden="true">↗</span><span class="sr-only"> opens on Presage</span></a>. We still need to verify the SDK’s network traffic independently before launch.</p>
+      <p>The companion asks for consent before opening the camera every time, including on a retry. Only Continue allows it to open the camera or request a check code. You can refuse or withdraw consent during the check by choosing Cancel. Cancel leaves the request pending. Without consent you cannot complete the check or approve a request that requires it. You can still reject it.</p>
+      <p>SmartSpectra processes video on this computer to measure a live presence signal from camera frames. To do this, the SDK estimates your pulse rate from small changes in the video. PulseGate uses it only as a yes or no sign that a live person is in front of the camera. The value is not shown, saved or sent. It also uses facial landmarks and, where supported, blinks. The signal checks presence. It cannot identify you. We do not use biometric data for identification. Video and images stay on this computer. The approval service receives no frames or raw readings.</p>
+      <p>The SmartSpectra SDK contacts Presage to validate its API key. Presage may see your IP address during validation. Telemetry is off. We request no insights and stop the software within 45 seconds to stay below the <a href="https://presagetech.com/docs/smartspectra-sdk/llm-insights.md">60-second automatic insight interval <span class="ext" aria-hidden="true">↗&#xFE0E;</span><span class="sr-only"> opens on Presage</span></a>. The SDK documentation does not say whether turning off telemetry stops automatic insights. We still need to verify the SDK’s network traffic independently before launch.</p>
       <h3>What leaves the computer</h3>
-      <p>For required checks, the linked companion sends the approval service completed step names and timing, including sides, cue delays, reaction times and completion time. It also sends the request ID, single-use code, method, live presence signal flag and the pass or fail result of the check. If you choose head turns only, it sends that preference too. An interrupted check reports a failure after a code has been issued.</p>
-      <p>An accepted live check result is single-use and valid for up to 180 seconds from acceptance, or until the request expires if sooner. The approval receipt is separate. It expires 120 seconds after issue and can be redeemed only once.</p>
-      <p>The companion shows the linked account name. Other approvers see only a generic waiting message. The service stores the account and device link, request and code details, accepted result and its hash. The service deletes check records when it records a decision or expiry. A scheduled cleanup also removes records for requests that expire without a decision. The receipt shares only the method, step names and verification time from the check. A modified client can misreport the result.</p>
+      <p>For required checks, the linked companion sends the approval service completed step names and timing, including sides, cue delays, reaction times and completion time. It also sends the request ID, single-use code, method, live presence signal flag and the pass or fail result of the check. If you choose head turns only, it sends that preference too. If you interrupt a check after getting a code, the companion tries to report a failure.</p>
+      <p>An accepted live check result is single-use and valid for up to 180 seconds from acceptance, or until the request expires if sooner. The approval receipt is separate. It expires at most 120 seconds after issue and can be redeemed only once.</p>
+      <p>The companion shows your linked account name. While you finish approval, other approvers see a generic waiting message for your check. Your passkey binds the result to your account and the action. A modified client can misreport the result.</p>
+      <p>The requesting agent can collect the receipt once. The only check details it contains are the method, step names and verification time.</p>
       <p>If lighting or frame rate prevents setup, the preview stays on for up to 45 seconds or until you retry or cancel. Processing stops. Otherwise the camera stops when the live check ends. Camera settings stay on this computer.</p>
-      <p>Optional developer recording is off by default. Only when turned on does it save video, still frames and live presence signal logs locally on this computer. These logs include signal availability, timing, camera settings, processing status, validation codes and check events. PulseGate does not delete these files automatically.</p>
+      <p>Optional developer recording is off by default. Only when turned on does it save video, still frames and live presence signal logs locally on this computer. When it is on, the consent screen says “Developer recording is on” before the camera starts, so you can cancel. These logs include signal availability, timing, camera settings, processing status, validation codes and check events. PulseGate does not delete these files automatically.</p>
     </section>
     <section class="section">
-      <h2>What the service stores</h2>
-      <p>For each request: the proposed action and its arguments, the summary, the action hash, timestamps and the request status, plus the agent's reason if given, and any decision and receipt details where they apply. For your account: passkey credential IDs, public keys and sign-in counters (never your private key), plus short-lived sign-in challenges and sessions. The service runs on Cloudflare Workers, D1 and Durable Objects, and uses IP addresses to rate-limit sign-up and sign-in.</p>
-      <p>Sign-in challenges are valid for two minutes, requests at first for five minutes and browser sessions for twelve hours. When something expires it can no longer be used, but it is not necessarily deleted yet.</p>
+      <h2>What we store and who can see it</h2>
+      <p>We store your account name, passkey credential IDs, public keys, labels and counters. We never receive your private key. Session records include a token hash, browser label and activity times.</p>
+      <p>We store each action, its arguments, summary, hash, timestamps and status. We also store any agent reason, decision, rejection reason or note and receipt details. Signed-in approvers share a queue and decision history. History can show the approver’s name. The requesting agent can see the decision and rejection details. Arguments can include other people’s details, such as a recipient’s email address.</p>
+      <p>We store the companion link, request and check code details, and the accepted result and its hash. A failed check leaves a used code and related details. We do not save the failed steps in that record.</p>
+      <p>Your browser can remember a credential ID and whether it offered alerts. The companion saves your head turns and voice preferences locally. You can clear these with the local app or browser data.</p>
     </section>
     <section class="section">
-      <h2>Other providers</h2>
-      <p><strong>Notifications:</strong> if you turn them on, we store your browser's push subscription. Your browser's push service (for example Google, Mozilla, Apple or Microsoft) delivers the notice. When your subscription has encryption keys, the notice is encrypted and carries the request ID; otherwise it has no content. Unsubscribing removes the subscription.</p>
-      <p><strong>Performance traces.</strong> When enabled, Sentry receives traces with model and tool names, timings and token counts. Our configuration does not record model or tool inputs and outputs.</p>
-      <p><strong>Demo agent:</strong> the optional model-driven demo agent sends its instructions and conversation to OpenRouter for processing by the selected model. The Stripe test integration sends test payment details to Stripe's test environment.</p>
+      <h2>How long we keep it</h2>
+      <p>Expiry stops use. It does not always delete the record.</p>
+      <p><strong>Invites and sign-in.</strong> An invite works once within 24 hours. Sign-up and sign-in challenges last two minutes. We delete the sign-up challenge on successful registration and the sign-in challenge when submitted for verification. Starting another challenge of the same kind clears expired ones.</p>
+      <p><strong>Sessions.</strong> The session and its cookie last up to 12 hours. Signing out revokes the session and clears the cookie. Removing a passkey revokes it and its linked sessions. Unlinking a companion deletes the link.</p>
+      <p><strong>Requests.</strong> Pending requests last five minutes. The live queue drops completed and expired requests. Automatic rules count usage over the last 24 hours. A passkey approval challenge lasts up to two minutes, or until the accepted live result expires for a required check. It cannot outlast the request.</p>
+      <p><strong>Live checks.</strong> A code lasts up to two minutes, capped by request expiry. Each companion can get three codes for the same request in any two minutes. An accepted result lasts up to 180 seconds. We delete check attempts when we record approval, rejection, redemption or expiry. Every minute and at each new code request, we clear up to 100 leftover attempts for expired or completed requests.</p>
+      <p><strong>History.</strong> Redemption clears the signed receipt token from the request. Expiry alone leaves it there. Receipt records and approval challenges can remain, including the check result hash on a challenge. Your history is kept until you ask us to delete it. This includes those records, unredeemed tokens, requests, decisions, live status summaries and past rules. The same applies to account, invite, agent, passkey and session records.</p>
+      <p><strong>Alerts.</strong> We delete your subscription when you unsubscribe. Signing out also tries to unsubscribe you. We remove missing or expired endpoints when delivery returns 404 or 410. Before sending, we clear subscriptions without an account. On registration we remove subscriptions for revoked accounts and keep only the ten newest subscriptions across the service. Otherwise we keep your subscription until you ask us to delete it.</p>
+      <p><strong>Security.</strong> Sign-up and sign-in share a limit of 20 requests per IP address per 60 seconds at each Cloudflare location. This window does not set a deletion time for logs. Our code sets no retention period for provider logs, traces or other provider copies.</p>
+    </section>
+    <section class="section" id="beta">
+      <h2>Founding Beta signup</h2>
+      <p>For seats and reserves we store a random ID, your email address, a keyed hash of your address, the source tag from your signup link, your queue position and the times you sign up, confirm and leave. We also store keyed hashes of the confirmation and leave tokens, the times of the last mail attempt and last successful send, and any mail error time.</p>
+      <p>We use your email only to confirm your signup and, later, to invite you to the beta. We never sell your address or use or share it for marketing. Cloudflare Email Service delivers the confirmation email from beta@gateweave.com. Unconfirmed signups expire 48 hours after the last confirmation email or, if none was sent, after signup. We delete expired signups in batches hourly and as new signups arrive.</p>
+      <p>When seats and reserves are full, we save only your email address, its keyed hash, the source tag, the signup time and the status "interest". We send no confirmation email. If we add seats, we contact you in signup order. We delete interest entries after 90 days.</p>
+      <p>Signup and confirmation mail are steps you request before joining (Art. 6(1)(b)). We limit abuse to protect the service and your inbox. This is our legitimate interest (Art. 6(1)(f)).</p>
+      <p>When enabled, Cloudflare Turnstile checks your signup using a verification token and your IP address. To limit signups, we separately store the request time and a keyed hash of your IPv4 address or IPv6 network prefix. Each hour and on each signup, we clear entries older than one hour. To limit confirmation mail, we keep a separate per-address mail log with a keyed hash of your address and send times for 8 days. For domains subject to hourly and daily mail limits, this log also includes a keyed hash of the registrable domain.</p>
+      <p>Choose Leave in a beta email to delete your email address. We keep a pseudonymous record with the keyed hash of your address, queue position and signup, confirmation and leave times. To leave the interest list or request deletion, email <a href="mailto:privacy@gateweave.com">privacy@gateweave.com</a>.</p>
+    </section>
+    <section class="section">
+      <h2>Who else processes data</h2>
+      <p><strong>Cloudflare</strong> hosts PulseGate. Workers handle requests, D1 stores records and Durable Objects manage live queues and status updates. Cloudflare Email Service sends beta confirmation mail. Cloudflare Turnstile checks beta signups when enabled.</p>
+      <p><strong>Presage</strong> validates the SmartSpectra SDK key as described above.</p>
+      <p><strong>Browser push services</strong> such as Google, Mozilla, Apple and Microsoft deliver alerts. We store the subscription endpoint and any encryption keys. With keys, the encrypted notice contains the request ID. Otherwise it has no content. We ask the service to try delivery for up to five minutes.</p>
+      <p><strong>Sentry</strong> receives performance traces and error reports when enabled. These can include model and tool names, timings and token counts. We disable recording of model and tool inputs and outputs.</p>
+      <p><strong>OpenRouter</strong> sends the demo conversation to the selected model provider. It can include action details, request IDs and tool results. The agent substitutes a placeholder for the receipt.</p>
+      <p><strong>Stripe</strong> receives the amount in euros, recipient, request and agent IDs and a test payment method after an approved test payment is redeemed, if enabled.</p>
+      <p>Some providers are in the United States. For international transfers we rely on providers’ standard safeguards, such as the EU-US Data Privacy Framework or standard contractual clauses.</p>
     </section>
     <section class="section" id="controller">
       <h2>Who is responsible</h2>
@@ -74,12 +113,22 @@
       <p>You can also complain to the Berlin data protection authority (Berliner Beauftragte für Datenschutz und Informationsfreiheit).</p>
     </section>
     <section class="section">
-      <h2>Not settled yet</h2>
-      <p>Legal bases, how long account and request records are kept, and how you exercise your rights and submit deletion requests are not published yet. They will be set with legal advice before public launch.</p>
+      <h2>Your rights</h2>
+      <p>You can ask to access, correct or delete your data, restrict processing, object to processing or get a portable copy. You can withdraw consent at any time.</p>
+      <p>Email <a href="mailto:privacy@gateweave.com">privacy@gateweave.com</a> and include your approver name. We answer within one month. We may ask you to sign in with your passkey to verify your identity. We will never ask for a password or ID document.</p>
+      <p>You can complain to the Berlin authority named above.</p>
+    </section>
+    <section class="section">
+      <h2>Children</h2>
+      <p>PulseGate is for adults only. Do not use it if you are under 18.</p>
+    </section>
+    <section class="section">
+      <h2>Changes</h2>
+      <p>We last updated this page on 15 December 2026. We will announce changes here and update the date at the top.</p>
     </section>
     <section class="section">
       <h2>Before public launch</h2>
-      <p>A review under GDPR Art. 9 and BIPA and a data protection impact assessment (DPIA) will take place before public launch.</p>
+      <p>Before public launch we will review the live check under GDPR Art. 9 and the Illinois Biometric Information Privacy Act (BIPA). We will also complete a data protection impact assessment (DPIA). We will set a maximum period for every record on this page that has no automatic deletion, delete those records automatically, and update this page.</p>
     </section>
   </main>
   <footer><a href="/">Back to PulseGate</a></footer>

@@ -54,6 +54,9 @@ function runPage(context) {
   for (const id of ["approve", "type-instead", "status", "invite-visibility", "sheet-status"]) {
     node(id).setAttribute ??= domElement().setAttribute;
   }
+  node("recipient-check").hidden = true;
+  node("approve").before = test.mock.fn();
+  node("typed-approve").after = test.mock.fn();
   context.consentText = consentText;
   context.ruleLimits={daily:50000,emails:50};
   document.createElementNS=()=>domElement();
@@ -822,6 +825,7 @@ test("decision bar puts Reject before the filled Approve button", () => {
   const html = readFileSync(new URL("../staging/assets/index.html", import.meta.url), "utf8");
   const bar = html.match(/<div class="action-bar">([\s\S]*?)<\/div>/)[1];
   assert.deepEqual([...bar.matchAll(/id="(approve|reject)"/g)].map(match => match[1]), ["reject", "approve"]);
+  assert.doesNotMatch(readFileSync("web/styles.css", "utf8"), /(?:#reject|\.action-bar)[^{}]*\{[^{}]*\border\s*:/);
   assert.match(bar, /id="approve" class="approve"/);
   assert.match(html, /id="notice" aria-live="polite"/);
   assert.match(html, /id="alert-switch" role="switch"/);
@@ -1250,8 +1254,9 @@ test("live check guidance never names another account on a mismatch", async () =
 
 test("one review orders payment, words, recipient, agent, reason, rule and consequence", async () => {
   const html = readFileSync("staging/assets/index.html", "utf8").split('id="review"')[1].split("</section>")[0];
+  assert.match(html, /<dl id="facts"><\/dl>\s*<strong id="first-payment"/);
   let last = -1;
-  for (const id of ["title", "amount-words", "facts", "first-payment", "requester", "reason", "why", "consequences", "approve"]) {
+  for (const id of ["title", "amount-words", "facts", "first-payment", "recipient-check", "requester", "reason", "why", "consequences", "approve"]) {
     const index = html.indexOf('id="' + id + '"');
     assert.ok(index > last, id);
     last = index;
@@ -1269,6 +1274,168 @@ test("one review orders payment, words, recipient, agent, reason, rule and conse
   const repeat = await mobilePage("#approve=request_0", policyGuide(), { firstPayment: false, args: { amountMinor: 101 } });
   assert.equal(repeat.node("amount-words").textContent, "one euro and one cent");
   assert.equal(repeat.node("first-payment").hidden, true);
+});
+
+const firstPayment = { firstPayment: true, args: { amountMinor: 490000, recipient: "vendor@example.org" } };
+
+for (const key of ["Enter", " "]) {
+  test(`staging ignores ${key.trim() || "Space"} holds without recipient recognition`, async () => {
+    const { node, calls, context } = await mobilePage("#approve=request_0", policyGuide(), firstPayment);
+    const button = node("approve");
+    const timer = context.window.timer;
+    button.disabled = false; // Exercise the gesture guard even if key events reach the button.
+    button.keydown({ type: "keydown", key, preventDefault() {} });
+    assert.equal(context.window.timer, timer);
+    button.keyup({ key });
+    assert.ok(!calls.some(([path]) => path.startsWith("/api/approval/")));
+  });
+}
+
+test("a different first payment requires a fresh acknowledgement", async () => {
+  const payment = { ...firstPayment, tool: "payments.send" };
+  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), payment);
+  const box = node("recognise-recipient");
+  box.checked = true;
+  box.change();
+  assert.equal(node("approve").disabled, false);
+  payment.args = { amountMinor: 490000, recipient: "other@example.org" };
+  payment.summary = "Send €4,900.00 to other@example.org";
+  context.location.hash = "#approve=request_1";
+  await context.window.hashchange();
+  assert.equal(node("title").textContent, payment.summary);
+  assert.equal(node("recipient-check").hidden, false);
+  assert.equal(box.checked, false);
+  assert.equal(node("approve").disabled, true);
+});
+
+test("unticking during the passkey prompt discards the assertion and alerts the user", async () => {
+  const { node, context, calls } = await mobilePage("#approve=request_0", policyGuide(), firstPayment);
+  const prompt = Promise.withResolvers();
+  context.navigator.credentials.get = test.mock.fn(() => prompt.promise);
+  const fetch = context.fetch;
+  context.fetch = async (path, init) => path === "/api/approval/start" ? Response.json({ id: "challenge", options: {} }) : fetch(path, init);
+  const box = node("recognise-recipient");
+  box.checked = true;
+  box.change();
+  const pending = holdApprove(context, node);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.navigator.credentials.get.mock.callCount(), 1);
+  box.checked = false;
+  box.change();
+  prompt.resolve({ toJSON: () => ({}) });
+  await pending;
+  assert.ok(!calls.some(([path]) => path === "/api/approval/finish"));
+  assert.equal(node("status").textContent, "Approval cancelled: confirm you recognise the recipient.");
+  assert.equal(node("status").role, "alert");
+  assert.equal(node("approve").disabled, true);
+});
+
+test("first payment gates both paths, cancels a hold and resets on reopening", async () => {
+  const hash = "#approve=request_0";
+  const { node, context, calls } = await mobilePage(hash, policyGuide(), firstPayment);
+  const box = node("recognise-recipient"), button = node("approve"), toggle = node("type-instead");
+  const check = blocked => {
+    assert.equal(box.checked, !blocked);
+    for (const control of [button, toggle]) {
+      assert.equal(control.disabled, blocked);
+      assert.equal(control["aria-disabled"], String(blocked));
+      assert.equal(control["aria-describedby"], blocked ? "recipient-help" : undefined);
+    }
+  };
+  assert.equal(node("recipient-check").hidden, false);
+  assert.equal(node("recipient-help").hidden, false);
+  assert.equal(node("typed-approve").after.mock.callCount(), 0);
+  check(true);
+  button.disabled = false;
+  button.pointerdown({ button: 0 });
+  assert.ok(!calls.some(([path]) => path === "/api/approval/start"));
+  node("approval-value").focus = test.mock.fn();
+  toggle.click(clickEvent);
+  assert.equal(node("typed-confirm").hidden, true);
+  assert.equal(node("approval-value").focus.mock.callCount(), 0);
+  box.checked = true;
+  box.change();
+  check(false);
+  const fetch = context.fetch;
+  context.fetch = async (path, init) => path === "/api/approval/start" ? Response.json({ id: "challenge", options: {} }) : fetch(path, init);
+  button.pointerdown({ button: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  context.window.timer.callback();
+  assert.equal(button["data-ready"], "true");
+  box.checked = false;
+  box.change();
+  check(true);
+  assert.equal(button["data-holding"], "false");
+  box.checked = true;
+  box.change();
+  button.pointerup({});
+  toggle.click(clickEvent);
+  assert.equal(node("typed-confirm").hidden, false);
+  await context.history.back();
+  context.location.hash = hash;
+  await context.window.hashchange();
+  assert.equal(node("review").hidden, false);
+  check(true);
+});
+
+test("first payment keeps live guidance and opens the existing rejection sheet with Wrong recipient", async () => {
+  const { node } = await mobilePage("#approve=request_0", policyGuide(), { ...firstPayment, requirePresence: true });
+  assert.equal(node("approve")["aria-describedby"], "presence-steps recipient-help");
+  node("wrong-recipient").click();
+  assert.equal(node("reject-sheet").open, true);
+  const selected = node("reject-reasons").children.filter(label => label.children[0].checked);
+  assert.deepEqual(selected.map(label => label.children[1].textContent), ["Wrong recipient"]);
+  assert.ok(selected[0].children[0].focused);
+  node("cancel-reject").click();
+  node("reject").click();
+  assert.ok(node("reject-reasons").children.every(label => !label.children[0].checked));
+  node("cancel-reject").click();
+  node("recognise-recipient").checked = true;
+  node("recognise-recipient").change();
+  assert.equal(node("approve").disabled, true);
+  assert.equal(node("approve")["aria-describedby"], "presence-steps");
+});
+
+test("a small first payment also gates direct passkey approval", async () => {
+  const { node, context, calls } = await mobilePage("#approve=request_0", policyGuide(), {
+    firstPayment: true, args: { amountMinor: 500, recipient: "vendor@example.org" },
+  });
+  assert.equal(node("type-instead").hidden, true);
+  assert.equal(node("approve").disabled, true);
+  await node("approve").click(clickEvent);
+  assert.ok(!calls.some(([path]) => path === "/api/approval/start"));
+  node("recognise-recipient").checked = true;
+  node("recognise-recipient").change();
+  const get = test.mock.fn(() => new Promise(() => {}));
+  context.navigator.credentials.get = get;
+  context.fetch = async (path, init) => {
+    assert.equal(path, "/api/approval/start");
+    assert.deepEqual(JSON.parse(init.body), { credentialId: "registered", proposalId: "request_0" });
+    return Response.json({ id: "challenge", options: {} });
+  };
+  node("approve").click(clickEvent);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(get.mock.callCount(), 1);
+});
+
+test("known recipients, missing recipients and other tools skip recognition", async () => {
+  for (const extra of [{ ...firstPayment, firstPayment: false }, { firstPayment: true, args: { amountMinor: 490000 } },
+    { ...firstPayment, tool: "payments.refund" }]) {
+    const { node, context } = await mobilePage("#approve=request_0", policyGuide(), extra);
+    assert.equal(node("recipient-check").hidden, true);
+    assert.equal(node("recipient-help").hidden, true);
+    assert.equal(node("approve").disabled, false);
+    assert.equal(node("approve").before.mock.callCount(), 0);
+    node("type-instead").click(clickEvent);
+    assert.equal(node("typed-confirm").hidden, false);
+    node("use-hold").click();
+    context.fetch = async () => Response.json({ id: "challenge", options: {} });
+    const get = test.mock.fn(() => new Promise(() => {}));
+    context.navigator.credentials.get = get;
+    void holdApprove(context, node);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(get.mock.callCount(), 1);
+  }
 });
 
 test("deletion needs an exact target and a continuous hold, with a reduced-motion countdown", async () => {

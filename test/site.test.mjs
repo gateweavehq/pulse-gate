@@ -11,13 +11,13 @@ const read = (file, output = site) => readFileSync(new URL(file, output), "utf8"
 execFileSync(process.execPath, ["scripts/build-site.cjs"], { cwd: new URL("../", import.meta.url) });
 
 for (const [host, output, required] of [
-  ["marketing", site, ["example.js", "logo-wordmark.svg"]],
-  ["staging", staging, ["app.js", "sw.js", "staging/sw.js"]],
+  ["marketing", site, ["example.js", "logo-wordmark.svg", "fonts/inter-LICENSE.txt", "fonts/plus-jakarta-sans-LICENSE.txt"]],
+  ["staging", staging, ["app.js", "sw.js", "staging/sw.js", "fonts/dm-sans.woff2",
+    "fonts/fraunces.woff2", "fonts/dm-sans-LICENSE.txt", "fonts/fraunces-LICENSE.txt"]],
 ]) {
   test(host + " root page and its assets are present in the deployment", () => {
     const files = readdirSync(output, { recursive: true }).map(name => String(name).replaceAll("\\", "/"));
-    for (const file of [...required, "index.html", "styles.css", "logo-light.svg", "fonts/dm-sans.woff2",
-      "fonts/fraunces.woff2", "fonts/dm-sans-LICENSE.txt", "fonts/fraunces-LICENSE.txt", "_headers"]) {
+    for (const file of [...required, "index.html", "styles.css", "logo-light.svg", "_headers"]) {
       assert.ok(files.includes(file), file);
     }
     for (const page of host === "marketing" ? ["index.html", "privacy.html"] : ["index.html"]) {
@@ -33,7 +33,7 @@ for (const [host, output, required] of [
         assert.equal(script[2].trim(), "");
       }
       for (const [, asset] of html.matchAll(/(?:href|src)="\/([^"]+)"/g)) {
-        assert.ok(files.includes(host === "marketing" && asset === "privacy" ? "privacy.html" : asset), asset);
+        assert.ok(files.includes(host === "marketing" && (asset === "privacy" || asset === "beta") ? asset + ".html" : asset), asset);
       }
     }
   });
@@ -97,15 +97,15 @@ test("marketing status lists features without dates, test counts, release or pri
   assert.doesNotMatch(html, /available now|launched|general availability|pricing|\$|€\/month/i);
 });
 
-test("design partner links appear once in the hero and once at the end", () => {
+test("the hero leads to the beta and design partner links appear in the hero and at the end", () => {
   const html = read("index.html");
   const hero = html.match(/<div class="hero">([\s\S]*?)<\/div>/)[1];
   const closing = html.match(/<div class="closing">([\s\S]*?)<\/div>\s*<\/main>/)[1];
   const url = "https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&labels=design-partner";
   assert.equal(html.match(/class="[^"]*\bprimary\b[^"]*"/g).length, 2);
-  for (const section of [hero, closing]) {
-    assert.ok(section.replaceAll("&amp;", "&").includes('<a class="primary" href="' + url + '">Become a design partner <span'));
-  }
+  assert.ok(hero.includes('<a class="primary" href="/beta">Join the Founding Beta<small>'));
+  assert.ok(hero.replaceAll("&amp;", "&").includes('<a href="' + url + '">Become a design partner <span'));
+  assert.ok(closing.replaceAll("&amp;", "&").includes('<a class="primary" href="' + url + '">Become a design partner <span'));
 });
 
 test("marketing build includes privacy routing and crawl files", () => {
@@ -114,7 +114,7 @@ test("marketing build includes privacy routing and crawl files", () => {
   assert.ok(!readdirSync(site).includes("_redirects"));
   assert.match(read("robots.txt"), /^Sitemap: https:\/\/pulse\.gateweave\.com\/sitemap\.xml$/m);
   const urls = [...read("sitemap.xml").matchAll(/<loc>(.*?)<\/loc>/g)].map(match => match[1]);
-  assert.deepEqual(urls.sort(), ["https://pulse.gateweave.com/", "https://pulse.gateweave.com/privacy"]);
+  assert.deepEqual(urls.sort(), ["https://pulse.gateweave.com/", "https://pulse.gateweave.com/beta", "https://pulse.gateweave.com/privacy"]);
 });
 
 test("marketing pages describe and identify the application without commercial claims", () => {
@@ -157,7 +157,7 @@ test("browser consent qualifies Presage traffic and privacy descriptions disting
 test("privacy separates live check validity from receipt expiry", () => {
   const html = read("privacy.html");
   assert.match(html, /accepted live check result[^.]*single-use[^.]*180 seconds/i);
-  assert.match(html, /approval receipt is separate. It expires 120 seconds/i);
+  assert.match(html, /approval receipt is separate\. It expires at most 120 seconds/i);
   assert.match(html, /consent before opening the camera every time.*Cancel leaves the request pending/);
   assert.match(html, /contacts Presage to validate its API key/);
   assert.match(html, /completed step names and timing[^.]*\. It also sends[^.]*the pass or fail result of the check/);
@@ -170,6 +170,7 @@ function example() {
     nodes.set(id, {
       hidden: /\shidden\b/.test(tag), focus() {},
       setAttribute(name, value) { this[name] = value; },
+      removeAttribute(name) { delete this[name]; },
       addEventListener(type, handler) { this[type] = handler; },
     });
   }
@@ -188,6 +189,104 @@ function example() {
   return { node, clock };
 }
 
+function recognise(node, checked) {
+  node("recognise-recipient").checked = checked;
+  node("recognise-recipient").change();
+}
+
+test("both reviews label the first-payment choice and explain disabled approval", () => {
+  for (const output of [site, staging]) {
+    const html = read("index.html", output);
+    assert.match(read("styles.css", output), /#review:has\(#recognise-recipient:checked\) #recipient-help \{ visibility: hidden;/);
+    assert.match(html, /id="first-payment"[^>]*>[^<]+<\/strong>\s*(?:<div id="review" hidden>\s*)?<div id="recipient-check" hidden>/);
+    assert.match(html, /<label for="recognise-recipient"><input id="recognise-recipient" type="checkbox"[^>]*>I recognise this recipient and expected this payment<\/label>\s*<button id="wrong-recipient"[^>]*>I don't recognise them</);
+    assert.match(html, /id="recipient-help" hidden>Confirm you recognise the recipient to approve\.</);
+  }
+});
+
+test("homepage places the warning immediately after the payment recipient", () => {
+  assert.match(read("index.html"), /id="request-title"[^>]*>[^<]*<span>to vendor@gateweave\.com<\/span><\/h2>\s*<strong id="first-payment"/);
+});
+
+for (const key of ["Enter", " "]) {
+  test(`homepage ignores ${key.trim() || "Space"} holds without recipient recognition`, () => {
+    const { node, clock } = example();
+    node("review-payment").click();
+    const button = node("approve");
+    button.disabled = false; // Exercise the gesture guard even if key events reach the button.
+    button.keydown({ type: "keydown", key, preventDefault() {} });
+    assert.equal(clock.delay, undefined);
+    button.keyup({ key });
+    assert.equal(node("receipt").hidden, true);
+  });
+}
+
+test("homepage requires recognition for both paths and cancels a hold or typed approval on uncheck", () => {
+  const { node, clock } = example();
+  const button = node("approve"), toggle = node("type-instead");
+  const check = blocked => {
+    for (const control of [button, toggle]) {
+      assert.equal(control.disabled, blocked);
+      assert.equal(control["aria-disabled"], String(blocked));
+      assert.equal(control["aria-describedby"], blocked ? "recipient-help" : undefined);
+    }
+  };
+  node("review-payment").click();
+  assert.equal(node("recipient-check").hidden, false);
+  assert.equal(node("recognise-recipient").checked, false);
+  assert.equal(node("recipient-help").hidden, false);
+  check(true);
+  button.disabled = false; // Exercise the hold guard independently of native disabled handling.
+  button.pointerdown({ button: 0 });
+  assert.equal(clock.delay, undefined);
+  node("approval-value").focus = test.mock.fn();
+  toggle.click({ preventDefault() {} });
+  assert.equal(node("typed-confirm").hidden, true);
+  assert.equal(node("approval-value").focus.mock.callCount(), 0);
+  recognise(node, true);
+  check(false);
+  button.pointerdown({ button: 0 });
+  assert.equal(button["data-holding"], "true");
+  recognise(node, false);
+  check(true);
+  assert.equal(button["data-holding"], "false");
+  recognise(node, true);
+  clock.complete();
+  button.pointerup({});
+  assert.equal(node("receipt").hidden, true);
+  toggle.click({ preventDefault() {} });
+  node("approval-value").value = "4900";
+  node("approval-value").input();
+  assert.equal(node("typed-approve").disabled, false);
+  recognise(node, false);
+  assert.equal(node("typed-confirm").hidden, true);
+  assert.equal(node("typed-approve").disabled, true);
+  node("typed-approve").click();
+  assert.equal(node("receipt").hidden, true);
+});
+
+test("homepage wrong recipient rejection is terminal and reset clears recognition", () => {
+  const { node } = example();
+  node("review-payment").click();
+  node("wrong-recipient").click();
+  const result = "Rejected. Wrong recipient. The agent receives no receipt.";
+  assert.equal(node("state").textContent, result);
+  node("review-payment").click();
+  node("reject").click();
+  assert.equal(node("state").textContent, result);
+  assert.equal(node("receipt").hidden, true);
+  assert.equal(node("review").hidden, true);
+  assert.equal(node("reset").hidden, false);
+  node("reset").click();
+  node("review-payment").click();
+  recognise(node, true);
+  node("reject").click();
+  node("reset").click();
+  assert.equal(node("recognise-recipient").checked, false);
+  node("review-payment").click();
+  assert.equal(node("approve").disabled, true);
+});
+
 test("homepage shows the first-recipient warning and requires review and a 1.5 second hold", () => {
   const html = read("index.html");
   assert.match(html, /Send €4,900.00 .*to vendor@gateweave.com/);
@@ -200,6 +299,7 @@ test("homepage shows the first-recipient warning and requires review and a 1.5 s
   approve.pointerdown({ button: 0 });
   assert.equal(clock.delay, undefined);
   node("review-payment").click();
+  recognise(node, true);
   assert.equal(node("review").hidden, false);
   assert.equal(approve.hidden, false);
   approve.click({ preventDefault() {} });
@@ -220,6 +320,7 @@ test("homepage locks both decisions until Reset example", () => {
   assert.match(read("index.html"), /id="reset"[^>]*>Reset example/);
   const { node, clock } = example();
   node("review-payment").click();
+  recognise(node, true);
   node("approve").pointerdown({ button: 0 });
   clock.complete();
   node("approve").pointerup({});
@@ -250,6 +351,7 @@ test("homepage example shows a simulated receipt and refuses reuse", () => {
   assert.match(html, /id="state" role="status"/);
   const { node, clock } = example();
   node("review-payment").click();
+  recognise(node, true);
   // A release arriving before the overdue timer runs must still expire.
   node("approve").pointerdown({ button: 0 });
   clock.complete();
@@ -372,6 +474,7 @@ test("both builds label typed confirmation and announce cancellations politely",
 test("homepage accepts only the displayed payment digits for a simulated receipt", () => {
   const { node } = example();
   node("review-payment").click();
+  recognise(node, true);
   assert.equal(node("type-instead").textContent, "Can't hold? Type the amount instead");
   node("type-instead").click({ preventDefault() {} });
   for (const value of ["49", "490000", "4900"]) {
@@ -391,4 +494,54 @@ test("only the mobile approval bar sticks to the safe bottom edge", () => {
     /@media \(max-width: 600px\)\s*\{\s*\.approve-app \.action-bar\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0[^}]*safe-area-inset-bottom/,
   );
   assert.equal(css.match(/\.action-bar\s*\{[^}]*position:\s*sticky/g)?.length, 1);
+});
+
+test("public fonts are pinned, local, preloaded and limited to six Latin WOFF2 files", () => {
+  const { devDependencies } = JSON.parse(readFileSync("package.json", "utf8"));
+  for (const pkg of ["@fontsource-variable/inter", "@fontsource/plus-jakarta-sans"]) assert.equal(devDependencies[pkg], "5.3.0");
+  const fonts = ["latin", "latin-ext"].flatMap(subset => [
+    `inter-${subset}-wght-normal.woff2`, `plus-jakarta-sans-${subset}-800-normal.woff2`, `plus-jakarta-sans-${subset}-700-normal.woff2`,
+  ]);
+  const css = read("styles.css");
+  assert.deepEqual(readdirSync(new URL("fonts/", site)).filter(name => !name.endsWith(".txt")).sort(), [...fonts].sort());
+  const faces = css.match(/@font-face\s*\{[^}]+\}/g);
+  assert.equal(faces.length, 6);
+  for (const name of fonts) {
+    assert.equal(read(name, new URL("fonts/", site)).slice(0, 4), "wOF2");
+    const face = faces.find(rule => rule.includes(`url("/fonts/${name}")`));
+    assert.match(face, /font-display: swap/);
+    assert.ok(face.includes("font-weight: " + (name.includes("inter") ? "100 900" : name.includes("800") ? "800" : "700")));
+  }
+  for (const dir of [new URL("../web/", import.meta.url), site]) {
+    for (const file of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile()) continue;
+      const text = readFileSync(file.parentPath + "/" + file.name, "utf8");
+      assert.doesNotMatch(text, /fonts\.(googleapis|gstatic|google)\.com/i);
+      if (!file.name.endsWith(".html")) continue;
+      assert.doesNotMatch(text, /[\u2013\u2014]/);
+      const links = text.match(/<link rel="preload"[^>]+as="font"[^>]+crossorigin>/g);
+      assert.equal(links.length, 2);
+      for (const font of fonts.slice(0, 2)) assert.ok(links.some(link => link.includes("/fonts/" + font)));
+    }
+  }
+});
+
+test("public type, touch targets and muted text in both themes", () => {
+  const css = read("styles.css").split("/* Marketing only */")[1];
+  for (const rule of ["--body-font: Inter", '--heading-font: "Plus Jakarta Sans"', "font-size: 18px", "line-height: 1.6",
+    "(width < 420px) { body { font-size: 17px", "clamp(32px, 6vw, 44px)", "clamp(26px, 4vw, 33px)",
+    "h3 { font-size: 20px; font-weight: 700", "max-width: 62ch; text-align: left", "font-variant-numeric: tabular-nums",
+    "#recipient-check label { min-height: 44px", ".actions a { min-height: 52px", ".primary { min-height: 56px"]) assert.ok(css.includes(rule), rule);
+  const luminance = hex => hex.match(/../g).reduce((sum, pair, i) => {
+    const c = parseInt(pair, 16) / 255;
+    return sum + [0.2126, 0.7152, 0.0722][i] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const [light, dark] = css.split("@media (prefers-color-scheme: dark)");
+  assert.match(read("styles.css"), /--paper: #f7f5f1/);
+  assert.match(light, /--muted: #3f4a43/);
+  for (const [theme, paper] of [[light, "f7f5f1"], [dark, dark.match(/--paper: #([\da-f]+)/)[1]]]) {
+    const a = luminance(paper);
+    const b = luminance(theme.match(/--muted: #([\da-f]+)/)[1]);
+    assert.ok((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 7);
+  }
 });
