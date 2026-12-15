@@ -1407,7 +1407,8 @@ a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px
 .primary { min-height: 56px; background: var(--ink); color: white; padding: 13px 20px; border-radius: 8px; }
 .marketing .primary { flex-wrap: wrap; justify-content: center; gap: 0 6px; }
 .primary small { flex-basis: 100%; text-align: center; font-weight: 400; }
-.actions a:not(.primary) small { font-weight: 400; color: var(--muted); }
+.actions a:not(.primary):has(small) { flex-wrap: wrap; }
+.actions a:not(.primary) small { flex-basis: 100%; font-weight: 400; color: var(--muted); }
 .primary:hover { background: #165c38; }
 .request { margin-top: 28px; background: #fffcf6; border-color: #d6cdbc; box-shadow: 0 10px 28px #4632130a; }
 .caption, #state, footer { font-size: .95rem; }
