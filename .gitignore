@@ -6,3 +6,6 @@ dist/
 
 /site/
 /site-staging/
+
+/.local-demo/
+/.wrangler/

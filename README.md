@@ -10,6 +10,51 @@ atomically and signs a short-lived receipt that the executor can redeem only
 once. Staging requires a live check using SmartSpectra for selected proposals.
 The Electron companion defaults to mock mode. Simulation cannot satisfy a required check.
 
+## Judge quickstart (one computer, real camera)
+
+Use Windows x64 for the SmartSpectra native runtime, Node 22.12+, a webcam,
+a passkey-capable browser and a SmartSpectra API key. In the repo root, put
+`SMARTSPECTRA_API_KEY=your-key` in `.env`. Setup preserves it and replaces
+the companion key and staging URL with local values. Use fresh PowerShell
+terminals without exported PulseGate settings.
+
+**Terminal 1** installs the dependencies and starts the local Worker.
+Setup uses npx to fetch Wrangler and applies migrations only to local D1.
+
+```powershell
+npm ci --include=optional
+npm exec -- install-electron
+node scripts/local-demo.mjs
+npm run dev:local
+```
+
+Once the Worker is ready, open the private invite printed by setup.
+Register a passkey on `http://localhost:8787` and keep that browser signed in.
+
+**Terminal 2** links the companion to your passkey account and launches it.
+
+```powershell
+node scripts/local-demo.mjs --link
+npm start
+```
+
+**Terminal 3** proposes a simulated €4,900 payment. No money moves.
+
+```powershell
+$env:PULSEGATE_STAGING_URL='http://localhost:8787'
+node demo-agent.mjs --staging --key-file .local-demo/executor.key --amount 4900 --to vendor@gateweave.com
+```
+
+Review the payment in the companion, select **Use real camera measurement**
+and choose **Start check**. The camera opens only after you consent with
+**Continue**. Follow the prompts to check for a live presence signal.
+Video stays on the computer. After an accepted check, open the approval
+page in the same browser and approve with your passkey. Terminal 3 should
+print `Simulated payment redeemed.` Mock mode needs no API key and cannot
+satisfy this payment’s live check.
+
+To start over, stop the Worker, save any needed `.env` backups elsewhere, then delete `.local-demo/` and `staging/.wrangler/state`.
+
 ## Status
 
 The public Worker ([worker/index.ts](worker/index.ts)) still returns HTTP 503
