@@ -38,7 +38,13 @@ Cloudflare hosts PulseGate on Workers, D1 and Durable Objects. Expiry alone does
 - The same retention applies to accounts, agent and invite records, passkey IDs, public keys, labels, counters and session records including token hashes, browser labels and activity times. We never receive your passkey’s private key.
 - Sign-up and sign-in share 20 requests per IP per 60 seconds per Cloudflare location. Our code specifies no deletion period for provider logs, traces or other provider copies.
 
+## Founding Beta signup
+
+For seats and reserves we store a random ID, email, keyed hashes of the address and link tokens, source tag, queue position and signup, confirmation and mail times, including attempts and errors. Cloudflare Email Service sends confirmation mail from beta@gateweave.com. Unconfirmed entries expire 48 hours after the last send or, without a send, after signup. The Leave link deletes the address. We retain its keyed hash, position and signup, confirmation and leave times. For the interest list we keep only email, its keyed hash, source tag, signup time and interest status for 90 days. We send no confirmation mail. To leave or request deletion, email privacy@gateweave.com. Signup and confirmation are steps you request before joining (Art. 6(1)(b)). We limit abuse in our legitimate interest (Art. 6(1)(f)). Turnstile checks your IP address and token when enabled. We keep request times and keyed IP or network prefix hashes for one hour, and send times and keyed address and capped domain hashes for 8 days.
+
 ## Other providers
+
+- Cloudflare Email Service sends beta confirmation mail. Cloudflare Turnstile checks beta signups when enabled.
 
 - Google, Mozilla, Apple or Microsoft deliver browser alerts. We store endpoints and any encryption keys. With keys we encrypt the request ID. Otherwise the notice is empty. Delivery time is capped at five minutes.
 - Unsubscribing deletes the subscription. Sign-out tries to unsubscribe. Delivery removes missing or expired endpoints (404 or 410) and clears unlinked subscriptions before sending. Registration clears revoked accounts’ subscriptions and keeps the ten newest across the service. Otherwise we keep the subscription until you ask us to delete it.

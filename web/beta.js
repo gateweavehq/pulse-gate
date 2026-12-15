@@ -8,27 +8,28 @@ const error = document.querySelector("#error");
 const counter = document.querySelector("#seats");
 const notice = document.querySelector("#notice");
 
-if (params.has("confirmed")) {
-  if (params.get("confirmed") === "1") {
-    const rank = params.get("n");
-    notice.textContent = /^[1-9][0-9]*$/.test(rank)
-      ? `Email confirmed. You're number ${rank} in line.`
-      : "Email confirmed. You're on the list.";
-    if (params.get("seat") === "0") {
-      notice.textContent += " All founding seats are taken right now, so you are on the waitlist. If a seat frees up, you move up.";
-    }
-    document.querySelector("#signup").hidden = true;
-  } else {
-    notice.textContent = "This confirmation link is not valid or has expired. Sign up again to get a new one.";
-  }
-} else if (params.has("left")) {
-  notice.textContent = params.get("left") === "1"
-    ? "You have left the beta list. Your email address is deleted."
-    : "This leave link is not valid. Email us and we will remove you.";
-}
-if (notice.textContent) {
+function showNotice(title, message) {
+  notice.querySelector("h2").textContent = title;
+  notice.querySelector("p").textContent = message;
   notice.hidden = false;
   notice.focus();
+}
+
+if (params.has("confirmed")) {
+  if (params.get("confirmed") === "1") {
+    document.querySelector("#signup").hidden = true;
+    showNotice("Email confirmed", params.get("seat") === "0"
+      ? "You're on the reserve list."
+      : "You're on the list for a founding seat.");
+  } else {
+    showNotice("This confirmation link is not valid or has expired.", "Sign up again to get a new one.");
+  }
+} else if (params.has("left")) {
+  if (params.get("left") === "1") {
+    showNotice("You have left the beta list.", "Your email address is deleted.");
+  } else {
+    showNotice("This leave link is not valid.", "Email privacy@gateweave.com and we will remove you.");
+  }
 }
 
 let widget;
@@ -69,11 +70,20 @@ async function showSeats() {
   try {
     const response = await fetch("/api/beta/stats");
     if (!response.ok) throw new Error();
-    const { taken, seats, full, challenge } = await response.json();
-    counter.textContent = full
-      ? `All ${seats} founding seats are taken. Join the waitlist.`
-      : `${taken} of ${seats} founding seats taken`;
-    if (full) button.textContent = "Join the waitlist";
+    const { taken, seats, reserves, seatsFull, reservesFull, challenge } = await response.json();
+    document.querySelector("#cohort").textContent = seats;
+    document.querySelector("#seat-limit").textContent = seats;
+    document.querySelector("#reserve-limit").textContent = reserves;
+    if (reservesFull) {
+      counter.textContent = "Seats and reserves are full.";
+      button.textContent = "Join the interest list";
+      document.querySelector("#mail-info").textContent = "No confirmation email. We delete your email after 90 days.";
+    } else if (seatsFull) {
+      counter.textContent = `All ${seats} founding seats are taken. There are ${reserves} reserve places.`;
+      button.textContent = "Join the reserve list";
+    } else {
+      counter.textContent = `${taken} of ${seats} founding seats taken`;
+    }
     if (challenge && !document.querySelector("#signup").hidden) {
       renderChallenge(challenge.sitekey);
       return;
@@ -120,6 +130,9 @@ form.addEventListener("submit", async event => {
         : "Verification failed. Please try again.";
     } else if (result.error === "rate_limited") {
       showError("Too many signups. Try again in an hour.");
+    } else if (response.ok && result.ok && result.interest) {
+      document.querySelector("#signup").hidden = true;
+      showNotice("Interest list", "Seats and reserves are full. We saved your email. If we add seats, we will write to you first, in signup order. If not, we delete it after 90 days.");
     } else if (result.mailed === false) {
       showError("We could not send the confirmation email right now. Try again in a few minutes.");
     } else if (response.ok && result.ok) {

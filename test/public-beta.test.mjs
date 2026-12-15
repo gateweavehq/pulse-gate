@@ -13,11 +13,16 @@ const hash = value => createHmac("sha256", secret).update(value).digest("hex");
 const ip = "192.0.2.17";
 const address = "user@example.org";
 
+function signupResult(mailed = true, seats = 200, seatsFull = false, reservesFull = false, reserves = 50) {
+  return { ok: true, seats, reserves, seatsFull, reservesFull, interest: reservesFull, mailed };
+}
+
 function setup(t, host = origin) {
   const messages = [];
   const sql = new DatabaseSync(":memory:");
   t.after(() => sql.close());
   sql.exec(read("migrations-public/0001_beta_signups.sql"));
+  sql.exec(read("migrations-public/0002_beta_interest.sql"));
   const env = {
     BETA_HASH_KEY: secret,
     EMAIL: { async send(message) { messages.push(message); return { messageId: "sent" }; } },
@@ -65,7 +70,7 @@ function setup(t, host = origin) {
     }
     const result = JSON.parse(body);
     if (path === "signup" && status === 200) {
-      assert.deepEqual(Object.keys(result).sort(), ["mailed", "ok", "waitlist"]);
+      assert.deepEqual(Object.keys(result).sort(), ["interest", "mailed", "ok", "reserves", "reservesFull", "seats", "seatsFull"]);
     }
     return result;
   }
@@ -88,7 +93,7 @@ test("signup allocates consecutive positions, stores keyed hashes and stays unco
   const now = Date.now();
   const results = await Promise.all([address, "b@ex.org"].map(email => signup(email)));
   assert.deepEqual(results, [
-    { ok: true, waitlist: false, mailed: true }, { ok: true, waitlist: false, mailed: true },
+    signupResult(), signupResult(),
   ]);
   const [a, b] = rows();
   assert.deepEqual([a.position, b.position], [1, 2]);
@@ -104,7 +109,7 @@ test("signup allocates consecutive positions, stores keyed hashes and stays unco
   }
   assert.ok(!JSON.stringify([rows(), sql.prepare("SELECT * FROM beta_rate_events").all()]).includes(ip));
   assert.equal(sql.prepare("SELECT ip_hash FROM beta_rate_events").get().ip_hash, hash(ip));
-  assert.deepEqual(await call("stats", 200), { seats: 200, taken: 0, full: false, challenge: null });
+  assert.deepEqual(await call("stats", 200), { seats: 200, taken: 2, reserves: 50, seatsFull: false, reservesFull: false, challenge: null });
 });
 
 test("duplicate normalized address keeps its position and original source", async t => {
@@ -137,7 +142,7 @@ test("honeypot returns fake success with only rate events", async t => {
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM beta_rate_events").get().n, 1);
   assert.deepEqual(fake, await signup());
   await call(link("confirm"), 303);
-  assert.deepEqual(await signup(address, 200, trap), { ok: true, waitlist: true, mailed: true });
+  assert.deepEqual(await signup(address, 200, trap), signupResult(true, 1, true));
   assert.equal(messages.length, 1);
   assert.equal(rows().length, 1);
 });
@@ -163,20 +168,24 @@ test("five signups per IP per rolling hour, including duplicate attempts", async
   assert.equal(rows().length, 7);
 });
 
-test("seat 200 fills the beta and 201 joins the waitlist", async t => {
-  const { signup, call, env, link } = setup(t);
-  env.BETA_MAIL_HOURLY = 201;
-  env.BETA_MAIL_DOMAIN_HOURLY = 201;
-  for (let i = 1; i <= 200; i++) {
-    const result = await signup(i + address, 200, {}, { "CF-Connecting-IP": "192.0.2." + i });
-    assert.equal(result.waitlist, false);
-    assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1&n=" + i);
+test("200 seats, 201 through 250 reserves, then interest without mail or queue numbers", async t => {
+  const { signup, call, env, link, messages, rows, sql } = setup(t);
+  env.BETA_MAIL_HOURLY = 300;
+  for (let i = 1; i <= 250; i++) {
+    const result = await signup(i + "@gmail.com", 200, {}, { "CF-Connecting-IP": "192.0.2." + i });
+    assert.deepEqual(result, signupResult(true, 200, i > 200));
+    assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=" + Number(i <= 200));
+    if ([200, 201, 250].includes(i)) {
+      assert.deepEqual(await call("stats", 200), {
+        seats: 200, reserves: 50, taken: 200, seatsFull: true, reservesFull: i === 250, challenge: null,
+      });
+    }
   }
-  const full = { seats: 200, taken: 200, full: true, challenge: null };
-  assert.deepEqual(await call("stats", 200), full);
-  assert.deepEqual(await signup(), { ok: true, waitlist: true, mailed: true });
-  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=0&n=201");
-  assert.deepEqual(await call("stats", 200), full);
+  assert.deepEqual(await signup(), signupResult(false, 200, true, true));
+  assert.equal(rows().length, 250);
+  assert.equal(messages.length, 250);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM beta_mail_log").get().n, 250);
+  assert.equal(sql.prepare("SELECT email FROM beta_interest").get().email, address);
 });
 
 test("leave checks a real signup token, clears personal data, excludes departures and allows rejoining", async t => {
@@ -200,10 +209,10 @@ test("leave checks a real signup token, clears personal data, excludes departure
   assert.equal(left.created_at, before.created_at);
   assert.ok(left.left_at >= before.created_at);
   for (const field of ["src", "id", "mail_sent_at", "mail_attempt_at", "mail_error_at", "confirm_token_hash", "leave_token_hash"]) assert.equal(left[field], null);
-  assert.deepEqual(await call("stats", 200), { seats: 1, taken: 0, full: false, challenge: null });
+  assert.deepEqual(await call("stats", 200), { seats: 1, taken: 0, reserves: 50, seatsFull: false, reservesFull: false, challenge: null });
   assert.equal(await call(confirm, 303), origin + "/beta?confirmed=0");
-  assert.deepEqual(await signup(), { ok: true, waitlist: false, mailed: true });
-  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1&n=1");
+  assert.deepEqual(await signup(), signupResult(true, 1));
+  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1");
   assert.equal(rows().length, 2);
   for (let i = 0; i < 3; i++) await signup(i + address);
   await signup("last" + address, 429);
@@ -230,26 +239,33 @@ test("source allowlist, absent and unknown values", async t => {
 test("public assets, copy, form accessibility, privacy and deployment", () => {
   const html = read("web/beta.html");
   for (const text of [
-    "PulseGate Founding Beta", "We onboard the first 200 approvers by hand, in small waves, so every report gets an answer.",
+    "PulseGate Founding Beta", "We onboard the first <span id=\"cohort\">200</span> approvers by hand, in small waves, so every report gets an answer.",
     "Pricing will be announced before the beta opens. Nothing is charged during the beta.",
-    "Email only. No camera at signup and no biometric data. We send a confirmation email; you can leave with one click at any time.",
+    "Signup needs only an email address. No camera is needed here.",
     '<label for="email">Email</label>', 'role="alert"', 'href="/privacy#beta"', 'type="submit">Request a seat</button>',
-    "Check your inbox and confirm your email. Your place in line appears after you confirm.", 'href="/#request-title"', "Try the example on this site",
+    "Check your inbox and confirm your email.", 'href="/#request-title"', "Try the example on this site",
     "<h1>PulseGate <span>Founding Beta</span></h1>", "An AI agent asks", "phone or computer",
-    "what runs automatically and what always asks", "optional on-device", "live presence signal", "History", "Single-use signed receipts", 'src="/beta.js"',
+    "what runs automatically and what always asks", "You need a seat to join the beta.", "single-use invite link, set up a passkey, then complete a live camera check",
+    "Presage SmartSpectra SDK", "desktop companion on your computer", "QR code with your phone",
+    "If a seat is not taken up, it goes to the first person on the reserve list.", "live presence signal", "History", "Single-use signed receipts", 'src="/beta.js"',
   ]) assert.ok(html.includes(text), text);
   assert.match(html, /<input id="email"[^>]*type="email" autocomplete="email" required/);
   assert.match(html, /class="sr-only" name="pg_extra" tabindex="-1" autocomplete="off" aria-hidden="true"/);
-  assert.doesNotMatch(html + read("web/beta.js"), /\u2014|price lock/i);
+  assert.doesNotMatch(html + read("web/beta.js"), /[\u2013\u2014]|price lock|optional|medical|place in line/i);
   assert.match(read("web/sitemap.xml"), /<loc>https:\/\/pulse\.gateweave\.com\/beta<\/loc>/);
   const privacy = read("web/privacy.html").split('id="beta"')[1]?.split("</section>")[0];
   for (const text of ["source tag", "queue position", "confirm and leave", "only to confirm", "to invite", "pseudonymous", "48 hours", "random ID", "Cloudflare Email Service", "per-address mail log", "keyed hash of your address and send times for 8 days", "confirmation and leave tokens", "mail error time", "never sell", "marketing",
-    "Leave", "delete your email address", "hash of your address", "mailto:support@gateweave.com"]) {
+    "Leave", "delete your email address", "hash of your address", "mailto:privacy@gateweave.com", "90 days", "beta@gateweave.com", "Art. 6(1)(b)", "Art. 6(1)(f)"]) {
     assert.ok(privacy?.includes(text), text);
   }
   assert.doesNotMatch(privacy, /seat flag/);
-  assert.match(read("web/privacy.html"), /For privacy questions or deletion requests, email <a href="mailto:support@gateweave.com"/);
-  assert.doesNotMatch(read("web/privacy.html"), /non-identifying|a privacy contact,|@type": "Organization"/);
+  for (const doc of [read("web/privacy.html"), read("PRIVACY.md")]) {
+    const section = doc.split("Founding Beta signup")[1].split(/<\/section>|## Other providers/)[0];
+    for (const term of ["interest", "90 days", "48 hours", "8 days", "Turnstile", "Leave", "privacy@gateweave.com",
+      "Art. 6(1)(b)", "Art. 6(1)(f)", "beta@gateweave.com", "Cloudflare Email Service"]) assert.ok(section.includes(term), term);
+    assert.doesNotMatch(section, /support@gateweave/);
+    assert.match(doc.split(/Who else processes data|## Other providers/)[1], /Cloudflare Email Service.*Cloudflare Turnstile/);
+  }
   const deploy = read("README.md").split("## Founding Beta signup")[1];
   for (const text of ["Turnstile", "site/", "ignored", "beta@gateweave.com", "d1 create", "migrations-public", "secret put BETA_HASH_KEY",
     "sending domain in Cloudflare Email Service", "wrangler deploy"]) assert.ok(deploy.includes(text), text);
@@ -262,7 +278,10 @@ test("public assets, copy, form accessibility, privacy and deployment", () => {
   assert.match(read("package.json"), /tsc [^"]*worker\/public.mts/);
   assert.doesNotMatch(read("web/styles.css"), /@media \(prefers-color-scheme: dark\)\s*\{\s*\.beta/);
   assert.ok(html.includes("<noscript>Signing up needs JavaScript. You can also email support@gateweave.com with the subject 'PulseGate beta'.</noscript>"));
-  assert.ok(html.includes('<h2 id="notice" tabindex="-1"'));
+  assert.match(html, /<div id="notice" tabindex="-1" hidden>\s*<h2><\/h2>\s*<p><\/p>/);
+  assert.match(read("web/styles.css"), /#notice:focus .*outline: 2px solid var\(--brand\); outline-offset: 2px/);
+  assert.equal(config.vars.BETA_RESERVES, 50);
+  assert.equal(config.vars.BETA_DOMAIN_DAILY, 30);
   assert.doesNotMatch(read("web/beta.js"), /result\.position/);
   assert.equal(config.name, "pulse-gate-demo");
   assert.equal(config.assets.directory, "./site");
@@ -275,9 +294,10 @@ test("public assets, copy, form accessibility, privacy and deployment", () => {
   assert.equal(config.d1_databases[0].migrations_dir, "migrations-public");
 });
 
-test("page handles stats, waitlist, leave, errors, editing and inline success", async () => {
+test("page handles stats, reserves, leave, errors, editing and inline success", async () => {
   for (const source of [...sources, null, "spam", ""]) {
     const full = source === "daily";
+    const interest = source === "github";
     const nodes = {};
     const listeners = {};
     const node = selector => nodes[selector] ??= {
@@ -291,20 +311,22 @@ test("page handles stats, waitlist, leave, errors, editing and inline success", 
     runInNewContext(read("web/beta.js"), {
       document: { querySelector: node }, location: { search }, URLSearchParams,
       async fetch(path, options) {
-        if (path === "/api/beta/stats") return { ok: true, json: () => ({ seats: 200, taken: full ? 200 : 4, full }) };
+        if (path === "/api/beta/stats") return { ok: true, json: () => ({ seats: 200, reserves: 50, taken: full ? 200 : 4, seatsFull: full || interest, reservesFull: interest }) };
         assert.equal(path, "/api/beta/signup");
         assert.equal(options.method, "POST");
         payload = JSON.parse(options.body);
         return { ok: fail !== "invalid", json: () => fail === "invalid" ? { error: "invalid_email" }
-          : { ok: true, waitlist: !full, mailed: !fail } };
+          : { ok: true, interest: interest && !fail, mailed: !fail && !interest } };
       },
     });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(node("#notice").focused, true);
-    assert.equal(node("#notice").textContent, full ? "You have left the beta list. Your email address is deleted."
-      : "This leave link is not valid. Email us and we will remove you.");
-    assert.equal(node("#seats").textContent, full ? "All 200 founding seats are taken. Join the waitlist." : "4 of 200 founding seats taken");
-    if (full) assert.equal(node("button").textContent, "Join the waitlist");
+    assert.equal(node("h2").textContent + " " + node("p").textContent, full ? "You have left the beta list. Your email address is deleted."
+      : "This leave link is not valid. Email privacy@gateweave.com and we will remove you.");
+    assert.equal(node("#seats").textContent, interest ? "Seats and reserves are full." : full ? "All 200 founding seats are taken. There are 50 reserve places." : "4 of 200 founding seats taken");
+    assert.equal(node("#reserve-limit").textContent, 50);
+    assert.equal(node("#seat-limit").textContent, 200);
+    if (full) assert.equal(node("button").textContent, "Join the reserve list");
     const submit = () => listeners.submit({ preventDefault() {} });
     await submit();
     assert.ok(node("#error").textContent);
@@ -321,9 +343,13 @@ test("page handles stats, waitlist, leave, errors, editing and inline success", 
     await submit();
     assert.deepEqual(payload, { email: address, pg_extra: "", src: !source ? "direct" : sources.includes(source) ? source : "other" });
     assert.equal(node("#signup").hidden, true);
+    if (interest) {
+      assert.equal(node("button").textContent, "Join the interest list");
+      assert.equal(node("p").textContent, "Seats and reserves are full. We saved your email. If we add seats, we will write to you first, in signup order. If not, we delete it after 90 days.");
+      continue;
+    }
     assert.equal(node("#thanks").hidden, false);
     assert.equal(node("h2").focused, true);
-    assert.equal(node("h2").textContent, undefined);
   }
 });
 
@@ -354,7 +380,7 @@ test("one transactional message with two independent HMAC-only links on the requ
     assert.equal(row[action + "_token_hash"], hash(token));
     assert.ok(!JSON.stringify(row).includes(token));
   }
-  assert.equal(await call(link("confirm"), 303), host + "/beta?confirmed=1&seat=1&n=1");
+  assert.equal(await call(link("confirm"), 303), host + "/beta?confirmed=1&seat=1");
 });
 
 test("ten minute cooldown is atomic, rotates tokens and stops after confirmation", async t => {
@@ -370,13 +396,13 @@ test("ten minute cooldown is atomic, rotates tokens and stops after confirmation
   assert.equal(messages.length, 2);
   assert.equal(rows().length, 1);
   assert.equal(await call(first, 303), origin + "/beta?confirmed=0");
-  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1&n=1");
+  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1");
   assert.equal(rows()[0].confirmed_at, Date.now());
   const before = rows();
   t.mock.timers.tick(49 * 3600000);
   await signup();
   assert.equal(messages.length, 2);
-  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1&n=1");
+  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1");
   assert.deepEqual(rows(), before);
 });
 
@@ -386,7 +412,7 @@ test("missing or throwing mail binding retains signup, hides provider errors and
   const working = env.EMAIL;
   let attempts = 0;
   env.EMAIL = { async send() { attempts++; throw new Error("provider diagnostic"); } };
-  const failed = { ok: true, waitlist: false, mailed: false };
+  const failed = signupResult(false);
   assert.deepEqual(await signup(), failed);
   assert.equal(rows()[0].mail_error_at, Date.now());
   assert.deepEqual(await signup(), failed);
@@ -434,12 +460,12 @@ test("cleanup removes at most 50 expired pending rows and prunes old rate events
   assert.equal(rows().length, 3);
   assert.equal(rows().find(row => row.email === "50" + address).created_at, Date.now());
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM beta_rate_events").get().n, 1);
-  assert.equal((await call("stats", 200)).taken, 1);
+  assert.equal((await call("stats", 200)).taken, 2);
 });
 
 test("limits accept numeric strings and reject invalid values", async t => {
   const { env, signup, call } = setup(t);
-  for (const name of ["BETA_SEATS", "BETA_MAIL_HOURLY", "BETA_MAIL_DAILY", "BETA_MAIL_DOMAIN_HOURLY"]) {
+  for (const name of ["BETA_SEATS", "BETA_RESERVES", "BETA_DOMAIN_DAILY", "BETA_MAIL_HOURLY", "BETA_MAIL_DAILY", "BETA_MAIL_DOMAIN_HOURLY"]) {
     for (const value of ["NaN", "Infinity", 0, -1, "0.9", "1.5", ""]) {
       env[name] = value;
       await call("stats", 503);
@@ -447,28 +473,28 @@ test("limits accept numeric strings and reject invalid values", async t => {
     }
     env[name] = "2";
   }
-  assert.deepEqual(await call("stats", 200), { seats: 2, taken: 0, full: false, challenge: null });
+  assert.deepEqual(await call("stats", 200), { seats: 2, taken: 0, reserves: 2, seatsFull: false, reservesFull: false, challenge: null });
 });
 
 test("signup order determines rank, and a departure promotes the earliest confirmed waiter", async t => {
   const { env, signup, call, messages, link } = setup(t);
   env.BETA_SEATS = "2";
-  for (let i = 0; i < 4; i++) assert.equal((await signup(i + address)).waitlist, false);
-  const check = async (i, seat, n) => {
-    assert.equal(await call(link("confirm", messages[i]), 303), origin + `/beta?confirmed=1&seat=${seat}&n=${n}`);
+  for (let i = 0; i < 4; i++) assert.equal((await signup(i + address)).seatsFull, i >= 2);
+  const check = async (i, seat) => {
+    assert.equal(await call(link("confirm", messages[i]), 303), origin + `/beta?confirmed=1&seat=${seat}`);
   };
-  await check(3, 1, 1);
-  await check(2, 1, 1);
-  await check(1, 1, 1);
-  await check(0, 1, 1);
-  await check(2, 0, 3);
-  await check(3, 0, 4);
+  await check(3, 1);
+  await check(2, 1);
+  await check(1, 1);
+  await check(0, 1);
+  await check(2, 0);
+  await check(3, 0);
   await call(link("leave", messages[1]), 303);
-  assert.deepEqual(await call("stats", 200), { seats: 2, taken: 2, full: true, challenge: null });
-  assert.equal((await signup()).waitlist, true);
-  await check(4, 0, 4);
-  await check(2, 1, 2);
-  await check(3, 0, 3);
+  assert.deepEqual(await call("stats", 200), { seats: 2, taken: 2, reserves: 50, seatsFull: true, reservesFull: false, challenge: null });
+  assert.equal((await signup()).seatsFull, true);
+  await check(4, 0);
+  await check(2, 1);
+  await check(3, 0);
 });
 
 test("repeat requests share the IPv6 /64 or missing-IP bucket", async t => {
@@ -485,11 +511,10 @@ test("repeat requests share the IPv6 /64 or missing-IP bucket", async t => {
   assert.equal(messages.length, 1);
 });
 
-test("confirmation notice takes focus and shows seat, waitlist or invalid link", () => {
+test("confirmation notice takes focus and shows seat, reserve or invalid link without rank", () => {
   for (const [query, expected] of [
-    ["1", "Email confirmed. You're on the list."],
-    ["1&seat=1&n=2", "Email confirmed. You're number 2 in line."],
-    ["1&seat=0&n=201", "Email confirmed. You're number 201 in line. All founding seats are taken right now, so you are on the waitlist. If a seat frees up, you move up."],
+    ["1&seat=1&n=2", "Email confirmed You're on the list for a founding seat."],
+    ["1&seat=0&n=201", "Email confirmed You're on the reserve list."],
     ["0", "This confirmation link is not valid or has expired. Sign up again to get a new one."],
   ]) {
     const nodes = {};
@@ -500,7 +525,7 @@ test("confirmation notice takes focus and shows seat, waitlist or invalid link",
       document: { querySelector: node }, location: { search: "?confirmed=" + query }, URLSearchParams,
       fetch: async () => ({ ok: false }),
     });
-    assert.equal(node("#notice").textContent, expected);
+    assert.equal(node("h2").textContent + " " + node("p").textContent, expected);
     assert.equal(node("#notice").hidden, false);
     assert.equal(node("#notice").focused, true);
   }
@@ -556,7 +581,7 @@ for (const [name, window, limit] of [["BETA_MAIL_HOURLY", hour, 100], ["BETA_MAI
     const blocked = rows().find(row => row.email !== messages[0].to);
     assert.equal(blocked.mail_sent_at, null);
     t.mock.timers.tick(window - 1);
-    assert.deepEqual(await signup(blocked.email), { ok: true, mailed: false, waitlist: false });
+    assert.deepEqual(await signup(blocked.email), signupResult(false));
     assert.equal(messages.length, 1);
     t.mock.timers.tick(1);
     assert.equal((await signup(blocked.email)).mailed, true);
@@ -639,7 +664,7 @@ test("resend gives a full 48 hours for confirmation and both cleanup paths", asy
   await worker.scheduled({}, env);
   await signup("c" + address);
   assert.equal(rows().length, 3);
-  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1&n=1");
+  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1");
   t.mock.timers.tick(1);
   await worker.scheduled({}, env);
   assert.deepEqual(rows().map(row => row.position), [2, 3]);
@@ -659,7 +684,7 @@ test("blocked and failed resends preserve the last delivered link and expiry", a
   assert.equal((await signup()).mailed, false);
   assert.equal(rows()[0].mail_sent_at, sent);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM beta_mail_log").get().n, 1);
-  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1&n=1");
+  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1");
 });
 
 test("leaving and immediately rejoining cannot reset the address limit", async t => {
@@ -670,7 +695,7 @@ test("leaving and immediately rejoining cannot reset the address limit", async t
     assert.equal(messages.length, i + 1);
     assert.equal(await call(link("leave"), 303), origin + "/beta?left=1");
   }
-  assert.deepEqual(await signup(), { ok: true, waitlist: false, mailed: true });
+  assert.deepEqual(await signup(), signupResult());
   assert.equal(rows().length, 3);
   assert.equal(messages.length, 3);
 });
@@ -742,7 +767,7 @@ for (const cap of ["BETA_MAIL_HOURLY", "BETA_MAIL_DAILY"]) {
     await signup("pending@example.org");
     for (const email of ["new@example.org", "pending@example.org", "confirmed@example.org", address, "trap@example.org"]) {
       const result = await signup(email, 200, { pg_extra: email.startsWith("trap") ? "bot" : "" }, { "CF-Connecting-IP": "192.0.2.42" });
-      assert.deepEqual(result, { ok: true, waitlist: false, mailed: false }, email);
+      assert.deepEqual(result, signupResult(false), email);
     }
     assert.equal(messages.length, 5);
   });
@@ -760,15 +785,17 @@ test("Turnstile is off unless both settings exist", async t => {
   assert.equal(fetch.mock.callCount(), 0);
 });
 
-for (const [scenario, status] of [["success", 200], ["failure", 400], ["wrong action", 400], ["network", 503], ["missing", 400], ["honeypot", 400]]) {
+for (const [scenario, status] of [["success", 200], ["failure", 400], ["wrong action", 400], ["wrong hostname", 400], ["timeout", 400], ["network", 503], ["missing", 400], ["honeypot", 400]]) {
   test("Turnstile verification before writes: " + scenario, async t => {
     const { env, signup, call, messages, sql } = setup(t);
     env.TURNSTILE_SECRET = "private";
     env.TURNSTILE_SITEKEY = "public";
     const writes = () => sql.prepare("SELECT total_changes() AS n").get().n;
-    const fetch = t.mock.method(globalThis, "fetch", async () => {
+    const timeout = t.mock.method(AbortSignal, "timeout", ms => scenario === "timeout" ? AbortSignal.abort() : new AbortController().signal);
+    const fetch = t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+      signal.throwIfAborted();
       if (scenario === "network") throw new Error("provider diagnostic");
-      return Response.json({ success: scenario !== "failure" && scenario !== "honeypot", action: scenario === "wrong action" ? "other" : "beta-signup" });
+      return Response.json({ hostname: scenario === "wrong hostname" ? "other.example" : new URL(origin).hostname, success: scenario !== "failure" && scenario !== "honeypot", action: scenario === "wrong action" ? "other" : "beta-signup" });
     });
     const result = await signup(address, status, scenario === "missing" ? {} : { turnstileToken: "a+b", pg_extra: scenario === "honeypot" ? "bot" : "" });
     if (status === 400) assert.deepEqual(result, { error: "challenge_failed" });
@@ -778,10 +805,12 @@ for (const [scenario, status] of [["success", 200], ["failure", 400], ["wrong ac
     if (scenario !== "missing") {
       const [url, options] = fetch.mock.calls[0].arguments;
       assert.equal(url, "https://challenges.cloudflare.com/turnstile/v0/siteverify");
+      assert.deepEqual(timeout.mock.calls[0].arguments, [10000]);
+      assert.equal(options.signal, timeout.mock.calls[0].result);
       assert.equal(options.method, "POST");
       assert.deepEqual(Object.fromEntries(new URLSearchParams(options.body)), { secret: "private", response: "a+b", remoteip: ip });
     }
-    assert.deepEqual(await call("stats", 200), { seats: 200, taken: 0, full: false, challenge: { sitekey: "public" } });
+    assert.deepEqual(await call("stats", 200), { seats: 200, taken: Number(status === 200), reserves: 50, seatsFull: false, reservesFull: false, challenge: { sitekey: "public" } });
   });
 }
 
@@ -824,4 +853,101 @@ test("only beta allows Turnstile script and frame, and privacy and setup explain
   for (const term of ["Response timing", "lock them out for up to seven days", "TURNSTILE_SECRET", "TURNSTILE_SITEKEY", "BETA_MAIL_DOMAIN_HOURLY", "support@gateweave.com"]) {
     assert.ok(read("README.md").split("## Founding Beta signup")[1].includes(term));
   }
+});
+
+test("pending entries fill capacity atomically and a new signup can replace interest after expiry", async t => {
+  const { env, signup, sql, rows, call, messages } = setup(t);
+  startClock(t);
+  env.BETA_SEATS = env.BETA_RESERVES = "1";
+  await signup();
+  const results = await Promise.all(["a@example.org", "b@example.org"].map(email => signup(email)));
+  assert.equal(results.filter(result => result.interest).length, 1);
+  assert.equal(rows().length, 2);
+  assert.equal(messages.length, 2);
+  const { email } = sql.prepare("SELECT email FROM beta_interest").get();
+  assert.equal((await call("stats", 200)).reservesFull, true);
+  t.mock.timers.tick(48 * hour + 1);
+  assert.equal((await call("stats", 200)).seatsFull, false);
+  assert.equal((await signup(email)).mailed, true);
+  assert.equal(sql.prepare("SELECT * FROM beta_interest").get(), undefined);
+  assert.equal(rows()[0].email, email);
+});
+
+test("interest stores only the first canonical entry, hides duplicates and expires at 90 days", async t => {
+  const { env, signup, sql, messages } = setup(t);
+  startClock(t);
+  env.BETA_SEATS = env.BETA_RESERVES = 1;
+  await signup();
+  await signup("b" + address);
+  const created = Date.now();
+  const email = "A.B+tag@googlemail.com";
+  const first = await signup(email, 200, { src: "daily" });
+  assert.deepEqual(first, signupResult(false, 1, true, true, 1));
+  t.mock.timers.tick(hour);
+  assert.deepEqual(await signup("ab@gmail.com"), first);
+  assert.deepEqual(await signup(address), first);
+  const interest = () => sql.prepare("SELECT * FROM beta_interest").all().map(row => ({ ...row }));
+  const saved = [{ email, email_hash: hash("ab@gmail.com"), src: "daily", created_at: created, status: "interest" }];
+  assert.deepEqual(interest(), saved);
+  assert.equal(messages.length, 2);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM beta_mail_log").get().n, 2);
+  t.mock.timers.tick(90 * day - hour - 1);
+  await worker.scheduled({}, env);
+  assert.deepEqual(interest(), saved);
+  t.mock.timers.tick(1);
+  await worker.scheduled({}, env);
+  assert.deepEqual(interest(), []);
+});
+
+test("interest still checks Turnstile, honeypot and IP limits even with mail stopped", async t => {
+  const { env, signup, sql, messages } = setup(t);
+  env.BETA_SEATS = env.BETA_RESERVES = 1;
+  await signup();
+  await signup("b" + address);
+  env.BETA_MAIL_DAILY = 1;
+  env.TURNSTILE_SECRET = "private";
+  env.TURNSTILE_SITEKEY = "public";
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    success: true, action: "beta-signup", hostname: new URL(origin).hostname,
+  }));
+  await signup("missing" + address, 400);
+  const token = { turnstileToken: "ok" };
+  const trap = await signup("trap" + address, 200, { ...token, pg_extra: "bot" });
+  for (const prefix of ["c", "d"]) assert.deepEqual(await signup(prefix + address, 200, token), trap);
+  await signup("over" + address, 429, token);
+  assert.deepEqual(sql.prepare("SELECT email FROM beta_interest ORDER BY email").all().map(r => r.email), ["c" + address, "d" + address]);
+  assert.equal(messages.length, 2);
+});
+
+test("daily domain cap allows 30 across subdomains, then reopens at 24 hours", async t => {
+  const { signup, messages } = setup(t);
+  startClock(t);
+  const send = i => signup(i + "@sub" + i + ".example.co.uk", 200, {}, { "CF-Connecting-IP": "192.0.2." + i });
+  for (let i = 1; i <= 30; i++) {
+    if (i === 11 || i === 21) t.mock.timers.tick(hour);
+    assert.equal((await send(i)).mailed, true);
+  }
+  t.mock.timers.tick(22 * hour - 1);
+  assert.equal((await send(31)).mailed, false);
+  assert.equal(messages.length, 30);
+  t.mock.timers.tick(1);
+  assert.equal((await send(31)).mailed, true);
+});
+
+test("both caps use the registrable domain approximation and daily exemptions", async t => {
+  const { env, signup, sql } = setup(t);
+  env.BETA_DOMAIN_DAILY = "1";
+  const domains = ["example.com", "example.co.uk", "example.com.tr", "example.com.au", "example.org.uk",
+    "example.net.au", "example.gov.uk", "example.ac.uk", "example.edu.tr"];
+  for (const [i, domain] of domains.entries()) {
+    const send = prefix => signup("user@" + prefix + domain, 200, {}, { "CF-Connecting-IP": "192.0.2." + i });
+    assert.equal((await send("one.a.")).mailed, true);
+    assert.equal((await send("two.")).mailed, false);
+    assert.equal((await send("other")).mailed, true);
+    assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM beta_mail_log WHERE domain_hash = ?").get(hash(domain)).n, 1);
+  }
+  for (const email of ["a@gmail.com", "b@googlemail.com"]) assert.equal((await signup(email)).mailed, true);
+  env.BETA_MAIL_DOMAIN_HOURLY = 1;
+  env.BETA_DOMAIN_DAILY = 10;
+  assert.equal((await signup("user@other.example.com")).mailed, false);
 });

@@ -228,13 +228,13 @@ and check logs locally. See PRIVACY.md.
 
 ## Founding Beta signup
 
-`/beta` uses a separate public D1 database. After confirming, each person sees their rank among active confirmations in signup order. The first `BETA_SEATS` people hold seats. When someone leaves, their address is deleted and the queue moves up. Unconfirmed signups expire 48 hours after the last confirmation mail, or after signup if no mail was sent. Cleanup runs hourly and on signup.
+`/beta` uses a separate public D1 database. Confirmed signups are counted in signup order. The first `BETA_SEATS` (200) hold seats and the next `BETA_RESERVES` (50) are reserves. The page shows no queue position. Pending signups also count toward capacity. Once full, new addresses join the interest list without mail. Hourly cleanup deletes interest entries after 90 days. When someone leaves, their address is deleted and the queue moves up. Unconfirmed signups expire 48 hours after the last confirmation mail, or after signup if no mail was sent. Cleanup runs hourly and on signup.
 
 The Worker sends transactional confirmation mail from PulseGate <beta@gateweave.com> to the trimmed address as entered. It keeps the first spelling on the signup row. Duplicate detection and the limit of three confirmations in seven days use a keyed hash of the lowercase address without the local part’s `+tag`. Gmail and Googlemail addresses also ignore dots in the local part and share the domain `gmail.com`.
 
 ### Security notes
 
-- Rolling mail limits default to 100 per hour across all recipients (`BETA_MAIL_HOURLY`), 500 per day (`BETA_MAIL_DAILY`) and 10 per hour per recipient domain (`BETA_MAIL_DOMAIN_HOURLY`). Set positive integers to override them. The consumer providers in `exemptDomains` in `worker/public.mts` are exempt only from the domain limit.
+- Rolling mail limits default to 100 per hour across all recipients (`BETA_MAIL_HOURLY`), 500 per day (`BETA_MAIL_DAILY`) and 10 per hour (`BETA_MAIL_DOMAIN_HOURLY`) and 30 per day (`BETA_DOMAIN_DAILY`) per registrable domain. Set positive integers to override them. The consumer providers in `exemptDomains` in `worker/public.mts` are exempt only from the domain limit.
 - The Worker uses keyed hashes to limit requests to five per hour per IPv4 address or IPv6 /64 and twenty per hour per IPv6 /48.
 - Response timing can reveal whether a request sent mail. An attacker can use all three sends for someone else's address and lock them out for up to seven days. Email support@gateweave.com for help.
 

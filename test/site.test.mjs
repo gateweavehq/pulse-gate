@@ -11,13 +11,13 @@ const read = (file, output = site) => readFileSync(new URL(file, output), "utf8"
 execFileSync(process.execPath, ["scripts/build-site.cjs"], { cwd: new URL("../", import.meta.url) });
 
 for (const [host, output, required] of [
-  ["marketing", site, ["example.js", "logo-wordmark.svg"]],
-  ["staging", staging, ["app.js", "sw.js", "staging/sw.js"]],
+  ["marketing", site, ["example.js", "logo-wordmark.svg", "fonts/inter-LICENSE.txt", "fonts/plus-jakarta-sans-LICENSE.txt"]],
+  ["staging", staging, ["app.js", "sw.js", "staging/sw.js", "fonts/dm-sans.woff2",
+    "fonts/fraunces.woff2", "fonts/dm-sans-LICENSE.txt", "fonts/fraunces-LICENSE.txt"]],
 ]) {
   test(host + " root page and its assets are present in the deployment", () => {
     const files = readdirSync(output, { recursive: true }).map(name => String(name).replaceAll("\\", "/"));
-    for (const file of [...required, "index.html", "styles.css", "logo-light.svg", "fonts/dm-sans.woff2",
-      "fonts/fraunces.woff2", "fonts/dm-sans-LICENSE.txt", "fonts/fraunces-LICENSE.txt", "_headers"]) {
+    for (const file of [...required, "index.html", "styles.css", "logo-light.svg", "_headers"]) {
       assert.ok(files.includes(file), file);
     }
     for (const page of host === "marketing" ? ["index.html", "privacy.html"] : ["index.html"]) {
@@ -483,4 +483,54 @@ test("only the mobile approval bar sticks to the safe bottom edge", () => {
     /@media \(max-width: 600px\)\s*\{\s*\.approve-app \.action-bar\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0[^}]*safe-area-inset-bottom/,
   );
   assert.equal(css.match(/\.action-bar\s*\{[^}]*position:\s*sticky/g)?.length, 1);
+});
+
+test("public fonts are pinned, local, preloaded and limited to six Latin WOFF2 files", () => {
+  const { devDependencies } = JSON.parse(readFileSync("package.json", "utf8"));
+  for (const pkg of ["@fontsource-variable/inter", "@fontsource/plus-jakarta-sans"]) assert.equal(devDependencies[pkg], "5.3.0");
+  const fonts = ["latin", "latin-ext"].flatMap(subset => [
+    `inter-${subset}-wght-normal.woff2`, `plus-jakarta-sans-${subset}-800-normal.woff2`, `plus-jakarta-sans-${subset}-700-normal.woff2`,
+  ]);
+  const css = read("styles.css");
+  assert.deepEqual(readdirSync(new URL("fonts/", site)).filter(name => !name.endsWith(".txt")).sort(), [...fonts].sort());
+  const faces = css.match(/@font-face\s*\{[^}]+\}/g);
+  assert.equal(faces.length, 6);
+  for (const name of fonts) {
+    assert.equal(read(name, new URL("fonts/", site)).slice(0, 4), "wOF2");
+    const face = faces.find(rule => rule.includes(`url("/fonts/${name}")`));
+    assert.match(face, /font-display: swap/);
+    assert.ok(face.includes("font-weight: " + (name.includes("inter") ? "100 900" : name.includes("800") ? "800" : "700")));
+  }
+  for (const dir of [new URL("../web/", import.meta.url), site]) {
+    for (const file of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile()) continue;
+      const text = readFileSync(file.parentPath + "/" + file.name, "utf8");
+      assert.doesNotMatch(text, /fonts\.(googleapis|gstatic|google)\.com/i);
+      if (!file.name.endsWith(".html")) continue;
+      assert.doesNotMatch(text, /[\u2013\u2014]/);
+      const links = text.match(/<link rel="preload"[^>]+as="font"[^>]+crossorigin>/g);
+      assert.equal(links.length, 2);
+      for (const font of fonts.slice(0, 2)) assert.ok(links.some(link => link.includes("/fonts/" + font)));
+    }
+  }
+});
+
+test("public type, touch targets and muted text in both themes", () => {
+  const css = read("styles.css").split("/* Marketing only */")[1];
+  for (const rule of ["--body-font: Inter", '--heading-font: "Plus Jakarta Sans"', "font-size: 18px", "line-height: 1.6",
+    "(width < 420px) { body { font-size: 17px", "clamp(32px, 6vw, 44px)", "clamp(26px, 4vw, 33px)",
+    "h3 { font-size: 20px; font-weight: 700", "max-width: 62ch; text-align: left", "font-variant-numeric: tabular-nums",
+    "#recipient-check label { min-height: 44px", ".actions a { min-height: 52px", ".primary { min-height: 56px"]) assert.ok(css.includes(rule), rule);
+  const luminance = hex => hex.match(/../g).reduce((sum, pair, i) => {
+    const c = parseInt(pair, 16) / 255;
+    return sum + [0.2126, 0.7152, 0.0722][i] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const [light, dark] = css.split("@media (prefers-color-scheme: dark)");
+  assert.match(read("styles.css"), /--paper: #f7f5f1/);
+  assert.match(light, /--muted: #3f4a43/);
+  for (const [theme, paper] of [[light, "f7f5f1"], [dark, dark.match(/--paper: #([\da-f]+)/)[1]]]) {
+    const a = luminance(paper);
+    const b = luminance(theme.match(/--muted: #([\da-f]+)/)[1]);
+    assert.ok((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 7);
+  }
 });

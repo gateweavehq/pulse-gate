@@ -18,5 +18,5 @@
   }],
   "send_email": [{ "name": "EMAIL", "remote": true, "allowed_sender_addresses": ["beta@gateweave.com"] }],
   "triggers": { "crons": ["17 * * * *"] },
-  "vars": { "BETA_SEATS": 200, "BETA_MAIL_HOURLY": 100, "BETA_MAIL_DAILY": 500, "BETA_MAIL_DOMAIN_HOURLY": 10 }
+  "vars": { "BETA_SEATS": 200, "BETA_RESERVES": 50, "BETA_DOMAIN_DAILY": 30, "BETA_MAIL_HOURLY": 100, "BETA_MAIL_DAILY": 500, "BETA_MAIL_DOMAIN_HOURLY": 10 }
 }

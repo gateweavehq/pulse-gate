@@ -4,6 +4,8 @@ type Env = {
   BETA_DB: D1Database;
   BETA_HASH_KEY: string;
   BETA_SEATS?: number | string;
+  BETA_RESERVES?: number | string;
+  BETA_DOMAIN_DAILY?: number | string;
   BETA_MAIL_HOURLY?: number | string;
   BETA_MAIL_DAILY?: number | string;
   BETA_MAIL_DOMAIN_HOURLY?: number | string;
@@ -14,6 +16,13 @@ type Env = {
 const hour = 3600000;
 const day = 24 * hour;
 const activeCount = "SELECT COUNT(*) FROM beta_signups WHERE confirmed_at IS NOT NULL AND left_at IS NULL";
+const occupied = "SELECT COUNT(*) FROM beta_signups WHERE left_at IS NULL AND (confirmed_at IS NOT NULL OR COALESCE(mail_sent_at, created_at) >= ?)";
+type Capacity = { seats: number; reserves: number };
+
+function availability({ seats, reserves }: Capacity, taken: number) {
+  return { seats, reserves, seatsFull: taken >= seats, reservesFull: taken >= seats + reserves };
+}
+
 const nextPosition = "SELECT COALESCE(MAX(position), 0) + 1 FROM beta_signups";
 const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 const json = (body: object, status = 200) => Response.json(body, { status, headers });
@@ -79,6 +88,14 @@ const exemptDomains = new Set([
   "proton.me", "protonmail.com", "gmx.de", "gmx.net", "web.de", "yandex.com", "yandex.ru", "mail.ru", "qq.com",
 ]);
 
+// Approximate registrable domains without a public suffix list. Common
+// second-level categories need one more label to distinguish organizations.
+const categories = new Set(["co", "com", "org", "net", "gov", "ac", "edu"]);
+function registrableDomain(domain: string) {
+  const labels = domain.split(".");
+  return labels.slice(categories.has(labels[labels.length - 2]) ? -3 : -2).join(".");
+}
+
 function canonicalAddress(email: string) {
   const [local, host] = email.toLowerCase().split("@");
   const domain = host === "googlemail.com" ? "gmail.com" : host;
@@ -91,23 +108,28 @@ function challenge(env: Env) {
   return env.TURNSTILE_SECRET && env.TURNSTILE_SITEKEY ? { sitekey: env.TURNSTILE_SITEKEY } : null;
 }
 
-async function verifyChallenge(secret: string, token: unknown, ip: string | null) {
+async function verifyChallenge(secret: string, token: unknown, ip: string | null, hostname: string) {
   const failed = () => json({ error: "challenge_failed" }, 400);
   if (typeof token !== "string" || !token || token.length > 2048) return failed();
+  const signal = AbortSignal.timeout(10000);
   try {
     const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-      method: "POST",
+      method: "POST", signal,
       body: new URLSearchParams({ secret, response: token, remoteip: ip ?? "" }),
     });
     if (!response.ok) return json({ error: "unavailable" }, 503);
-    const result = await response.json() as { success?: boolean; action?: string };
-    return result.success === true && result.action === "beta-signup" ? null : failed();
-  } catch {
+    const result = await response.json() as { success?: boolean; action?: string; hostname?: string };
+    return result.success === true && result.action === "beta-signup" && result.hostname === hostname ? null : failed();
+  } catch (error) {
+    if (signal.aborted || (error instanceof Error && error.name === "TimeoutError")) return failed();
     return json({ error: "unavailable" }, 503);
   }
 }
 
-async function signup(request: Request, env: Env, seats: number, hourly: number, daily: number, domainHourly: number) {
+async function signup(request: Request, env: Env, capacity: Capacity, limits: {
+  hourly: number; daily: number; domainHourly: number; domainDaily: number;
+}) {
+  const { hourly, daily, domainHourly, domainDaily } = limits;
   const origin = request.headers.get("Origin");
   if (origin !== null && origin !== new URL(request.url).origin) return json({ error: "forbidden" }, 403);
 
@@ -139,7 +161,7 @@ async function signup(request: Request, env: Env, seats: number, hourly: number,
   if (email.length > 254 || !/^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$/.test(email)) return invalid();
   const ip = request.headers.get("CF-Connecting-IP");
   if (secret) {
-    const failure = await verifyChallenge(secret, body.turnstileToken, ip);
+    const failure = await verifyChallenge(secret, body.turnstileToken, ip, new URL(request.url).hostname);
     if (failure) return failure;
   }
   const db = env.BETA_DB;
@@ -163,14 +185,22 @@ async function signup(request: Request, env: Env, seats: number, hourly: number,
     AND (SELECT COUNT(*) FROM beta_mail_log WHERE sent_at > ?) < ?`;
   const globalArgs = [now - hour, hourly, now - day, daily];
   const { address, domain } = canonicalAddress(email);
-  const domainHash = exemptDomains.has(domain) ? null : await hash(key, domain);
-  const domainOpen = "(? IS NULL OR (SELECT COUNT(*) FROM beta_mail_log WHERE domain_hash = ? AND sent_at > ?) < ?)";
-  const domainArgs = [domainHash, domainHash, now - hour, domainHourly];
-  const statusQuery = `SELECT (${activeCount}) AS taken, (${globalOpen}) AS global_open, ${domainOpen} AS domain_open`;
+  const domainHash = exemptDomains.has(domain) ? null : await hash(key, registrableDomain(domain));
+  const domainOpen = `(? IS NULL OR (
+    (SELECT COUNT(*) FROM beta_mail_log WHERE domain_hash = ? AND sent_at > ?) < ?
+    AND (SELECT COUNT(*) FROM beta_mail_log WHERE domain_hash = ? AND sent_at > ?) < ?))`;
+  const domainArgs = [domainHash, domainHash, now - hour, domainHourly, domainHash, now - day, domainDaily];
+  const expiry = now - 2 * day;
+  const limit = capacity.seats + capacity.reserves;
+  const statusQuery = `SELECT (${occupied}) AS taken, (${globalOpen}) AS global_open, ${domainOpen} AS domain_open`;
+  const statusArgs = [expiry, ...globalArgs, ...domainArgs];
   type MailStatus = { taken: number; global_open: number; domain_open: number };
-  const success = (status: MailStatus, mailed: boolean) => json({ ok: true, waitlist: status.taken >= seats, mailed });
+  function success(status: MailStatus, mailed: boolean) {
+    const flags = availability(capacity, status.taken);
+    return json({ ok: true, ...flags, interest: flags.reservesFull, mailed: !flags.reservesFull && mailed });
+  }
   if (body.pg_extra) {
-    const status = (await db.prepare(statusQuery).bind(...globalArgs, ...domainArgs).first<MailStatus>())!;
+    const status = (await db.prepare(statusQuery).bind(...statusArgs).first<MailStatus>())!;
     return success(status, Boolean(status.global_open && status.domain_open));
   }
 
@@ -181,27 +211,37 @@ async function signup(request: Request, env: Env, seats: number, hourly: number,
   const cutoff = now - 600000;
   // D1 runs the batch transactionally. Reserve capacity before contacting the
   // provider, without replacing a working token on a blocked or failed resend.
-  const [, snapshot, , current, reserved] = await db.batch([
+  const id = crypto.randomUUID();
+  const existing = "SELECT 1 FROM beta_signups WHERE email_hash = ? AND left_at IS NULL";
+  const [, snapshot, , , , current, reserved] = await db.batch([
     expiredSignups(db, now, emailHash),
     db.prepare(`${statusQuery}, ${underCap} AS allowed`)
-      .bind(...globalArgs, ...domainArgs, emailHash, now - 7 * day),
+      .bind(...statusArgs, emailHash, now - 7 * day),
+    db.prepare(`
+      INSERT INTO beta_interest (email, email_hash, src, created_at)
+      SELECT ?, ?, ?, ? WHERE (${occupied}) >= ? AND NOT EXISTS (${existing})
+      ON CONFLICT(email_hash) DO NOTHING
+    `).bind(email, emailHash, src, now, expiry, limit, emailHash),
     db.prepare(`
       INSERT INTO beta_signups (id, email, email_hash, src, created_at, position)
-      SELECT ?, ?, ?, ?, ?, (${nextPosition}) WHERE ${underCap}
+      SELECT ?, ?, ?, ?, ?, (${nextPosition}) WHERE (${occupied}) < ? AND ${underCap}
       ON CONFLICT(email_hash) WHERE left_at IS NULL DO NOTHING
-    `).bind(crypto.randomUUID(), email, emailHash, src, now, emailHash, now - 7 * day),
+    `).bind(id, email, emailHash, src, now, expiry, limit, emailHash, now - 7 * day),
+    // A fresh signup after capacity reopens replaces the interest entry.
+    db.prepare(`DELETE FROM beta_interest WHERE email_hash = ? AND EXISTS (${existing})`).bind(emailHash, emailHash),
     db.prepare(`
       SELECT id, mail_error_at, (${eligible}) AS due FROM beta_signups WHERE email_hash = ? AND left_at IS NULL
     `).bind(emailHash, cutoff, emailHash),
     db.prepare(`
       INSERT INTO beta_mail_log (email_hash, domain_hash, sent_at)
       SELECT email_hash, ?, ? FROM beta_signups WHERE ${eligible} AND ${underCap}
+        AND (id = ? OR (${occupied}) < ?)
         AND ${globalOpen} AND ${domainOpen}
       RETURNING rowid AS reservation
-    `).bind(domainHash, now, emailHash, cutoff, emailHash, now - 7 * day, ...globalArgs, ...domainArgs),
+    `).bind(domainHash, now, emailHash, cutoff, emailHash, now - 7 * day, id, expiry, limit, ...globalArgs, ...domainArgs),
   ]);
   const status = snapshot.results[0] as MailStatus & { allowed: number };
-  if (!status.global_open || !status.domain_open) return success(status, false);
+  if (status.taken >= limit || !status.global_open || !status.domain_open) return success(status, false);
   if (!status.allowed) return success(status, true);
   const row = current.results[0] as { id: string; due: number; mail_error_at: number | null };
   if (!row.due) return success(status, row.mail_error_at === null);
@@ -266,7 +306,7 @@ async function followLink(url: URL, env: Env, action: "confirm" | "leave", seats
   ]);
   if (!confirmed.results.length) return redirect(failure);
   const n = (rank.results[0] as { "COUNT(*)": number })["COUNT(*)"];
-  return redirect(`confirmed=1&seat=${Number(n <= seats)}&n=${n}`);
+  return redirect(`confirmed=1&seat=${Number(n <= seats)}`);
 }
 
 export default {
@@ -275,6 +315,7 @@ export default {
     const db = env.BETA_DB;
     await db.batch([
       expiredSignups(db, now),
+      db.prepare("DELETE FROM beta_interest WHERE created_at <= ?").bind(now - 90 * day),
       db.prepare("DELETE FROM beta_rate_events WHERE created_at <= ?").bind(now - hour),
       db.prepare("DELETE FROM beta_mail_log WHERE sent_at < ?").bind(now - 8 * day),
     ]);
@@ -283,16 +324,18 @@ export default {
     if (!env.BETA_HASH_KEY) return json({ error: "unavailable" }, 503);
     const url = new URL(request.url);
     const seats = Number(env.BETA_SEATS ?? 200);
+    const reserves = Number(env.BETA_RESERVES ?? 50);
+    const domainDaily = Number(env.BETA_DOMAIN_DAILY ?? 30);
     const hourly = Number(env.BETA_MAIL_HOURLY ?? 100);
     const daily = Number(env.BETA_MAIL_DAILY ?? 500);
     const domainHourly = Number(env.BETA_MAIL_DOMAIN_HOURLY ?? 10);
-    if (![seats, hourly, daily, domainHourly].every(n => Number.isSafeInteger(n) && n > 0)) return json({ error: "unavailable" }, 503);
+    if (![seats, reserves, seats + reserves, hourly, daily, domainHourly, domainDaily].every(n => Number.isSafeInteger(n) && n > 0)) return json({ error: "unavailable" }, 503);
     switch (request.method + " " + url.pathname) {
       case "GET /api/beta/stats": {
-        const taken = (await env.BETA_DB.prepare(activeCount).first<number>("COUNT(*)"))!;
-        return json({ seats, taken: Math.min(taken, seats), full: taken >= seats, challenge: challenge(env) });
+        const taken = (await env.BETA_DB.prepare(occupied).bind(Date.now() - 2 * day).first<number>("COUNT(*)"))!;
+        return json({ ...availability({ seats, reserves }, taken), taken: Math.min(taken, seats), challenge: challenge(env) });
       }
-      case "POST /api/beta/signup": return signup(request, env, seats, hourly, daily, domainHourly);
+      case "POST /api/beta/signup": return signup(request, env, { seats, reserves }, { hourly, daily, domainHourly, domainDaily });
       case "GET /api/beta/leave": return followLink(url, env, "leave", seats);
       case "GET /api/beta/confirm": return followLink(url, env, "confirm", seats);
       default: return json({ error: "not_found" }, 404);

@@ -6,15 +6,29 @@ const site = path.join(root, "site");
 const staging = path.join(root, "site-staging");
 
 const styles = fs.readFileSync(path.join(root, "web/styles.css"), "utf8");
-const [sharedStyles] = styles.split("/* Marketing only */");
+const [baseStyles] = styles.split("/* Marketing only */");
+const sharedStyles = fs.readFileSync(path.join(root, "staging/fonts.css"), "utf8") + baseStyles;
+const publicFonts = [
+  ["@fontsource-variable/inter", "inter", ["wght"]],
+  ["@fontsource/plus-jakarta-sans", "plus-jakarta-sans", ["700", "800"]],
+];
+const stagingFonts = [
+  ["@fontsource-variable/dm-sans", "dm-sans", ["wght"]],
+  ["@fontsource-variable/fraunces", "fraunces", ["full"]],
+];
 for (const output of [site, staging]) {
   fs.rmSync(output, { recursive: true, force: true });
   fs.mkdirSync(path.join(output, "fonts"), { recursive: true });
   fs.writeFileSync(path.join(output, "styles.css"), output === site ? styles : sharedStyles);
   fs.copyFileSync(path.join(root, "logo-light.svg"), path.join(output, "logo-light.svg"));
-  for (const [family, variant] of [["dm-sans", "wght"], ["fraunces", "full"]]) {
-    const pkg = path.dirname(require.resolve(`@fontsource-variable/${family}/package.json`));
-    fs.copyFileSync(path.join(pkg, "files", `${family}-latin-${variant}-normal.woff2`), path.join(output, "fonts", family + ".woff2"));
+  for (const [name, family, weights] of output === site ? publicFonts : stagingFonts) {
+    const pkg = path.dirname(require.resolve(name + "/package.json"));
+    for (const subset of output === site ? ["latin", "latin-ext"] : ["latin"]) {
+      for (const weight of weights) {
+        const file = `${family}-${subset}-${weight}-normal.woff2`;
+        fs.copyFileSync(path.join(pkg, "files", file), path.join(output, "fonts", output === site ? file : family + ".woff2"));
+      }
+    }
     fs.copyFileSync(path.join(pkg, "LICENSE"), path.join(output, "fonts", family + "-LICENSE.txt"));
   }
 }
