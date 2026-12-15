@@ -99,7 +99,7 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
         if (route === "pending") return Response.json([]);
         if (route === "proposal") {
           assert.deepEqual(body, { id });
-          return Response.json({ ...reviewFields, requirePresence, status, tool: "payments.send", summary: "Send €12.34 to <img> (test only)",
+          return Response.json({ ...reviewFields, requirePresence, ...(requirePresence && { presenceReady: true }), status, tool: "payments.send", summary: "Send €12.34 to <img> (test only)",
             args: { amountMinor: 1234, recipient: "vendor@gateweave.com", currency: "EUR" }, expiresAt: Date.now() + 60000 });
         }
         if (route === "approval/start") {
@@ -119,12 +119,12 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
     assert.doesNotMatch(node("details").textContent, /payments\.send/);
     assert.equal(node("camera-consent").hidden, !requirePresence);
     assert.equal(node("camera-details").open, false);
+    assert.equal(node("consequences").textContent, reviewFields.consequence);
     if (requirePresence) {
-      assert.match(node("consequences").textContent, /linked companion/);
       node("camera-details").open = true;
       assert.equal(node("consent-text").textContent, consentText);
-    } else {
-      assert.equal(node("consequences").textContent, reviewFields.consequence);
+      assert.equal(node("presence-panel").hidden, false);
+      assert.match(node("presence-steps").textContent, /^Live check done/);
     }
     assert.equal(node("facts").children[1].textContent, "<img>");
     assert.match(node("summary").textContent, /<img>/);
@@ -1036,8 +1036,8 @@ test("live check guidance never names another account on a mismatch", async () =
   for (const waitingFor of [undefined, "Alex <img>"]) {
     const { node } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, waitingFor, consequence: "Review." });
     assert.equal(node("consequences").textContent, waitingFor
-      ? "Review. This approval is waiting for the account linked to the companion computer."
-      : "Review. Complete a live check in your linked companion before approving.");
+      ? "Review. The live check was done under a different sign-in. Do the check again with the account signed in here."
+      : "Review. A live check on your computer comes first.");
   }
 });
 
@@ -1136,7 +1136,7 @@ test("invite form supports Enter, visibility, edit recovery and a clear request 
 
 test("guarded WebAuthn runs synchronously only on the matching release", async () => {
   for (const keyboard of [true, false]) {
-    const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+    const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, presenceReady: true });
     const button = node("approve");
     let calls = 0;
     context.fetch = async () => Response.json({ id: "challenge", options: {} });
@@ -1165,7 +1165,7 @@ test("payment review distinguishes the live threshold from a personal rule", asy
 });
 
 test("a late challenge never prompts after release without another hold", async () => {
-  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, presenceReady: true });
   const button = node("approve");
   let resolveChallenge, prompts = 0;
   context.fetch = () => new Promise(resolve => { resolveChallenge = resolve; });
@@ -1187,7 +1187,7 @@ test("a late challenge never prompts after release without another hold", async 
 });
 
 test("a held ring waits for the challenge before offering release", async () => {
-  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, presenceReady: true });
   const button = node("approve");
   let respond, prompts = 0;
   context.fetch = () => new Promise(resolve => { respond = resolve; });
@@ -1206,7 +1206,7 @@ test("a held ring waits for the challenge before offering release", async () => 
 });
 
 test("approval readiness expires four seconds after arming and ignores a late release", async () => {
-  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, presenceReady: true });
   const button = node("approve");
   let prompts = 0;
   context.fetch = async () => Response.json({ id: "challenge", options: {} });
@@ -1237,14 +1237,14 @@ test("approval readiness expires four seconds after arming and ignores a late re
 });
 
 async function guardedPage(index = 0, args = { amountMinor: 490000 }) {
-  const page = await mobilePage(`#approve=request_${index}`, policyGuide(), { requirePresence: true, args });
+  const page = await mobilePage(`#approve=request_${index}`, policyGuide(), { requirePresence: true, presenceReady: true, args });
   const { context, node } = page;
   const button = node("approve");
   const pointer = { type: "pointerdown", pointerId: 7, timeStamp: 100, button: 0, ...clickEvent };
   const get = test.mock.fn(() => new Promise(() => {}));
   context.navigator.credentials.get = get;
   context.fetch = async path => {
-    if (path === "/api/proposal") return Response.json({ status: page.status ?? "pending" });
+    if (path === "/api/proposal") return Response.json({ status: page.status ?? "pending", requirePresence: true, presenceReady: true });
     assert.equal(path, "/api/approval/start");
     return Response.json({ id: "challenge", options: {} });
   };
@@ -1558,3 +1558,77 @@ for (const [error, message] of [
     assert.equal(page.prompts(), 0);
   });
 }
+
+test("presence panel guides the two steps, gates approval and follows the live result", async () => {
+  const html = readFileSync("staging/assets/index.html", "utf8");
+  assert.match(html, /id="presence-panel" role="status" aria-live="polite" hidden/);
+  const approveIndex = html.indexOf('id="approve"');
+  assert.ok(html.indexOf('id="presence-panel"') < approveIndex, "panel before any approve control");
+
+  // Needed: no presence result yet. The approve control stays disabled and the panel explains the steps.
+  const needed = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  assert.equal(needed.node("presence-panel").hidden, false);
+  assert.equal(needed.node("presence-steps").textContent,
+    "Step 1 of 2: on your computer, open PulseGate and press Start check. Step 2 of 2: approve here.");
+  assert.equal(needed.node("approve").disabled, true);
+  assert.equal(needed.node("typed-approve").disabled, true);
+  assert.match(needed.node("consequences").textContent, /A live check on your computer comes first/);
+
+  // Done: the signed-in approver's presence is ready.
+  const done = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, presenceReady: true });
+  assert.match(done.node("presence-steps").textContent, /^Live check done\. Step 2 of 2: approve here\.$/);
+  assert.equal(done.node("approve").disabled, false);
+
+  // Expired: the approver's presence ran out and the check must start again.
+  const expired = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, presenceExpired: true });
+  assert.match(expired.node("presence-steps").textContent, /^The live check expired/);
+  assert.equal(expired.node("approve").disabled, true);
+
+  // No presence requirement: the panel never shows.
+  const plain = await mobilePage("#approve=request_0", policyGuide(), {});
+  assert.equal(plain.node("presence-panel").hidden, true);
+});
+
+test("the panel updates live when the presence result arrives while reviewing", async () => {
+  const nodes = new Map();
+  function node(id) {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(domElement(), { hidden: true, focus() {} }));
+    return nodes.get(id);
+  }
+  let ready = false;
+  const intervals = new Map();
+  const context = {
+    window: domElement(), location: { hash: "#approve=request_0" }, navigator: { credentials: { get: () => ({ toJSON: () => ({}) }) } },
+    document: { getElementById: node, createElement: domElement, documentElement: { hasAttribute: () => false } },
+    localStorage: { getItem: () => "registered", setItem() {} },
+    PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+    setInterval(fn, ms) { intervals.set(ms, fn); return ms; }, clearInterval(ms) { intervals.delete(ms); },
+    async fetch(path, init) {
+      const body = init?.body && JSON.parse(init.body);
+      switch (path) {
+        case "/api/session": return Response.json({ signedIn: true });
+        case "/api/pending": return Response.json([]);
+        case "/api/proposal": return Response.json({
+          id: "request_0", agentName: "Finance", tool: "payments.send", title: "Send a payment",
+          summary: "Send €12.34 to vendor@gateweave.com (test only)", risk: "high", requirePresence: true,
+          ...(ready && { presenceReady: true }),
+          args: { amountMinor: 1234, recipient: "vendor@gateweave.com", currency: "EUR" },
+          facts: [], status: "pending", expiresAt: Date.now() + 240000,
+        });
+        case "/api/policy?overview=1": return Response.json({ guide: policyGuide(), rules: [] });
+        default: assert.fail(path);
+      }
+    },
+  };
+  runPage(context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(node("approve").disabled, true);
+  assert.match(node("presence-steps").textContent, /^Step 1 of 2/);
+
+  // The companion finishes the check; the next poll flips the page to step two.
+  ready = true;
+  await intervals.get(15000)();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(node("presence-steps").textContent, "Live check done. Step 2 of 2: approve here.");
+  assert.equal(node("approve").disabled, false);
+});

@@ -33,8 +33,17 @@ function pendingProposal(origin: string, item: unknown): StagingProposal | undef
 }
 
 export function stagingClient(origin: string, key: string, open: (url: string) => Promise<void>,
-  notify: (id: string, status: ProposalStatus) => void = () => {}) {
+  notify: (id: string, status: ProposalStatus) => void = () => {},
+  onProposal: (proposal: StagingProposal) => void = () => {}) {
   let cached: StagingProposal[] = [];
+  const announced = new Set<string>();
+  function announceNew() {
+    for (const proposal of cached) {
+      if (announced.has(proposal.id)) continue;
+      announced.add(proposal.id);
+      onProposal(proposal);
+    }
+  }
   let failures = 0;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout>;
@@ -65,6 +74,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       if (!Array.isArray(list)) throw new Error("Invalid pending list");
       cached = list.slice(0, 50).flatMap(item => pendingProposal(origin, item) ?? []);
       failures = 0;
+      announceNew();
     } catch { failures++; }
     if (!stopped && !synced && before === generation) timer = setTimeout(poll, failures >= 3 ? 15000 : 3000);
   }
@@ -92,6 +102,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       failures = 0;
       backoff = 1000;
       clearTimeout(timer);
+      announceNew();
     };
     // Closing can report another error; detach first so the two never recurse.
     socket.onerror = () => { socket.onerror = null; socket.close(); };

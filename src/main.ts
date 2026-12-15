@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, ipcMain, shell } from "electron";
+import { app, BrowserWindow, Menu, Notification, ipcMain, shell } from "electron";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createVideoWriter } from "./videoWriter";
 import os from "node:os";
@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { prepareRealMeasurement, protectMeasurementPort } from "./measurement";
 
 import { stagingClient, stagingOrigin } from "./staging";
+import { presenceHandoff } from "./presenceHandoff";
 
 function loadEnv(): Record<string, string> {
   try {
@@ -79,7 +80,8 @@ function createWindow(): void {
   }));
   if (origin && agentKey) {
     const client = stagingClient(origin, agentKey, url => shell.openExternal(url),
-      (id, status) => wc.send("pulsegate:status", id, status));
+      (id, status) => wc.send("pulsegate:status", id, status),
+      presenceHandoff(win, init => new Notification(init), process.platform));
     for (const method of ["pending", "status", "watch", "startPresence", "finishPresence", "openApproval"] as const) {
       wc.ipc.handle("pulsegate:" + method, (event, id: unknown, turnsOnly: unknown) => {
         if (event.senderFrame !== wc.mainFrame || event.senderFrame?.url !== page) throw new Error("Invalid caller");

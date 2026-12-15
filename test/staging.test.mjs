@@ -2243,7 +2243,9 @@ test("a second account cannot sign the first account's accepted presence", async
   sql.prepare("INSERT INTO staging_sessions VALUES (?, 'second', ?, ?, NULL)").run(hash(value), Date.now(), Date.now() + 60000);
   const second = randomBytes(32).toString("base64url");
   sql.prepare("INSERT INTO approval_passkeys VALUES (?, ?, ?, 0, NULL, 'second')").run(second, second, credential.publicKey);
-  assert.equal((await view(session)).waitingFor, undefined);
+  const mine = await view(session);
+  assert.equal(mine.waitingFor, undefined);
+  assert.equal(mine.presenceReady, true);
   const mismatch = await view(value);
   assert.equal(JSON.stringify(mismatch).includes(name), false);
   assert.equal(mismatch.waitingFor, true);
@@ -2252,6 +2254,19 @@ test("a second account cannot sign the first account's accepted presence", async
   assert.equal(denied.status, 409);
   assert.deepEqual(await denied.json(), { error: "presence_required", waitingFor: true });
   await ok(await start());
+});
+
+test("an expired own presence reads as presenceExpired, never as ready", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { request, submit, id, session } = await presenceAccount(t);
+  const view = () => request("proposal", { key: null, cookie: "__Host-pg_session=" + session, body: { id } }).then(ok);
+  assert.equal((await view()).presenceReady, undefined);
+  await ok(await submit());
+  assert.equal((await view()).presenceReady, true);
+  t.mock.timers.tick(180001);
+  const expired = await view();
+  assert.equal(expired.presenceReady, undefined);
+  assert.equal(expired.presenceExpired, true);
 });
 
 test("presence expiry between verification and receipt insert leaves counter and challenge untouched", async t => {

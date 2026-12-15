@@ -193,3 +193,61 @@ test("linked companion sends only the presence allowlist over the authenticated 
   assert.deepEqual(posts, [[origin + "/api/agent/presence/start", { id }],
     [origin + "/api/agent/presence/finish", { id, nonce, result }]]);
 });
+
+test("presence handoff focuses the window and notifies once per proposal", () => {
+  const { presenceHandoff } = require("../dist/presenceHandoff");
+  const events = [];
+  const win = {
+    focused: false, minimized: false,
+    isMinimized() { return this.minimized; },
+    isFocused() { return this.focused; },
+    restore() { events.push("restore"); this.minimized = false; },
+    show() { events.push("show"); },
+    focus() { events.push("focus"); },
+    flashFrame(flag) { events.push("flash:" + flag); },
+    once(event, listener) { events.push("once:" + event); this.onfocus = listener; },
+  };
+  const notifications = [];
+  const handoff = presenceHandoff(win, init => { notifications.push(init); return { show() { events.push("notify"); } }; }, "win32");
+
+  // A proposal without a live check never disturbs the approver.
+  handoff({ id: "plain", summary: "Email a report" });
+  assert.deepEqual(events, []);
+
+  // The first live-check proposal brings the companion forward exactly once.
+  handoff({ id: "live-1", summary: "Send €120 to vendor@example.com", requirePresence: true });
+  assert.deepEqual(events, ["show", "focus", "flash:true", "once:focus", "notify"]);
+  assert.deepEqual(notifications, [{ title: "PulseGate", body: "A live check is needed for Send €120 to vendor@example.com" }]);
+  win.onfocus();
+  assert.deepEqual(events.at(-1), "flash:false");
+
+  // The same proposal never steals focus again, a second one does.
+  events.length = 0;
+  handoff({ id: "live-1", summary: "Send €120 to vendor@example.com", requirePresence: true });
+  assert.deepEqual(events, []);
+  handoff({ id: "live-2", summary: "Delete orders", requirePresence: true });
+  assert.equal(events.includes("notify"), true);
+
+  // A focused window on any platform does not flash; Windows only flashes when focus was refused.
+  events.length = 0;
+  win.focused = true;
+  const mac = presenceHandoff(win, () => ({ show() { events.push("notify"); } }), "darwin");
+  mac({ id: "live-3", summary: "Grant access", requirePresence: true });
+  assert.equal(events.includes("flash:true"), false);
+});
+
+test("the staging client announces each new pending proposal once", async t => {
+  t.mock.method(globalThis, "WebSocket", function () { throw Error("offline"); });
+  const origin = "https://staging.test";
+  const id = crypto.randomUUID();
+  const item = { id, tool: "payments.send", args: { currency: "EUR", amountMinor: 100, recipient: "v@example.com" },
+    digest: "a".repeat(64), expiresAt: Date.now() + 300000, summary: "Test", requirePresence: true };
+  item.approvalUrl = origin + "/#approve=" + id;
+  t.mock.method(globalThis, "fetch", async () => Response.json([item]));
+  const proposals = [];
+  const client = stagingClient(origin, "test", async () => {}, () => {}, proposal => proposals.push(proposal.id));
+  t.after(client.stop);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(proposals, [id]);
+});
