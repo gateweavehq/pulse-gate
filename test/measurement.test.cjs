@@ -272,7 +272,7 @@ test("Windows chrome removes the menu, main keeps the key private and enforces a
       });
     });
   } };
-  const modules = { electron, "./staging": require("../dist/staging"), "./measurement": measurement, "./videoWriter": require("../dist/videoWriter.js"), "@smartspectra/node-sdk/main": binding,
+  const modules = { electron, "./staging": require("../dist/staging"), "./measurement": measurement, "./videoWriter": require("../dist/videoWriter.js"), "./presenceHandoff": require("../dist/presenceHandoff"), "@smartspectra/node-sdk/main": binding,
     "node:fs": { readFileSync() { throw Error(); } } };
   vm.runInNewContext(readFileSync(require.resolve("../dist/main.js"), "utf8"), {
     require: name => modules[name] ?? require(name), exports: {}, __dirname,
