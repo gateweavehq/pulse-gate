@@ -49,6 +49,8 @@ function runPage(context) {
     node(id).setAttribute ??= domElement().setAttribute;
   }
   context.consentText = consentText;
+  context.ruleLimits={daily:50000,emails:50};
+  document.createElementNS=()=>domElement();
   vm.runInNewContext(readFileSync("shared/hold.js", "utf8"), context);
   vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
 }
@@ -125,7 +127,7 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
       node("camera-details").open = true;
       assert.equal(node("consent-text").textContent, consentText);
       assert.equal(node("presence-panel").hidden, false);
-      assert.match(node("presence-steps").textContent, /^Live check done/);
+      assert.match(node("presence-steps").textContent, /^Step 2 of 2/);
     }
     assert.equal(node("facts").children[1].textContent, "<img>");
     assert.match(node("summary").textContent, /<img>/);
@@ -139,10 +141,10 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
     assert.equal(context.location.hash, "#requests");
     assert.equal(node("review").hidden, true);
     assert.equal(node("inbox").hidden, false);
-    assert.equal(node("notice").textContent, decision === "approve" ? "Approved · Send €12.34" : "Rejected");
-    assert.equal(context.window.timer.delay, 4000);
-    context.window.timer.callback();
-    assert.equal(node("snack").hidden, true);
+    assert.equal(node("outcome").textContent, decision === "approve" ? "Approved" : "Rejected");
+    assert.match(node("result-info").textContent,/Finance.*Send €12.34/);
+    assert.equal(node("result").hidden,false);
+    assert.equal(node("result-detail").href,"#history/"+id);
   });
 }
 
@@ -204,7 +206,7 @@ for (const expired of [false, true]) {
     assert.equal(node("reject").hidden, true);
     await node("reject").click(event);
     await node("redeem").click(event);
-    assert.match(node("status").textContent, expired ? /^This receipt expired$/ : /ran in simulation/);
+    assert.match(node("status").textContent, expired ? /^This approval expired. Try another practice request./ : /ran in simulation/);
     assert.equal(node("status").role, expired ? "alert" : "status");
     assert.equal(node("redeem").hidden, true);
     assert.equal(node("again").hidden, false);
@@ -306,7 +308,7 @@ test("a fragment change disables every action before the reload", () => {
   for (const id of ["begin", "enroll"]) node(id).disabled = false;
   listeners.hashchange();
   for (const id of ["begin", "enroll", "approve", "reject"]) assert.equal(node(id).disabled, true, id);
-  assert.equal(context.document.documentElement.hidden, true);
+  assert.notEqual(context.document.documentElement.hidden, true);
 });
 
 test("a registered tester can turn approval alerts on and off", async () => {
@@ -366,7 +368,7 @@ test("signed-out sign-in is visible outside Details and offers invite entry", as
   const html = readFileSync(new URL("../staging/assets/index.html", import.meta.url), "utf8");
   const visible = html.replace(/<details\b[\s\S]*?<\/details>/g, "");
   assert.match(visible, /<button id="signin"(?:(?!hidden)[^>])*>Sign in with passkey<\/button>/);
-  assert.match(visible, /id="show-invite"[^>]*>I have an invite/);
+  assert.match(visible, /id="show-invite"[^>]*>Use an invite/);
   const nodes = new Map();
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, { ...domElement(), focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, listener) { this[type] = listener; } });
@@ -400,11 +402,11 @@ test("signed-out sign-in is visible outside Details and offers invite entry", as
   await node("signin").click({ preventDefault() {} });
   assert.equal(node("account").hidden, true);
   assert.equal(node("signout").hidden, false);
-  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending"]);
+  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "session"]);
   assert.equal(node("practice").hidden, false);
   await node("practice").click({ preventDefault() {} });
   assert.equal(node("review").hidden, false);
-  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "approval/start"]);
+  assert.deepEqual(calls, ["session", "session/start", "session/finish", "pending", "session", "approval/start"]);
 });
 
 for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "expired-session"]) {
@@ -421,7 +423,7 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
       });
       return nodes.get(key);
     };
-    const get = async () => { throw Object.assign(new Error("Embedded browser refusal"), { name: "NotAllowedError" }); };
+    const get = async () => { throw Object.assign(new Error("Embedded browser refusal"), { name: ["clipboard-blocked","legacy"].includes(mode)?"SecurityError":"NotAllowedError" }); };
     const context = {
       window: { addEventListener() {} },
       setInterval: () => 1, clearInterval() {},
@@ -469,6 +471,13 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
       assert.deepEqual(routes, ["session", "proposal"]);
     }
     await node("approve").click({ preventDefault() {} });
+    if(["refused","expired-session"].includes(mode)){
+      assert.equal(node("passkey-recovery").hidden,true);
+      assert.equal(node("approve").disabled,mode==="expired-session");
+      assert.equal(routes.at(-1),"approval/abandon");
+      assert.match(node("status").textContent,mode==="expired-session"?/session ended/:/Cancelled. Nothing was approved/);
+      return;
+    }
     assert.equal(node("passkey-recovery").hidden, false);
     assert.equal(node("approval-recovery-link").hidden, false);
     const canonical = "https://pulse.example.test/#approve=" + id;
@@ -478,7 +487,7 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
     assert.equal(node("status").role, "alert");
     const expected = mode === "legacy" ? ["session", "proposal"] : ["session", "pending", "proposal"];
     if (mode !== "unavailable") expected.push("approval/start");
-    if (mode !== "unavailable" && mode !== "legacy") expected.push("approval/abandon");
+
     assert.deepEqual(routes, expected);
     if (mode === "legacy" || mode === "expired-session") {
       assert.match(node("passkey-recovery-detail").textContent, /wait for it to expire/);
@@ -587,7 +596,7 @@ test("two waiting requests open an inbox with a review button for each request",
   assert.equal(node("waiting").textContent, "2 requests waiting");
   const buttons = node("requests").children;
   assert.equal(buttons.length, 2);
-  assert.deepEqual(buttons[1].children.map(el => el.textContent), ["An agent", "Critical", "Delete data", "Delete <img>", undefined, "1 min left"]);
+  assert.deepEqual(buttons[1].children.map(el => el.textContent), ["Unknown agent", "Critical", "Delete data", "Delete <img>", undefined, "1 min left"]);
   buttons[1].click();
   assert.equal(location.hash, "#approve=opaque_34");
 });
@@ -668,7 +677,7 @@ test("Reload asks an already waiting or newly installed worker to activate", asy
   }
 });
 
-test("controllerchange defers reload until approval finishes", async () => {
+test("controllerchange offers reload and preserves the approval result", async () => {
   const { node, serviceWorker, prompt, location, routes, window } = await installedPage();
   await node("practice").click(clickEvent);
   const approval = holdApprove({ window }, node);
@@ -677,7 +686,8 @@ test("controllerchange defers reload until approval finishes", async () => {
   prompt.resolve({ toJSON: () => ({}) });
   await approval;
   assert.equal(routes.at(-1), "/api/approval/finish");
-  assert.equal(location.reloads, 1);
+  assert.equal(location.reloads, 0);
+  assert.equal(node("update").hidden,false);
 });
 
 for (const retryFails of [false, true]) {
@@ -731,7 +741,7 @@ for (const retryFails of [false, true]) {
     assert.equal(node("rule-count").textContent, "1 rule on");
     assert.equal(rows[0].children[1].textContent, "Off: asks you every time");
     assert.equal(rows[1].children[1].textContent, "Needs fixing: daily limit is lower than the per-request limit");
-    assert.equal(rows[3].children[1].textContent, "Up to 5 emails a day: 2 sent today");
+    assert.equal(rows[3].children[1].textContent, "Up to 5 emails a day");
     assert.equal(rows[3].children[2].textContent, "Only for agent <img>");
     assert.doesNotMatch(JSON.stringify(rows), /payments\.|email\.send/);
     rows[1].children[2].children[0].click();
@@ -794,7 +804,7 @@ test("decision bar puts Reject before the filled Approve button", () => {
   assert.match(bar, /id="approve" class="approve"/);
   assert.match(html, /id="notice" aria-live="polite"/);
   assert.match(html, /id="alert-switch" role="switch"/);
-  assert.match(html, /No requests waiting\.\s*<\/h2>\s*<p>You'll get a notification when an agent asks\./);
+  assert.match(html, /You’re all caught up<\/h2>\s*<p id="empty-help">New requests.*notification on your phone/);
 });
 
 const actions = [
@@ -915,10 +925,52 @@ test("pull refreshes pending, 15 s polling respects visibility and active tab", 
   assert.equal(count(), 3);
 });
 
+test("the countdown clock ignores small skew and smooths Date samples at the request midpoint", async () => {
+  const { context, intervals } = await mobilePage();
+  let device = 100000;
+  context.Date = class extends Date {
+    static now() { return device; }
+  };
+  async function sample(server, latency) {
+    device = 100000;
+    context.fetch = async () => {
+      device += latency;
+      return Response.json([], { headers: { Date: new Date(server).toUTCString() } });
+    };
+    await intervals.get(15000)();
+    return now();
+  }
+  const now = vm.runInNewContext("now", context);
+  assert.equal(await sample(99000, 200), 100200);
+  assert.equal(await sample(110000, 200), 110600);
+  assert.equal(await sample(110000, 400), 110800);
+  assert.equal(await sample(100000, 200), 100200);
+});
+
+test("an expired card remains focusable and ignores clicks", async () => {
+  const { context, node, intervals } = await mobilePage();
+  const card = node("requests").children[0];
+  context.Date = class extends Date {
+    static now() { return Date.now() + 300000; }
+  };
+  intervals.get(1000)();
+  assert.equal(card["aria-disabled"], "true");
+  assert.ok(!card.disabled);
+  card.click(clickEvent);
+  assert.equal(context.location.hash, "#requests");
+});
+
+test("review keeps short agent ids and shows the last six characters of long ids", async () => {
+  for (const [agentId, shown] of [["agent-0", "agent-0"], ["billing-agent-123456", "123456"]]) {
+    const { node } = await mobilePage("#approve=request_0", policyGuide(), { agentId });
+    assert.equal(node("requester").textContent, `Agent: <img> · ${shown}`);
+  }
+});
+
 test("history filters, local calendar groups, automatic label and pull refresh", async () => {
   const { node, calls } = await mobilePage("#history");
   const list = node("decisions");
-  assert.deepEqual(list.children.filter(row => !row.className).map(row => row.textContent), ["Today", "Yesterday", "Earlier"]);
+  assert.deepEqual(list.children.filter(row => !row.className).map(row => row.textContent), ["Today", "Yesterday", new Date(1).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"})]);
   assert.equal(list.children[2].children.at(-1).textContent, "Automatic: Refunds rule");
   for (const [index, button] of node("filters").children.entries()) {
     button.click();
@@ -981,11 +1033,11 @@ test("Rules levels link in order and keep the shared consent on a policy failure
   const html = readFileSync("staging/assets/index.html", "utf8");
   const levels = html.match(/<nav id="levels".*?<\/nav>/s)[0];
   assert.deepEqual([...levels.matchAll(/href="#(.*?)">(.*?)<\/a><\/h2>/g)].map(m => m.slice(1)), [
-    ["automatic", "Automatic"], ["always", "Ask me"], ["live-guide", "Ask me with a live check"],
+    ["automatic", "Automatic"], ["always", "Passkey"], ["live-guide", "Passkey + live check"],
   ]);
   assert.match(html, /<details id="live-guide".*?How the live check works.*?id="guide-summary".*?id="guide-consent".*?<\/details>/s);
   const { node } = await mobilePage("#rules", null);
-  assert.equal(node("rules").textContent, "Could not load automatic approvals.");
+  assert.equal(node("rules").children[0].textContent, "Could not load your limits. Try again.");
   assert.match(node("always-list").children[0].textContent, /Could not load/);
   assert.equal(node("preferences").hidden, false);
   assert.equal(node("guide-consent").textContent, consentText);
@@ -1012,8 +1064,8 @@ test("Rules badges follow the server classification including admin access", asy
   for (const admin of [true, false]) {
     guide.rows.find(row => row.label === "Granting admin access").live = admin;
     const { node } = await mobilePage("#rules", guide);
-    assert.deepEqual(node("always-list").children.map(row => [row.textContent, row.children[0].textContent]),
-      guide.rows.map(({ label, live }) => [label, live ? "Passkey + live check" : "Passkey"]));
+    assert.deepEqual(node("always-list").children.map(row => [row.children[1].children[0].textContent, row.children[2].textContent]),
+      [...guide.rows.map(({ label, live }) => [label, live ? "Passkey + live check" : "Passkey"]),["Email to many people","Passkey"]]);
   }
 });
 
@@ -1059,7 +1111,7 @@ test("one review orders payment, words, recipient, agent, reason, rule and conse
   assert.equal(node("first-payment").hidden, false);
   assert.equal(node("requester").textContent, "Agent: <img>");
   assert.equal(node("reason").textContent, "Reason: Boarding fee");
-  assert.equal(node("why").textContent, "Over €100: PulseGate asks for a live check");
+  assert.equal(node("why").textContent, "Over €100.00: PulseGate asks for a live check");
   const repeat = await mobilePage("#approve=request_0", policyGuide(), { firstPayment: false, args: { amountMinor: 101 } });
   assert.equal(repeat.node("amount-words").textContent, "one euro and one cent");
   assert.equal(repeat.node("first-payment").hidden, true);
@@ -1073,7 +1125,7 @@ test("deletion needs an exact target and a continuous hold, with a reduced-motio
   assert.match(button.className, /destructive/);
   assert.ok(button["aria-label"].includes(button.textContent));
   assert.match(button["aria-label"], /1.5 seconds.*Space or Enter/);
-  assert.equal(node("why").textContent, "Deleting data always asks you");
+  assert.equal(node("why").textContent, "You always review requests to delete data.");
   assert.equal(node("consequences").textContent, "This cannot be undone. Test only.");
   assert.equal(button.disabled, true);
   for (const value of ["Orders", "orders ", "orders"]) {
@@ -1101,7 +1153,7 @@ test("deletion needs an exact target and a continuous hold, with a reduced-motio
   assert.equal(button.textContent, "Hold 1.5 s");
   context.tick();
   assert.equal(button.textContent, "Hold 1.0 s");
-  assert.equal(button["aria-label"], button.textContent);
+  assert.match(button["aria-label"], /Hold for 1.5 seconds/);
   button.keyup({ key: "Enter" });
   context.window.timer.callback();
   assert.equal(prompts, 0);
@@ -1159,7 +1211,7 @@ test("guarded WebAuthn runs synchronously only on the matching release", async (
 
 test("payment review distinguishes the live threshold from a personal rule", async () => {
   const guide = { ...policyGuide(), maxPayment: 7500 };
-  for (const [amountMinor, why] of [[7500, "At €75: PulseGate asks for a live check"], [3000, "Over your €20 automatic limit"]]) {
+  for (const [amountMinor, why] of [[7500, "At €75.00: PulseGate asks for a live check"], [3000, "Over your €20.00 automatic limit"]]) {
     const { node } = await mobilePage("#approve=request_0", guide, { automaticLimit: 2000, args: { amountMinor } });
     assert.equal(node("why").textContent, why);
   }
@@ -1336,7 +1388,7 @@ test("local expiry resets a ready hold before release", async () => {
   assert.equal(page.button["data-holding"], "false");
   page.release();
   assert.equal(page.prompts(), 0);
-  assert.equal(page.node("status").textContent, "Expired");
+  assert.equal(page.node("outcome").textContent, "Expired");
 });
 
 for (const status of ["rejected", "expired", "approved"]) {
@@ -1352,7 +1404,7 @@ for (const status of ["rejected", "expired", "approved"]) {
     page.release();
     assert.equal(page.prompts(), 0);
     assert.equal(page.button.hidden, true);
-    assert.match(page.node("status").textContent, new RegExp(`^${status}`, "i"));
+    assert.match(page.node("outcome").textContent, new RegExp(`^${status}`, "i"));
   });
 }
 
@@ -1463,7 +1515,7 @@ async function typeConfirmation(page, value) {
 }
 
 for (const [amountMinor, label, values] of [
-  [490000, "4900", ["4900", "4,900", "4900.00", "4,900.00"]],
+  [490000, "4900", ["4900", "4,900", "4900.00", "4,900.00","4.900,00"]],
   [1234, "12.34", ["12.34", "12,34"]],
 ]) {
   test(`typed payment accepts displayed forms of ${label}`, async () => {
@@ -1548,8 +1600,8 @@ test("a queued scroll from before pointerdown cannot cancel a hold", async () =>
 
 for (const [error, message] of [
   ["presence_expired", "Your live check expired. Run it again on your computer, then approve here."],
-  ["presence_required", "Step 1: run the live check on your computer. Step 2: approve here."],
-  ["approval_unavailable", "This action is no longer available. Review a new test action."],
+  ["presence_required", "Run the live check on your computer, then approve here."],
+  ["approval_unavailable", "We couldn’t confirm the decision. Check History before trying again."],
 ]) {
   test("approval hold explains " + error, async () => {
     const page = await guardedPage();
@@ -1562,7 +1614,7 @@ for (const [error, message] of [
 
 test("presence panel guides the two steps, gates approval and follows the live result", async () => {
   const html = readFileSync("staging/assets/index.html", "utf8");
-  assert.match(html, /id="presence-panel" role="status" aria-live="polite" hidden/);
+  assert.match(html, /id="presence-panel" hidden>\s*<strong id="presence-state" role="status"/);
   for (const control of ['id="approve"', 'id="typed-approve"']) {
     assert.ok(html.indexOf('id="presence-panel"') < html.indexOf(control), "panel before any approve control");
   }
@@ -1571,19 +1623,19 @@ test("presence panel guides the two steps, gates approval and follows the live r
   const needed = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
   assert.equal(needed.node("presence-panel").hidden, false);
   assert.equal(needed.node("presence-steps").textContent,
-    "Step 1 of 2: on your computer, open PulseGate and press Start check. Step 2 of 2: approve here.");
+    "Step 1 of 2: Open PulseGate on your computer and choose Start check. Then return here to approve.");
   assert.equal(needed.node("approve").disabled, true);
   assert.equal(needed.node("typed-approve").disabled, true);
   assert.match(needed.node("consequences").textContent, /A live check on your computer comes first/);
 
   // Done: the signed-in approver's presence is ready.
   const done = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, presenceReady: true });
-  assert.match(done.node("presence-steps").textContent, /^Live check done\. Step 2 of 2: approve here\.$/);
+  assert.match(done.node("presence-steps").textContent, /^Step 2 of 2: Use your passkey to approve here\.$/);
   assert.equal(done.node("approve").disabled, false);
 
   // Expired: the approver's presence ran out and the check must start again.
   const expired = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, presenceExpired: true });
-  assert.match(expired.node("presence-steps").textContent, /^The live check expired/);
+  assert.match(expired.node("presence-steps").textContent, /^Open PulseGate on your computer/);
   assert.equal(expired.node("approve").disabled, true);
 
   // No presence requirement: the panel never shows.
@@ -1631,13 +1683,13 @@ test("the panel updates live when the presence result arrives while reviewing", 
   ready = true;
   await intervals.get(15000)();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(node("presence-steps").textContent, "Live check done. Step 2 of 2: approve here.");
+  assert.equal(node("presence-steps").textContent, "Step 2 of 2: Use your passkey to approve here.");
   assert.equal(node("approve").disabled, false);
 });
 
 test("a presence error from the server flips the panel and keeps approval closed (M1)", async () => {
   const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, presenceReady: true });
-  assert.match(node("presence-steps").textContent, /^Live check done/);
+  assert.match(node("presence-steps").textContent, /^Step 2 of 2/);
   assert.equal(node("approve").disabled, false);
   // The window runs out before the next poll; the server says so on the approve attempt.
   context.fetch = async path => {
@@ -1649,7 +1701,7 @@ test("a presence error from the server flips the panel and keeps approval closed
   node("approve").pointerup({ type: "pointerup", pointerId: 7, preventDefault() {} });
   await new Promise(resolve => setImmediate(resolve));
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(node("presence-steps").textContent, /^The live check expired/);
+  assert.match(node("presence-steps").textContent, /^Open PulseGate on your computer/);
   assert.equal(node("approve").disabled, true);
 });
 
@@ -1784,6 +1836,108 @@ test("the presence flip keeps a half-typed deletion target (M4)", async () => {
   ready = true;
   await intervals.get(15000)();
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(node("presence-steps").textContent, /^Live check done/);
+  assert.match(node("presence-steps").textContent, /^Step 2 of 2/);
   assert.equal(node("delete-target").value, "orders", "the typed target survives the flip");
+});
+
+test("a short press explains the hold and assistive activation opens typed confirmation", async () => {
+  const page = await guardedPage();
+  await page.press();
+  page.release();
+  assert.match(page.node("hold-message").textContent, /1.5 seconds/);
+  page.button.click({ ...clickEvent, detail: 0 });
+  assert.equal(page.node("typed-confirm").hidden, false);
+  assert.equal(page.prompts(), 0);
+});
+
+test("a second short pointer activation opens typed confirmation", async () => {
+  const page = await guardedPage();
+  for (let i = 0; i < 2; i++) {
+    await page.press();
+    page.release();
+    page.button.click({ ...clickEvent, detail: 1 });
+    assert.equal(page.node("typed-confirm").hidden, i === 0);
+  }
+  assert.match(page.node("hold-message").textContent, /1.5 seconds/);
+  assert.equal(page.prompts(), 0);
+});
+
+test("background refresh removes missing cards while buffering new requests", async () => {
+  const { node, context, intervals } = await mobilePage();
+  const [first] = await (await context.fetch("/api/pending", {})).json();
+  context.fetch = async () =>
+    Response.json([
+      {
+        id: "new-request",
+        title: "Delete data",
+        summary: "Delete orders",
+        risk: "critical",
+        expiresAt: Date.now() + 10000,
+      },
+      first,
+    ]);
+  await intervals.get(15000)();
+  assert.deepEqual(node("requests").children.map(card => card.id), [`card-${first.id}`]);
+  assert.equal(node("new-requests").hidden, false);
+  node("new-requests").click();
+  assert.equal(node("requests").children[0].id, "card-new-request");
+  context.fetch = async () => {
+    throw Error("network");
+  };
+  await intervals.get(15000)();
+  assert.equal(node("requests").children[0].id, "card-new-request");
+  assert.equal(node("refresh-error").hidden, false);
+  assert.equal(node("status").textContent, "");
+});
+
+test("navigating during a passkey prompt keeps the request and displays its outcome", async () => {
+  const { context, node } = await mobilePage("#approve=request_0");
+  const { promise, resolve } = Promise.withResolvers();
+  const get = context.fetch;
+  context.navigator.credentials.get = () => promise;
+  context.fetch = async (path, init) => {
+    if (path === "/api/approval/start") return Response.json({ id: "challenge", options: {} });
+    if (path === "/api/approval/finish") return Response.json({ approved: true });
+    if (path.startsWith("/api/history/"))
+      return Response.json({
+        status: "approved",
+        summary: "Send €60.00 to a@example.org",
+        decidedBy: "you",
+        decidedAt: Date.now(),
+      });
+    return get(path, init);
+  };
+  const approval = node("approve").click(clickEvent);
+  await new Promise((done) => setImmediate(done));
+  const forward = test.mock.fn();
+  context.history.go = forward;
+  for (let i = 0; i < 2; i++) {
+    context.location.hash = "#requests";
+    context.window.hashchange();
+    assert.equal(forward.mock.calls[i].arguments[0], 1);
+    context.location.hash = "#approve=request_0";
+    context.window.hashchange();
+  }
+  context.location.hash = "#history";
+  context.window.hashchange();
+  assert.notEqual(context.document.documentElement.hidden, true);
+  assert.equal(node("review").hidden, false);
+  resolve({ toJSON: () => ({}) });
+  await approval;
+  assert.equal(node("outcome").textContent, "Approved");
+  assert.equal(context.location.hash, "#requests");
+});
+
+test("an ambiguous approval finish re-reads the request before reporting the result", async () => {
+  const { context, node } = await mobilePage("#approve=request_0");
+  context.fetch = async (path) => {
+    if (path === "/api/approval/start") return Response.json({ id: "challenge", options: {} });
+    if (path === "/api/approval/finish") throw Error("connection lost");
+    if (path === "/api/proposal")
+      return Response.json({ ...reviewFields, summary: "Send €60.00 to a@example.org", status: "approved" });
+    return Response.json({ error: "not_found" }, { status: 404 });
+  };
+  await node("approve").click(clickEvent);
+  assert.equal(node("outcome").textContent, "Approved");
+  assert.equal(node("review").hidden, true);
 });

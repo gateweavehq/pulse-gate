@@ -27,6 +27,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/bundle-companion.cjs",
     "build:site": "node scripts/build-site.cjs",
+    "seed:local": "node scripts/seed-local.mjs",
     "dev:local": "npx --yes wrangler@4.150.0 dev --local --config staging/wrangler.local.jsonc",
     "dev": "tsc -p tsconfig.json --watch",
     "start": "npm run build && electron .",

@@ -1,3 +1,4 @@
+import ruleLimits from "../shared/rule-limits.cjs";
 import { notFound } from "./not-found.js";
 import { withSentry } from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
@@ -274,9 +275,9 @@ async function redeem(env: Env, token: string, digest: string, tier: "practice" 
   return used ? json({ simulated: true }) : json({ error: "receipt_refused" }, 409);
 }
 
-const maxDaily = 50_000;
+const maxDaily = ruleLimits.daily;
 const day = 86_400_000;
-const maxEmails = 50;
+const maxEmails = ruleLimits.emails;
 const labels = new Map([
   ["payments.send", "Payments"],
   ["payments.refund", "Refunds"],
@@ -395,22 +396,99 @@ async function applyPolicy(env: Env, agent: string, tool: string, args: unknown,
   return issued ? { id: rule.id, maxAmountMinor: rule.maxAmountMinor } : null;
 }
 
-async function history(db: Env["DB"]) {
-  const { results } = await db.prepare(`SELECT ${proposalColumns}, agent_id AS agentId, decided_by,
-    CASE WHEN status = 'pending' THEN 'expired' ELSE status END AS status,
-    coalesce(decided_at, CASE WHEN status IN ('expired','pending') THEN expires_at ELSE created_at END) AS decidedAt
-    FROM staging_proposals WHERE status <> 'pending' OR expires_at <= ?
-    ORDER BY decidedAt DESC, rowid DESC LIMIT 30`).bind(Date.now())
-    .all<Proposal & { agentId: string | null; decided_by: string | null; decidedAt: number }>();
-  return json(results.map(p => {
-    const view = presentation(p);
-    const decidedBy = p.status === "expired" || p.status === "rejected" ? p.status :
-      p.decided_by?.startsWith("policy:") ? `Automatic: ${labels.get(p.tool) ?? "Approval"} rule` : "you";
-    return { id: p.id, title: view?.title ?? "Unknown action", summary: view?.summary ?? "", risk: view?.risk ?? "high",
-      status: p.status, decidedBy, decidedAt: p.decidedAt, agentId: p.agentId };
-  }));
+interface Decision extends Proposal {
+  agentId: string | null;
+  decided_by: string | null;
+  decidedAt: number;
+  createdAt: number;
+  owner: string | null;
+  approver: string | null;
+  recordId: string | null;
+  issuedAt: number | null;
+  validUntil: number | null;
+  usedAt: number | null;
+  ruleAction: string | null;
+  maximum: number | null;
+  daily: number | null;
 }
 
+async function history(db: Env["DB"], session: Session, url: URL) {
+  const id = url.pathname.slice("/api/history/".length);
+  const cursor = url.searchParams.get("before");
+  const tie = url.searchParams.get("beforeId");
+  const before = Number(cursor ?? Number.MAX_SAFE_INTEGER);
+  if (!Number.isSafeInteger(before) || (cursor === null ? tie !== null : !cursor || !tie)) {
+    return json({ error: "invalid_request" }, 400);
+  }
+  // Page before joining. The id breaks ties when decisions share a millisecond.
+  const { results } = await db
+    .prepare(`WITH page AS (
+    SELECT ${proposalColumns}, agent_id AS agentId, decided_by, created_at AS createdAt, challenge_id,
+      CASE WHEN status = 'pending' THEN 'expired' ELSE status END AS status,
+      coalesce(decided_at, CASE WHEN status IN ('expired','pending') THEN expires_at ELSE created_at END) AS decidedAt
+    FROM staging_proposals WHERE (status <> 'pending' OR expires_at <= ?)
+      AND ${id ? "id = ?" : "(decidedAt, id) < (?, ?)"}
+    ORDER BY decidedAt DESC, id DESC LIMIT 31)
+    SELECT p.*, r.approver_id AS owner, a.name AS approver,
+      CASE WHEN length(r.jti)>8 THEN substr(r.jti,1,8) END AS recordId,
+      r.issued_at AS issuedAt, r.expires_at AS validUntil, r.consumed_at AS usedAt,
+      s.action AS ruleAction, s.max_amount_minor AS maximum, s.daily_limit_minor AS daily
+    FROM page p LEFT JOIN approval_receipts r ON r.challenge_id=p.challenge_id
+    LEFT JOIN staging_approvers a ON a.id=r.approver_id
+    LEFT JOIN staging_policy_rules s ON s.id=substr(p.decided_by,8) AND s.action=p.tool
+    ORDER BY p.decidedAt DESC,p.id DESC`)
+    .bind(Date.now(), ...(id ? [id] : [before, tie ?? ""]))
+    .all<Decision>();
+  if (id && !results.length) return json({ error: "not_found" }, 404);
+  const rows = results.slice(0, 30).map((p) => {
+    const view = presentation(p);
+    const automatic = p.decided_by?.startsWith("policy:");
+    const label = (labels.get(p.tool) ?? "Approval") + " rule";
+    const decidedBy =
+      p.status === "expired" || p.status === "rejected"
+        ? p.status
+        : automatic
+          ? "Automatic: " + label
+          : p.owner === session.id
+            ? "you"
+            : p.approver || "another approver";
+    const row = {
+      id: p.id,
+      title: view?.title ?? "Unknown action",
+      summary: view?.summary ?? "",
+      risk: view?.risk ?? "high",
+      status: p.status,
+      decidedBy,
+      decidedAt: p.decidedAt,
+      agentId: p.agentId,
+    };
+    if (!id) return row;
+    // Rule edits create a new id. The retained row holds the original limits.
+    // Completed proposals lose presence data, but issuance proves a required check passed.
+    return {
+      ...row,
+      facts: view?.facts ?? [],
+      reason: view?.reason,
+      agentName: p.agentName,
+      createdAt: p.createdAt,
+      expiresAt: p.expires_at,
+      usedAt: p.usedAt,
+      requirePresence: Boolean(p.require_presence),
+      presenceCompleted: Boolean(p.require_presence && p.issuedAt != null),
+      rule: automatic
+        ? { label, currentLabelOnly: !p.ruleAction, maxAmountMinor: p.maximum, dailyLimitMinor: p.daily }
+        : null,
+      actionFingerprint: /^[a-f0-9]{64}$/.test(p.action_hash) ? p.action_hash.slice(0, 12) : null,
+      record:
+        p.issuedAt == null
+          ? null
+          : { id: p.recordId, issuedAt: p.issuedAt, expiresAt: p.validUntil, used: p.usedAt != null },
+    };
+  });
+  const response = json(id ? rows[0] : rows);
+  if (!id) response.headers.set("X-Has-More", String(results.length > 30));
+  return response;
+}
 async function paymentReview(db: Env["DB"], p: Proposal, owner?: string) {
   if (p.tool !== "payments.send" && p.tool !== "payments.refund") return {};
   if (!owner || p.status !== "pending") return { maxPayment };
@@ -601,10 +679,10 @@ const handler = {
         const session = await readSession(request, env);
         return json({ signedIn: !!session, name: session?.name ?? null, keyPathEnabled: !!migrationKey(env) });
       }
-      if (request.method === "GET" && ["/api/policy", "/api/history"].includes(url.pathname)) {
+      if (request.method === "GET" && (url.pathname === "/api/policy" || /^\/api\/history(?:\/[^/]+)?$/.test(url.pathname))) {
         const session = url.origin === env.STAGING_ORIGIN && await readSession(request, env);
         if (!session) return json({ error: "unauthorized" }, 401);
-        return await (url.pathname === "/api/history" ? history(env.DB) : listRules(env.DB, session, url.searchParams.get("overview") === "1"));
+        return await (url.pathname !== "/api/policy" ? history(env.DB, session, url) : listRules(env.DB, session, url.searchParams.get("overview") === "1"));
       }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
       const agentRoute = url.pathname.startsWith("/api/agent/");

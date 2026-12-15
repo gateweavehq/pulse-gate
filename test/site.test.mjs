@@ -74,7 +74,7 @@ test("each matching path serves a single copy of each expected header", () => {
 test("approval manifest points to installable PNG icons in the built site", () => {
   const { icons, ...settings } = JSON.parse(read("manifest.webmanifest", staging));
   assert.deepEqual(settings, {
-    name: "PulseGate Staging", short_name: "PulseGate", start_url: "/#pending", scope: "/",
+    id:"/", lang:"en", name: "PulseGate Staging", short_name: "PulseGate", start_url: "/#pending", scope: "/",
     display: "standalone", theme_color: "#f7f5f1", background_color: "#f7f5f1",
     shortcuts: [{ name: "Waiting requests", url: "/#pending" }],
   });
@@ -198,13 +198,13 @@ test("built approval page fits safe areas and keeps decision buttons within reac
   const css = read("styles.css", staging);
   assert.match(read("index.html", staging), /name="viewport" content="[^"]*viewport-fit=cover/);
   for (const selector of ["#tabs", ".action-bar"]) {
-    const bar = css.split(".approve-app " + selector + " {")[1].split("}")[0];
-    assert.match(bar, /position: fixed/);
+    const bar=css.match(new RegExp("\\.approve-app "+selector+"\\s*\\{[^}]+position:\\s*(?:sticky|fixed)[^}]+"))[0];
+    assert.match(bar,selector==="#tabs"?/position:\s*fixed/:/position:\s*sticky/);
     assert.match(bar, /env\(safe-area-inset-bottom\)/);
   }
   for (const [selector, minimum] of [["button", 48], [".action-bar button", 56]]) {
     const block = css.split(".approve-app " + selector)[1].split("}")[0];
-    assert.ok(Number(block.match(/min-height: (\d+)px/)[1]) >= minimum);
+    assert.ok(Number(block.match(/min-height:\s*(\d+)px/)[1]) >= minimum);
   }
 });
 
@@ -213,8 +213,8 @@ test("staging sets light and dark theme colors and uses two columns on desktop",
   assert.match(html, /name="theme-color" content="#f7f5f1" media="\(prefers-color-scheme: light\)"/);
   assert.match(html, /name="theme-color" content="#181c19" media="\(prefers-color-scheme: dark\)"/);
   const desktop = read("styles.css", staging).split("@media (min-width: 960px)")[1];
-  assert.match(desktop, /\.approve-app #tabs \{[^}]*flex-direction: column/);
-  assert.match(desktop, /\.approve-app \.workspace \{[^}]*grid-template-columns: minmax\([^)]+\) minmax\(/);
+  assert.match(desktop, /\.approve-app #tabs \{[^}]*flex-direction:\s*column/);
+  assert.match(desktop, /\.approve-app \.workspace:has\(#review:not\(\[hidden\]\)\)\s*\{[^}]*grid-template-columns:\s*minmax\([^)]+\) minmax\(/);
 });
 
 test("the built browser shell embeds the companion consent and documents the SDK interval", () => {
@@ -230,14 +230,20 @@ test("the built browser shell embeds the companion consent and documents the SDK
 });
 
 test("external destinations, staging footer and accessible hold feedback ship in both builds", () => {
-  for (const page of [read("index.html"), read("privacy.html"), read("index.html", staging)]) {
+  for (const page of [read("index.html"), read("privacy.html")]) {
     assert.doesNotMatch(page, /—|>Private staging</);
     const links = [...page.matchAll(/<a [^>]*href="https:\/\/[^"]+"[^>]*>(.*?)<\/a>/g)];
     assert.ok(links.length);
     for (const [, content] of links) assert.match(content, /aria-hidden="true">↗.*class="sr-only"> goes to [^<]+/);
   }
   const html = read("index.html", staging);
-  assert.match(html, /<footer>.*Privacy.*Contact.*<\/footer>/s);
+  const footer=html.match(/<footer>(.*?)<\/footer>/s)[1];
+  assert.doesNotMatch(footer,/↗|target=|goes to/);
+  assert.match(footer,/<a href="https:\/\/pulse\.gateweave\.com\/privacy">Privacy<\/a>/);
+  assert.match(footer,/<a href="mailto:support@gateweave.com">Contact<\/a>/);
+  assert.equal(footer.match(/<span aria-hidden="true">·<\/span>/g)?.length, 2);
+  assert.match(footer, /<\/span> PulseGate by Gateweave$/);
+  assert.doesNotMatch(html,/—/);
   assert.match(html, /Open in your browser.*Try again.*approval-recovery-url/s);
   for (const output of [site, staging]) {
     const css = read("styles.css", output);
@@ -295,4 +301,13 @@ test("homepage accepts only the displayed payment digits for a simulated receipt
     assert.equal(node("receipt").hidden === false, value === "4900");
   }
   assert.equal(node("typed-confirm").hidden, true);
+});
+
+test("only the mobile approval bar sticks to the safe bottom edge", () => {
+  const css = read("styles.css", staging);
+  assert.match(
+    css,
+    /@media \(max-width: 600px\)\s*\{\s*\.approve-app \.action-bar\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0[^}]*safe-area-inset-bottom/,
+  );
+  assert.equal(css.match(/\.action-bar\s*\{[^}]*position:\s*sticky/g)?.length, 1);
 });

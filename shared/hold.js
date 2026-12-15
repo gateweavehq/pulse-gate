@@ -14,6 +14,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
       forms.add(`${whole}.${fraction}`);
       forms.add(`${grouped}.${fraction}`);
       forms.add(`${whole},${fraction}`);
+      forms.add(`${grouped.replaceAll(",", ".")},${fraction}`);
     }
     return { expected, forms };
   }
@@ -74,14 +75,15 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
       if (event.repeat) return;
     } else if (event.button !== 0 || event.isPrimary === false) return;
     if (active) return;
+    const repeated = message.textContent === shortPress;
     message.textContent = "";
-    const hold = { started: event.timeStamp, key: event.key, pointerId: event.pointerId };
+    const hold = { repeated, started: event.timeStamp, key: event.key, pointerId: event.pointerId };
     // Mouse activation starts at pointerdown. A late challenge must not
     // extend the release window beyond that activation.
     if (event.pointerType === "mouse") hold.mouseDeadline = event.timeStamp + 4500;
     const pending = prepare?.();
     hold.prepared = !pending;
-    pending?.then(ok => {
+    pending?.then((ok) => {
       if (active !== hold) return;
       if (!ok) return reset();
       hold.prepared = true;
@@ -95,14 +97,14 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
       let ticks = 3;
       const display = () => {
         button.textContent = "Hold " + (ticks-- / 2).toFixed(1) + " s";
-        button.setAttribute("aria-label", button.textContent);
       };
       display();
       hold.countdown = window.setInterval(display, 500);
     }
     function arm() {
       if (button.hidden || button.disabled || document.hidden) return reset();
-      const remaining = hold.mouseDeadline === undefined ? readyMs : Math.min(readyMs, hold.mouseDeadline - performance.now());
+      const remaining =
+        hold.mouseDeadline === undefined ? readyMs : Math.min(readyMs, hold.mouseDeadline - performance.now());
       if (remaining <= 0) return expire(hold);
       hold.ready = true;
       hold.expiresAt = Date.now() + remaining;
@@ -122,27 +124,48 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     }, 1500);
   }
 
-  const instructions = "Hold to approve. Hold for 1.5 seconds with your finger, mouse, Space or Enter. Release to approve.";
+  const instructions =
+    "Hold to approve. Hold for 1.5 seconds with your finger, mouse, Space or Enter. Release to approve.";
   function release(event) {
     if (!active || event.key !== active.key || event.pointerId !== active.pointerId) return;
     // A release can reach the event queue before a delayed expiry timer.
-    if (active.ready && (Date.now() >= active.expiresAt ||
-        (active.mouseDeadline !== undefined && performance.now() >= active.mouseDeadline))) return expire(active);
-    const { ready, elapsed } = active;
+    if (
+      active.ready &&
+      (Date.now() >= active.expiresAt ||
+        (active.mouseDeadline !== undefined && performance.now() >= active.mouseDeadline))
+    )
+      return expire(active);
+    const { ready, elapsed, repeated } = active;
     reset();
     if (elapsed && !ready) return releasedWhileWaiting?.();
     if (ready && required) return submitOnce(event);
+    if (repeated || event.key) expand();
+    explain();
+  }
+  const shortPress = "Press and hold for 1.5 seconds, then release.";
+  let feedbackTimer;
+  function explain() {
+    message.textContent = shortPress;
+    window.clearTimeout(feedbackTimer);
+    feedbackTimer = window.setTimeout(() => {
+      if (message.textContent === shortPress) message.textContent = "";
+    }, 6000);
   }
   button.addEventListener("keyup", release);
   button.addEventListener("pointerup", release);
-  button.addEventListener("click", event => {
+  button.addEventListener("click", (event) => {
     if (!required) return submitOnce(event);
     event.preventDefault();
+    if (inFlight || button.disabled || active) return;
+    if (event.detail === 0 && !toggle.hidden) expand();
+    if (!message.textContent) explain();
   });
   // A long press must not select the label or open the callout menu (iOS
   // Safari ignores unprefixed user-select). Only matters while a hold is required.
   for (const type of ["selectstart", "contextmenu"]) {
-    button.addEventListener(type, event => { if (required) event.preventDefault(); });
+    button.addEventListener(type, (event) => {
+      if (required) event.preventDefault();
+    });
   }
   button.addEventListener("keydown", start);
   button.addEventListener("pointerdown", start);
@@ -151,36 +174,53 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
   button.addEventListener("blur", blur);
   button.addEventListener("pointerleave", left);
   // Touch browsers implicitly capture the pointer and may suppress pointerleave.
-  button.addEventListener("pointermove", event => {
+  button.addEventListener("pointermove", (event) => {
     if (!active || active.pointerId !== event.pointerId) return;
     const rect = button.getBoundingClientRect();
-    if (event.clientX < rect.left || event.clientX > rect.right ||
-        event.clientY < rect.top || event.clientY > rect.bottom) left();
+    if (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    )
+      left();
   });
   for (const type of ["pointercancel", "lostpointercapture"]) {
     button.addEventListener(type, () => cancel("the hold was interrupted"));
   }
   // A second finger can land anywhere. Let start handle contacts on the button
   // so the same pointerdown cannot cancel one hold and start another.
-  document.addEventListener("pointerdown", event => {
-    if (event.target !== button) secondContact(event);
-  }, true);
-  document.addEventListener("touchstart", event => {
-    if (event.touches.length > 1) cancel("a second finger touched the screen");
-  }, { capture: true, passive: true });
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.target !== button) secondContact(event);
+    },
+    true,
+  );
+  document.addEventListener(
+    "touchstart",
+    (event) => {
+      if (event.touches.length > 1) cancel("a second finger touched the screen");
+    },
+    { capture: true, passive: true },
+  );
   // Track each scroller separately so momentum predating a hold can finish.
   const scrolling = new WeakMap();
-  document.addEventListener("scrollend", event => scrolling.delete(event.target), true);
-  document.addEventListener("scroll", event => {
-    const target = event.target ?? document;
-    const last = scrolling.get(target);
-    const now = Date.now();
-    scrolling.set(target, now);
-    // Older browsers lack scrollend. Treat a pause as the end of a scroll.
-    if (last !== undefined && ("onscrollend" in target || now - last < 150)) return;
-    if (!active || event.timeStamp <= active.started) return;
-    cancel("the page scrolled");
-  }, true);
+  document.addEventListener("scrollend", (event) => scrolling.delete(event.target), true);
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      const target = event.target ?? document;
+      const last = scrolling.get(target);
+      const now = Date.now();
+      scrolling.set(target, now);
+      // Older browsers lack scrollend. Treat a pause as the end of a scroll.
+      if (last !== undefined && ("onscrollend" in target || now - last < 150)) return;
+      if (!active || event.timeStamp <= active.started) return;
+      cancel("the page scrolled");
+    },
+    true,
+  );
   window.addEventListener("blur", blur);
   window.addEventListener("pagehide", blur);
   document.addEventListener("visibilitychange", blur);
@@ -220,7 +260,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     prepared = !pending;
     hint.textContent = pending ? "Preparing passkey request…" : "";
     sync();
-    pending?.then(ok => {
+    pending?.then((ok) => {
       if (current !== revision) return;
       prepared = ok;
       hint.textContent = ok ? "" : "Enter the value again to retry.";
@@ -228,8 +268,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     });
   }
 
-  toggle.addEventListener("click", event => {
-    event.preventDefault();
+  function expand() {
     if (toggle.hidden) return;
     reset();
     panel.hidden = false;
@@ -237,9 +276,13 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     message.textContent = "";
     field.focus();
     validate();
+  }
+  toggle.addEventListener("click", (event) => {
+    event.preventDefault();
+    expand();
   });
   input.addEventListener("input", validate);
-  approve.addEventListener("click", event => {
+  approve.addEventListener("click", (event) => {
     sync();
     if (approve.disabled || inFlight) return;
     prepared = false;
@@ -261,9 +304,9 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     toggle.setAttribute("aria-expanded", "false");
     const payment = Number.isInteger(amountMinor) ? paymentForms(amountMinor, currency) : undefined;
     const expected = resource ?? payment?.expected ?? "APPROVE";
-    if (resource) matches = value => value === resource;
-    else if (payment) matches = value => payment.forms.has(value);
-    else matches = value => value.toUpperCase() === expected;
+    if (resource) matches = (value) => value === resource;
+    else if (payment) matches = (value) => payment.forms.has(value);
+    else matches = (value) => value.toUpperCase() === expected;
     field = resource ? document.getElementById("delete-target") : input;
     input.hidden = label.hidden = Boolean(resource);
     input.inputMode = payment ? "decimal" : "text";
@@ -272,5 +315,13 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     label.textContent = `Type ${expected} to confirm${payment ? " the amount" : ""}`;
     sync();
   }
-  return { configure, sync, validate };
+  function collapse() {
+    revision++;
+    prepared = false;
+    panel.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    sync();
+    toggle.focus();
+  }
+  return { configure, sync, validate, collapse };
 };

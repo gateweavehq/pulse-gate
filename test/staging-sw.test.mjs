@@ -56,7 +56,7 @@ function worker(script = source) {
     const request = { url: origin + path, mode, method };
     return dispatch("fetch", { request }) ?? fetch(request);
   }
-  return { dispatch, load, calls, contents, state, registration: self.registration };
+  return { dispatch, load, calls, contents, state, clients:self.clients, registration: self.registration };
 }
 
 test("install caches only static shell files and activation removes only old shell versions", async () => {
@@ -101,7 +101,7 @@ test("push shows only the generic approval notification", async () => {
   const { dispatch, calls } = worker();
   await dispatch("push", { data: { json: () => ({ type: "approval-waiting", id: "opaque_123", body: "private" }) } });
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ["show", "A request is waiting for your approval", { data: { id: "opaque_123" } }],
+    ["show", "A request is waiting for your approval", { data: { id: "opaque_123" }, tag: "opaque_123" }],
   ]);
 });
 
@@ -181,4 +181,34 @@ test("the installed #pending start URL falls back to the offline shell", async (
   await dispatch("install");
   state.online = false;
   assert.match(await (await load("/#pending")).text(), /data-offline/);
+});
+
+test("notification clicks reuse a controlled approval window", async () => {
+  const { clients, dispatch, calls } = worker();
+  const events = [];
+  clients.matchAll = async () => [
+    {
+      url: origin + "/#requests",
+      focus() {
+        events.push("focus");
+      },
+      postMessage({ approve }) {
+        events.push(approve);
+      },
+    },
+  ];
+  await dispatch("notificationclick", { notification: { close() {}, data: { id: "opaque_123" } } });
+  assert.deepEqual(events, ["focus", "opaque_123"]);
+  assert.equal(calls.length, 0);
+});
+
+test("notification clicks open a window when reuse fails", async () => {
+  for (const method of ["focus", "postMessage"]) {
+    const { clients, dispatch, calls } = worker();
+    const client = { url: `${origin}/`, focus() {}, postMessage() {} };
+    client[method] = () => { throw Error("Unavailable"); };
+    clients.matchAll = async () => [client];
+    await dispatch("notificationclick", { notification: { close() {}, data: { id: "opaque_123" } } });
+    assert.deepEqual(calls, [["openWindow", "/#approve=opaque_123"]]);
+  }
 });
