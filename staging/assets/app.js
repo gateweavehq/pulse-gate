@@ -1554,8 +1554,19 @@ handle("device-form", async () => {
       return;
     }
   }
+  const name = byId("device-name").textContent;
+  const { trigger } = deviceEdit;
   closeDeviceSheet();
-  await withStepUp("devices/" + path, body, "Confirm with your passkey to update your devices");
+  try {
+    await withStepUp("devices/" + path, body, "Confirm with your passkey to update your devices");
+  } catch (error) {
+    if (error.name !== "NotAllowedError") throw error;
+    // A cancelled passkey prompt changes nothing: reopen the same sheet so a retry is one tap.
+    editDevice(action, item, name, trigger);
+    if (rename) byId("device-label").value = body.label;
+    announce("Cancelled. Nothing changed. Try again when ready.", true);
+    return;
+  }
   if (action === "Remove" && credentialId === item.id) {
     rememberCredential(undefined);
     showAccess();

@@ -2096,6 +2096,25 @@ test("an ambiguous approval finish re-reads the request before reporting the res
   assert.equal(node("review").hidden, true);
 });
 
+test("a cancelled passkey step-up reopens the device sheet", async () => {
+  const { context, node, calls } = await mobilePage("#settings");
+  const flatten = item => [item, ...item.children.flatMap(flatten)];
+  const find = text => flatten(node("device-list")).find(item => item.textContent === text);
+  const get = context.navigator.credentials.get;
+  context.navigator.credentials.get = async () => { throw new DOMException("Cancelled", "NotAllowedError"); };
+  find("Remove").click();
+  await node("device-form").submit(clickEvent);
+  assert.equal(node("device-sheet").open, true);
+  assert.equal(node("device-title").textContent, "Remove passkey?");
+  assert.equal(node("device-name").textContent, "<img src=x onerror=alert(1)>");
+  assert.match(node("status").textContent, /Cancelled. Nothing changed/);
+  assert.equal(calls.filter(([path]) => path === "/api/devices/passkey/remove").length, 1);
+  context.navigator.credentials.get = get;
+  await node("device-form").submit(clickEvent);
+  assert.equal(node("device-sheet").open, false);
+  assert.deepEqual(calls.at(-2), ["/api/devices/passkey/remove", { id: "a" }]);
+});
+
 test("Settings renders device labels literally, signs out other browsers and protects the last passkey", async () => {
   const { node, calls } = await mobilePage("#settings");
   const flatten = item => [item, ...item.children.flatMap(flatten)];
