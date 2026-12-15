@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { parseEnv } from "node:util";
 import { agentKeyId, keyHash } from "../shared/agent-key.mjs";
 import { agentInsert, generateAgentKey } from "./agent-key.mjs";
 import { generateInvite, inviteInsert } from "./approver-invite.mjs";
@@ -17,17 +18,23 @@ const create = (path, value) => writeFileSync(path, value, { flag: "wx", mode: 0
 
 function configureWorker() {
   if (existsSync(vars)) {
+    const settings = parseEnv(read(vars));
+    if (settings.STAGING_ENABLED !== "true" || ![origin, "http://127.0.0.1:8787"].includes(settings.STAGING_ORIGIN)) {
+      throw Error(`${vars} is not local. Set STAGING_ENABLED=true and STAGING_ORIGIN to ${origin} or http://127.0.0.1:8787, or move the file aside and rerun setup.`);
+    }
     if (process.platform !== "win32") chmodSync(vars, 0o600);
     return;
   }
   const jwk = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
-  create(vars, [
+  const temp = `${vars}.${randomBytes(8).toString("hex")}`;
+  create(temp, [
     "STAGING_ENABLED=true",
     `STAGING_ORIGIN=${origin}`,
     `STAGING_AGENT_KEY=${randomBytes(32).toString("base64url")}`,
     `STAGING_SIGNING_JWK='${JSON.stringify(jwk)}'`,
     "",
   ].join("\n"));
+  renameSync(temp, vars);
 }
 
 function configureCompanion(key) {
@@ -36,6 +43,12 @@ function configureCompanion(key) {
   const next = preserved + (preserved && !preserved.endsWith("\n") ? "\n" : "") +
     `PULSEGATE_STAGING_URL=${origin}\nPULSEGATE_AGENT_KEY=${key}\n`;
   if (next !== previous) {
+    const oldKey = parseEnv(previous).PULSEGATE_AGENT_KEY;
+    if (oldKey && oldKey !== key) {
+      const backup = `${dir}/env.backup-${Date.now()}`;
+      create(backup, previous);
+      console.log(`Backed up .env to ${backup} before replacing the companion key.`);
+    }
     const temp = `${dir}/env-${process.pid}`;
     create(temp, next);
     renameSync(temp, ".env");
@@ -90,28 +103,32 @@ export function setup(argv, run = execFileSync) {
     throw Error("Run npm ci --include=optional from the repository root first.");
   }
 
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    if (/^CLOUDFLARE_(API_TOKEN|ACCOUNT_ID|API_KEY)$/i.test(name)) delete env[name];
+  }
   function wrangler(args, message) {
+    const command = ["--yes", "wrangler@4.150.0", ...args];
     try {
-      const command = ["--yes", "wrangler@4.150.0", ...args];
-      return run("npx", commandArgs(command, process.platform), {
-        shell: process.platform === "win32", encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      const output = run("npx", commandArgs(command, process.platform), {
+        env, shell: process.platform === "win32", encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
       });
+      if (args.includes("--json")) return parseResults(output);
     } catch {
-      // Child errors can include the command, environment and Wrangler output.
-      throw Error(message);
+      // Only show our fixed arguments and generated SQL, never child output or errors.
+      const retry = command.map(arg => /\s/.test(arg) ? `"${arg}"` : arg).join(" ");
+      throw Error(`${message} Retry by hand:\nnpx ${retry}`);
     }
   }
   function query(sql) {
-    const output = wrangler(["d1", "execute", "DB", "--local", "--json", "--config", config, "--command", sql],
-      "Local D1 query failed. Check staging/wrangler.local.jsonc and local Wrangler state.");
-    try { return parseResults(output); }
-    catch { throw Error("Unexpected local D1 response."); }
+    return wrangler(["d1", "execute", "DB", "--local", "--json", "--config", config, "--command", sql.replace(/\s+/g, " ")],
+      "Local D1 query failed.");
   }
 
-  console.log("Checking Wrangler and applying local D1 migrations...");
-  wrangler(["--version"], "Wrangler unavailable. Check npx --yes wrangler@4.150.0 --version.");
   configureWorker();
-  wrangler(["d1", "migrations", "apply", "DB", "--local", "--config", config], "Local D1 migrations failed. Check staging/wrangler.local.jsonc and migrations/.");
+  console.log("Checking Wrangler and applying local D1 migrations...");
+  wrangler(["--version"], "Wrangler unavailable.");
+  wrangler(["d1", "migrations", "apply", "DB", "--local", "--config", config], "Local D1 migrations failed.");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const enrolled = query(`SELECT a.id FROM staging_approvers a WHERE a.name = '${owner}'
     AND a.revoked_at IS NULL AND EXISTS (SELECT 1 FROM approval_passkeys p

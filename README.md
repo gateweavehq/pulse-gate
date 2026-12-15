@@ -53,6 +53,8 @@ page in the same browser and approve with your passkey. Terminal 3 should
 print `Simulated payment redeemed.` Mock mode needs no API key and cannot
 satisfy this payment’s live check.
 
+To start over, stop the Worker, save any needed `.env` backups elsewhere, then delete `.local-demo/` and `staging/.wrangler/state`.
+
 ## Status
 
 The public Worker ([worker/index.ts](worker/index.ts)) still returns HTTP 503

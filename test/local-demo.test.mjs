@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createPrivateKey } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -52,7 +53,7 @@ function fixture(t) {
   }
   let stdout = "";
   t.mock.method(process.stdout, "write", chunk => { stdout += chunk; return true; });
-  return { db, enroll, start: (...args) => { stdout = ""; setup(args, run); return stdout; } };
+  return { db, enroll, run, output: () => stdout, start: (...args) => { stdout = ""; setup(args, run); return stdout; } };
 }
 
 test("refuses --remote before launching Wrangler", () => {
@@ -86,6 +87,7 @@ test("reruns reuse the invite, Worker secrets and three linked agent keys", t =>
   assert.equal(db.prepare("SELECT count(*) n FROM staging_agents").get().n, 0);
   enroll();
   start("--link");
+  assert.ok(!readdirSync(".local-demo").some(name => name.startsWith("env.backup-")));
   const before = files.map(read);
   start("--link");
   assert.equal(read("staging/.dev.vars"), vars);
@@ -102,7 +104,127 @@ test("reruns reuse the invite, Worker secrets and three linked agent keys", t =>
 });
 
 test("git ignores local secrets and Wrangler state", () => {
-  const paths = [...files, ".local-demo/env-123", "staging/.wrangler/state/db", ".wrangler/state/db"];
+  const paths = [...files, ".local-demo/env-123", ".local-demo/env.backup-123", "staging/.dev.vars.123", "staging/.wrangler/state/db", ".wrangler/state/db"];
   const output = execFileSync("git", ["check-ignore", "--no-index", ...paths], { encoding: "utf8" });
   assert.deepEqual(output.trim().split(/\r?\n/), paths);
+});
+
+test("rejects non-local Worker settings before running Wrangler without disclosing values", t => {
+  const { run, output } = fixture(t);
+  const child = t.mock.fn(run);
+  for (const settings of [
+    "STAGING_ENABLED=true\nSTAGING_ORIGIN=https://private.example",
+    "STAGING_ENABLED=false\nSTAGING_ORIGIN=http://localhost:8787",
+    "STAGING_ORIGIN=http://localhost:8787",
+    "STAGING_ENABLED=true",
+  ]) {
+    const original = `${settings}\nSTAGING_AGENT_KEY=private-key`;
+    writeFileSync("staging/.dev.vars", original);
+    assert.throws(() => setup([], child), error => {
+      assert.match(error.message, /staging\/\.dev\.vars.*STAGING_ENABLED=true.*STAGING_ORIGIN/);
+      assert.doesNotMatch(output() + error.message, /private|false/);
+      return true;
+    });
+    assert.equal(read("staging/.dev.vars"), original);
+  }
+  assert.equal(child.mock.callCount(), 0);
+});
+
+test("accepts both loopback Worker origins and keeps existing settings", t => {
+  const { start } = fixture(t);
+  for (const host of ["127.0.0.1", "localhost"]) {
+    const settings = `STAGING_ENABLED="true"\r\nSTAGING_ORIGIN='http://${host}:8787' # local\r\n`;
+    writeFileSync("staging/.dev.vars", settings);
+    start();
+    assert.equal(read("staging/.dev.vars"), settings);
+  }
+});
+
+test("backs up the entire old .env privately only when replacing a companion key", t => {
+  const { start, enroll } = fixture(t);
+  start();
+  enroll();
+  const original = `${read(".env")}\r\nexport PULSEGATE_AGENT_KEY = 'previous-secret'\r\nPULSEGATE_STAGING_URL=https://private.example`;
+  writeFileSync(".env", original);
+  const output = start("--link");
+  const backups = () => readdirSync(".local-demo").filter(name => name.startsWith("env.backup-"));
+  assert.equal(backups().length, 1);
+  const path = `.local-demo/${backups()[0]}`;
+  assert.match(path, /env\.backup-\d+$/);
+  assert.equal(read(path), original);
+  if (process.platform !== "win32") assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.equal(output.split("\n").filter(line => line.includes(path)).length, 1);
+  assert.doesNotMatch(output, /previous-secret|private.example|sdk-secret|pgk_/);
+  assert.equal(parseEnv(read(".env")).PULSEGATE_AGENT_KEY, read(".local-demo/companion.key"));
+  writeFileSync(".env", `${read(".env")}OTHER_SETTING=keep\n`);
+  assert.doesNotMatch(start("--link"), /env\.backup-/);
+  assert.equal(backups().length, 1);
+});
+
+test("quickstart reset names the demo directory and config-relative Wrangler state", () => {
+  const reset = read("README.md").split("\n").find(line => /To start over.*delete/i.test(line));
+  assert.ok(reset?.includes("`.local-demo/`") && reset.includes("`staging/.wrangler/state`"));
+});
+
+test("every local Wrangler child drops Cloudflare credentials and retains PATH", t => {
+  const { run } = fixture(t);
+  const names = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_KEY"];
+  for (const name of names) {
+    const previous = process.env[name];
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+    process.env[name] = "private";
+  }
+  const pathName = Object.keys(process.env).find(name => name.toUpperCase() === "PATH");
+  const children = [];
+  setup([], (command, args, options) => {
+    children.push(options.env ?? process.env);
+    return run(command, args, options);
+  });
+  assert.ok(children.length >= 3);
+  for (const env of children) {
+    for (const name of names) assert.ok(!(name in env));
+    assert.equal(env[pathName], process.env[pathName]);
+  }
+  for (const name of names) assert.equal(process.env[name], "private");
+});
+
+test("an interrupted Worker settings rename leaves no partial .dev.vars", t => {
+  const { start } = fixture(t);
+  const rename = t.mock.method(fs, "renameSync", (from, to) => {
+    assert.equal(to, "staging/.dev.vars");
+    assert.match(read(from), /STAGING_SIGNING_JWK=/);
+    assert.equal(existsSync(to), false);
+    throw Error("interrupted rename");
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(start, /interrupted rename/);
+  } finally {
+    rename.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(existsSync("staging/.dev.vars"), false);
+  start();
+});
+
+test("Wrangler failures show the retry command including quoted SQL and hide child output", t => {
+  const { run } = fixture(t);
+  for (const step of ["--version", "migrations", "execute", "invalid JSON"]) {
+    let retry;
+    assert.throws(() => setup([], (command, args, options) => {
+      const argv = args.map(arg => arg.replace(/^"|"$/g, ""));
+      if (!argv.includes(step === "invalid JSON" ? "execute" : step)) return run(command, args, options);
+      if (argv.includes("--command")) argv.push(`"${argv.pop()}"`);
+      retry = [command, ...argv].join(" ");
+      if (step === "invalid JSON") return "private child output";
+      throw Error("private child output");
+    }), error => {
+      assert.ok(retry && error.message.endsWith(retry));
+      assert.doesNotMatch(error.message, /private/);
+      return true;
+    });
+  }
 });
