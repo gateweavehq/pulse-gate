@@ -455,6 +455,10 @@ function updateControls() {
     byId(id).hidden = !pending || leaving || (signedIn && !credentialId);
     byId(id).disabled = busy || offline || leaving || !credentialId || !pending;
   }
+  if (rejectSheet.open && (byId("reject").hidden || byId("reject").disabled)) {
+    closeReject();
+    if (busy && !offline) announce("Rejection closed because another action started.");
+  }
   if (proposalId && presenceState(reviewed) && presenceState(reviewed) !== "done") {
     byId("approve").disabled = true;
     byId("typed-approve").disabled = true;
@@ -541,10 +545,11 @@ byId("copy-approval-link")?.addEventListener("click", async () => {
   }
 });
 
-function handle(id, callback, eventName = "click") {
+function handle(id, callback, eventName = "click", target = id) {
   const run = async (event, typed) => {
-    if ((id === "approve" || id === "reject") && (byId(id).hidden || byId(id).disabled)) return;
     event.preventDefault();
+    if (id === "reject" && rejectSheet.open) closeReject();
+    if ((id === "approve" || id === "reject") && (byId(id).hidden || byId(id).disabled)) return;
     if (busy || offline || leaving) return;
     const passkeyControl = [
       "signin",
@@ -594,7 +599,7 @@ function handle(id, callback, eventName = "click") {
     }
   };
   if (id === "approve") return window.approvalGesture(byId(id), run, prepareApproval, holdAgain);
-  byId(id).addEventListener(eventName, run);
+  byId(target).addEventListener(eventName, run);
 }
 
 byId("visibility").addEventListener("click", () => {
@@ -795,7 +800,7 @@ function backToFeed() {
 
 byId("back").addEventListener("click", backToFeed);
 window.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || byId("review").hidden) return;
+  if (event.key !== "Escape" || byId("reject-sheet").open || byId("review").hidden) return;
   for (const id of ["arguments", "camera-details"])
     if (byId(id).open) {
       byId(id).open = false;
@@ -1395,11 +1400,13 @@ function renderDetail(row) {
     timeline.append(entry);
   }
   const rule = row.rule;
+  const rejected = row.status === "rejected";
+  const resultOnly = row.status === "expired" || (rejected && row.decidedBy === "rejected");
   const who = rule
     ? rule.label + (rule.currentLabelOnly ? " (current name only)" : "")
     : row.decidedBy === "you"
       ? "You"
-      : ["expired", "rejected"].includes(row.status)
+      : resultOnly
         ? statusName(row.status)
         : row.decidedBy;
   body.replaceChildren(
@@ -1411,7 +1418,8 @@ function renderDetail(row) {
     fields([["Request expiry", row.expiresAt, timestamp]]),
     element("h3", "Decision"),
     fields([
-      [rule ? "Rule" : ["expired", "rejected"].includes(row.status) ? "Result" : "Approved by", who],
+      [rule ? "Rule" : resultOnly ? "Result" : rejected ? "Rejected by" : "Approved by", who],
+      ["Reason", rejected ? [rejectReasons[row.rejectReason], row.rejectNote].filter(Boolean).join(" · ") || "None given" : null],
       ["Per request", rule?.maxAmountMinor ? euros(rule.maxAmountMinor) : null],
       [
         "Per day",
@@ -1561,6 +1569,7 @@ function focusRuleSection(id) {
 }
 
 async function route() {
+  if (rejectSheet.open) rejectSheet.close();
   byId("push-link").hidden = true;
   const initial = !tab;
   const next = location.hash.slice(1);
@@ -1908,8 +1917,9 @@ function updateExpiry() {
     removeReviewed();
     hideBrowserRecovery();
     byId("enrollment").hidden = true;
-    updateControls();
+    proposal = undefined;
     showOutcome();
+    updateControls();
   }
 }
 
@@ -2243,19 +2253,59 @@ const approval = handle("approve", async (typed) => {
   announce("Approved. You can run this practice request once.");
 });
 
+const rejectSheet = byId("reject-sheet");
+const rejectNote = byId("reject-note");
+const reasonInputs = Object.entries(rejectReasons).map(([code, text]) => {
+  const radio = document.createElement("input");
+  radio.type = "radio";
+  radio.name = "reason";
+  radio.value = code;
+  const label = document.createElement("label");
+  label.append(radio, element("span", text));
+  byId("reject-reasons").append(label);
+  return radio;
+});
+function countNote() {
+  const remaining = 200 - rejectNote.value.length;
+  byId("reject-count").textContent = rejectNote.value.length + " / 200";
+  byId("reject-remaining").textContent = remaining > 20 ? "" : remaining <= 0 ? "Character limit reached."
+    : remaining + (remaining === 1 ? " character left." : " characters left.");
+}
+rejectNote.addEventListener("input", countNote);
+byId("reject").addEventListener("click", () => {
+  if (byId("reject").hidden || byId("reject").disabled) return;
+  for (const radio of reasonInputs) radio.checked = false;
+  rejectNote.value = "";
+  countNote();
+  rejectSheet.showModal();
+  reasonInputs[0].focus();
+});
+function closeReject() {
+  rejectSheet.close();
+  const reject = byId("reject");
+  if (byId("review").hidden) {
+    const heading = byId(signedIn ? "inbox" : "welcome").querySelector("h1");
+    heading.tabIndex = -1;
+    heading.focus();
+  } else if (reject.hidden || reject.disabled) byId("title").focus();
+  else reject.focus();
+}
+rejectSheet.addEventListener("cancel", closeReject);
+byId("cancel-reject").addEventListener("click", closeReject);
 handle("reject", async () => {
-  if (window.confirm && !window.confirm("Reject this request? The agent won’t be able to use it.")) return;
-  if (proposalId && reviewed?.requirePresence) await api("approval/reject", { proposalId });
+  const reason = reasonInputs.find((radio) => radio.checked)?.value;
+  const note = rejectNote.value.trim() || undefined;
+  if (proposalId && reviewed?.requirePresence) await api("approval/reject", { proposalId, reason, note });
   else {
     if (proposalId) await startLinked();
-    await api("approval/reject", { id: proposal.id });
+    await api("approval/reject", { id: proposal.id, reason, note });
   }
   linkedChallengePending = false;
   proposal = token = undefined;
   vibrate();
   if (proposalId) return finishDecision(false);
   announce("Rejected. The practice request did not run.");
-});
+}, "submit", "reject-form");
 
 handle("redeem", async () => {
   await api("redeem", { token });

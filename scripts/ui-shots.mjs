@@ -28,6 +28,7 @@ const states = process.argv.includes("--empty")
       "presence-done",
       "presence-expired",
       "approved",
+      "reject-sheet",
       "rejected",
       "expired",
       "rules",
@@ -118,6 +119,7 @@ async function capture(width, height, colorScheme) {
       deploy: pending[2],
       hold: { ...pending[1], presenceReady: true },
       approved: history[3],
+      "reject-sheet": pending[0],
       rejected: history[1],
       expired: history[2],
       forgotten: pending[0],
@@ -153,6 +155,7 @@ async function capture(width, height, colorScheme) {
     if (state === "request-invite") await page.click("#auth summary");
     if (state === "offline") await page.evaluate(() => window.dispatchEvent(new Event("offline")));
     if (["passkey-failed", "rate-limited"].includes(state)) await page.click("#signin");
+    if (state === "reject-sheet") await page.click("#reject");
     if (state === "rules-edit") await page.click("#rules button");
     await page.evaluate(async () => {
       await document.fonts.ready;
@@ -212,6 +215,13 @@ async function verify(page, state, width) {
     for (const link of await page.locator("footer a").all()) assert.ok((await link.boundingBox()).height >= 44);
   }
   if (state === "forgotten") assert.ok(await page.isVisible("#reauthenticate"));
+  if (state === "reject-sheet") {
+    assert.equal(await page.locator("#reject-sheet input:focus").count(), 1);
+    assert.ok(await page.locator("#reject-sheet").evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#reject-sheet", { state: "hidden" });
+    assert.equal(await focus(), "reject");
+  }
   if (state === "rules-edit") {
     await page.keyboard.press("Escape");
     await page.waitForSelector("#sheet", { state: "hidden" });

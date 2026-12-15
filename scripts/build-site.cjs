@@ -33,10 +33,12 @@ fs.writeFileSync(
   path.join(staging, "manifest-dark.webmanifest"),
   JSON.stringify({ ...manifest, theme_color: "#181c19", background_color: "#181c19" }),
 );
+const rejectReasons = JSON.stringify(require("../shared/reject-reasons.cjs"));
 const buildId = require("node:crypto")
   .createHash("sha256")
   .update(sharedStyles)
   .update(consentText)
+  .update(rejectReasons)
   .update(fs.readFileSync(page))
   .update(fs.readFileSync(path.join(root, "shared/hold.js")))
   .update(fs.readFileSync(path.join(staging, "app.js")))
@@ -59,7 +61,7 @@ fs.writeFileSync(example, gesture + fs.readFileSync(example, "utf8"));
 const app = path.join(staging, "app.js");
 fs.writeFileSync(
   app,
-  `const ruleLimits = ${JSON.stringify(require("../shared/rule-limits.cjs"))};\nconst consentText = ${JSON.stringify(consentText)};\n` +
+  `const rejectReasons = ${rejectReasons};\nconst ruleLimits = ${JSON.stringify(require("../shared/rule-limits.cjs"))};\nconst consentText = ${JSON.stringify(consentText)};\n` +
     gesture +
     fs.readFileSync(app, "utf8"),
 );

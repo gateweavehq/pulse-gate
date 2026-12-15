@@ -1,3 +1,4 @@
+import rejectReasons from "../shared/reject-reasons.cjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -39,8 +40,13 @@ function runPage(context) {
     const item = node(id);
     if (!item.setAttribute) Object.assign(item, domElement());
   }
-  node("sheet").showModal = function() { this.open = true; };
-  node("sheet").close = function() { this.open = false; };
+  for (const id of ["sheet", "reject-sheet", "decision"]) {
+    node(id).showModal = function() { this.open = true; };
+    node(id).close = function() { this.open = false; };
+  }
+  node("reject-reasons").append ??= domElement().append;
+  node("reject-reasons").children ??= [];
+  context.rejectReasons = rejectReasons;
   node("skeleton").hidden = false;
   document.addEventListener ??= domElement().addEventListener;
   document.createElement ??= domElement;
@@ -68,7 +74,7 @@ function holdApprove(context, node) {
 
 function domElement() {
   return {
-    style: {}, scrollIntoView() {},
+    style: {}, scrollIntoView() {}, focus() { this.focused = true; },
     setAttribute(name, value) { this[name] = value; },
     removeAttribute(name) { delete this[name]; },
     children: [], append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
@@ -109,6 +115,7 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
           assert.deepEqual(body, { credentialId: "registered", proposalId: id });
           return Response.json({ id: "challenge", options: {} });
         }
+        if (decision === "reject") assert.deepEqual(body, { id: "challenge", reason: "wrong_recipient", note: "Check address" });
         assert.equal(body.id, "challenge");
         status = decision === "approve" ? "approved" : "rejected";
         return Response.json({ [status]: true });
@@ -137,6 +144,19 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
     assert.equal(node("redeem").hidden, true);
     if (requirePresence) await holdApprove(context, node);
     else await node(decision).click(event);
+    if (decision === "reject") {
+      assert.equal(node("reject-sheet").open, true);
+      const radios = node("reject-reasons").children.map(label => label.children[0]);
+      assert.equal(radios.length, 5);
+      assert.ok(radios.every(input => input.type === "radio" && !input.checked));
+      assert.ok(radios[0].focused);
+      radios[1].checked = true;
+      node("reject-note").value = "Check address";
+      node("reject-note").input();
+      assert.equal(node("reject-count").textContent, "13 / 200");
+      await node("reject-form").submit(event);
+      assert.equal(node("reject-sheet").open, false);
+    }
     assert.deepEqual(routes, ["pending", "proposal", "approval/start", "approval/" + (decision === "approve" ? "finish" : "reject"), "pending"]);
     assert.equal(context.location.hash, "#requests");
     assert.equal(node("review").hidden, true);
@@ -499,6 +519,7 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
       assert.equal(selected, "approval-recovery-url");
       assert.match(node("status").textContent, /Select and copy/);
       await node("reject").click({ preventDefault() {} });
+      await node("reject-form").submit({ preventDefault() {} });
       assert.deepEqual(routes.slice(-3), ["approval/start", "approval/reject", "pending"]);
       assert.equal(node("passkey-recovery").hidden, true);
     } else {
@@ -965,6 +986,114 @@ test("review keeps short agent ids and shows the last six characters of long ids
     const { node } = await mobilePage("#approve=request_0", policyGuide(), { agentId });
     assert.equal(node("requester").textContent, `Agent: <img> · ${shown}`);
   }
+});
+
+test("a presence request can be rejected without a reason, note or passkey challenge", async () => {
+  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const fetch = context.fetch;
+  const requests = [];
+  context.fetch = async (path, init) => {
+    if (path.startsWith("/api/approval/")) {
+      requests.push([path, JSON.parse(init.body)]);
+      return Response.json({ rejected: true });
+    }
+    return fetch(path, init);
+  };
+  node("reject").click(clickEvent);
+  await node("reject-form").submit(clickEvent);
+  assert.deepEqual(requests, [["/api/approval/reject", { proposalId: "request_0" }]]);
+});
+
+test("rejection note announces only the last 20 characters and the limit", async () => {
+  const html = readFileSync("staging/assets/index.html", "utf8");
+  assert.match(html, /id="reject-count" aria-hidden="true"/);
+  assert.match(html, /id="reject-remaining" aria-live="polite"/);
+  const { node } = await mobilePage("#approve=request_0");
+  node("reject").click(clickEvent);
+  for (const [length, message] of [
+    [179, ""], [180, "20 characters left."], [199, "1 character left."], [200, "Character limit reached."], [0, ""],
+  ]) {
+    node("reject-note").value = "x".repeat(length);
+    node("reject-note").input();
+    assert.equal(node("reject-count").textContent, length + " / 200");
+    assert.equal(node("reject-remaining").textContent, message);
+  }
+});
+
+test("going offline closes the rejection sheet and focuses the review heading", async () => {
+  const { node, context, calls } = await mobilePage("#approve=request_0");
+  node("title").focus = test.mock.fn();
+  node("reject").click(clickEvent);
+  assert.equal(node("reject-sheet").open, true);
+  context.window.offline();
+  assert.equal(node("reject").disabled, true);
+  assert.equal(node("reject-sheet").open, false);
+  assert.equal(node("title").focus.mock.callCount(), 1);
+  assert.equal(node("offline").hidden, false);
+  assert.match(node("offline").textContent, /Reconnect/);
+  const before = calls.length;
+  await node("reject-form").submit(clickEvent);
+  assert.equal(calls.length, before);
+});
+
+test("starting another action closes the rejection sheet while busy", async () => {
+  const { node } = await mobilePage("#approve=request_0");
+  node("reject").click(clickEvent);
+  const signingIn = node("reauthenticate").click(clickEvent);
+  assert.equal(node("reject").disabled, true);
+  assert.equal(node("reject-sheet").open, false);
+  assert.match(node("status").textContent, /another action/);
+  await signingIn;
+});
+
+test("expiry closes the rejection sheet and focuses the Requests heading", async () => {
+  const { node, context, intervals } = await mobilePage("#approve=request_0");
+  const heading = domElement();
+  node("inbox").querySelector = selector => selector === "h1" && heading;
+  node("reject").click(clickEvent);
+  context.Date = { now: () => Date.now() + 250000 };
+  intervals.get(1000)();
+  assert.equal(node("reject-sheet").open, false);
+  assert.equal(heading.focused, true);
+  assert.equal(node("outcome").textContent, "Expired");
+});
+
+test("cancel closes the rejection sheet, restores focus and sends nothing", async () => {
+  const { node, calls } = await mobilePage("#approve=request_0");
+  const before = calls.length;
+  node("reject").focus = test.mock.fn();
+  node("reject").click(clickEvent);
+  assert.equal(node("reject-sheet").open, true);
+  node("cancel-reject").click();
+  assert.equal(node("reject-sheet").open, false);
+  assert.equal(node("reject").focus.mock.callCount(), 1);
+  assert.equal(calls.length, before);
+});
+
+test("history displays the rejection label and note as literal text", async () => {
+  const { node, context } = await mobilePage("#history");
+  const rejectNote = "<img src=x onerror=alert(1)>";
+  context.fetch = async () => Response.json({
+    title: "Payment", facts: [], status: "rejected", decidedBy: "you", decidedAt: Date.now(),
+    rejectReason: "wrong_amount", rejectNote,
+  });
+  context.location.hash = "#history/request_2";
+  await context.window.hashchange();
+  await new Promise(resolve => setImmediate(resolve));
+  const values = node("decision-body").children.flatMap(item => item.children.map(child => child.textContent));
+  assert.ok(values.includes("Rejected by"));
+  assert.ok(values.includes("Wrong amount · " + rejectNote));
+});
+
+test("history shows Rejected as the result when no approver was recorded", async () => {
+  const { node, context } = await mobilePage("#history");
+  context.fetch = async () => Response.json({
+    title: "Payment", facts: [], status: "rejected", decidedBy: "rejected", decidedAt: Date.now(),
+  });
+  context.location.hash = "#history/request_2";
+  await context.window.hashchange();
+  const values = node("decision-body").children.flatMap(item => item.children.map(child => child.textContent));
+  assert.equal(values[values.indexOf("Result") + 1], "Rejected");
 });
 
 test("history filters, local calendar groups, automatic label and pull refresh", async () => {

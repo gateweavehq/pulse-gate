@@ -36,7 +36,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -483,14 +483,14 @@ test("only an expired pending challenge can be replaced and rejection publishes 
   sql.prepare("UPDATE challenges SET expires_at = 0 WHERE id = ?").run(challenge.id);
   const replacement = await ok(await start());
   await refused(await request("approval/reject", { body: { id: challenge.id } }), 409, "approval_unavailable");
-  await ok(await request("approval/reject", { body: { id: replacement.id } }));
+  await ok(await request("approval/reject", { body: { id: replacement.id, decidedBy: "spoof" } }));
   const status = await ok(await agent("status", { id }));
   const decision = sql.prepare("SELECT decided_by, decided_at FROM staging_proposals WHERE id = ?").get(id);
   assert.equal(decision.decided_by, "rejected");
   assert.ok(decision.decided_at > 0);
   assert.deepEqual(publications.map(p => [p.id, p.state.status]), [[id, "pending"], [id, "rejected"]]);
   assert.deepEqual(queueCalls, [["upsert", { id, ...payment, summary: publications[0].state.summary, expiresAt: status.expiresAt }], ["remove", id]]);
-  assert.deepEqual(status, { status: "rejected", expiresAt: status.expiresAt });
+  assert.deepEqual(status, { status: "rejected", expiresAt: status.expiresAt, rejectReason: null, rejectNote: null });
 });
 
 async function approveProposal(t, beforeFinish) {
@@ -2290,11 +2290,47 @@ test("presence expiry between verification and receipt insert leaves counter and
   assert.equal(sql.prepare("SELECT status FROM challenges").get().status, "pending");
 });
 
-test("a signed-in approver can reject without completing a required check", async t => {
-  const { id, browser, agent, receipts } = await presenceAccount(t);
-  await ok(await browser("reject", { proposalId: id }));
-  assert.equal((await ok(await agent("status", { id }))).status, "rejected");
+test("reject validates reason and note before deciding", async t => {
+  const { id, browser, sql } = await presenceAccount(t);
+  const reject = fields => browser("reject", { proposalId: id, ...fields });
+  await refused(await reject({ reason: "unknown" }), 400, "invalid_reason");
+  await refused(await reject({ note: "x".repeat(201) }), 400, "invalid_note");
+  sql.prepare("UPDATE staging_proposals SET expires_at = 0 WHERE id = ?").run(id);
+  await refused(await reject({ reason: "other" }), 409, "approval_unavailable");
+});
+
+test("rejection notes strip bidi overrides and zero-width spaces", async t => {
+  const { id, browser, agent } = await presenceAccount(t);
+  await ok(await browser("reject", { proposalId: id, note: "Check \u202Ethe\u200B amount" }));
+  assert.equal((await ok(await agent("status", { id }))).rejectNote, "Check the amount");
+});
+
+test("signed-in rejection records the approver and explains the decision to history and the agent", async t => {
+  const { id, browser, agent, receipts, request, cookie, sql, env, history } = await presenceAccount(t);
+  const owner = sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id;
+  const rejectReason = "wrong_amount", rejectNote = "x".repeat(200);
+  await ok(await browser("reject", { proposalId: id, reason: rejectReason, note: " \u0000" + rejectNote + "\n ", decidedBy: "spoof" }));
+  await refused(await browser("reject", { proposalId: id, reason: "other" }), 409, "approval_unavailable");
+  const row = sql.prepare("SELECT decided_by, reject_reason, reject_note FROM staging_proposals WHERE id = ?").get(id);
+  assert.deepEqual({ ...row }, { decided_by: owner, reject_reason: rejectReason, reject_note: rejectNote });
   assert.equal(receipts(), 0);
+  const status = await ok(await agent("status", { id }));
+  const decision = { status: "rejected", rejectReason, rejectNote };
+  assert.deepEqual(status, { ...decision, expiresAt: status.expiresAt });
+  const result = await mcp(env, env.STAGING_AGENT_KEY).tool("get_approval_status", { id });
+  assert.deepEqual(result.structuredContent, decision);
+  const detail = () => request("history/" + id, { cookie, method: "GET" });
+  const record = await ok(await detail());
+  assert.equal(record.decidedBy, "you");
+  assert.equal(record.rejectReason, rejectReason);
+  assert.equal(record.rejectNote, rejectNote);
+  const [summary] = await ok(await history());
+  assert.equal(summary.decidedBy, "rejected");
+  assert.ok(!("rejectNote" in summary) && !("rejectReason" in summary));
+  sql.prepare("UPDATE staging_proposals SET decided_by = 'rejected' WHERE id = ?").run(id);
+  assert.equal((await ok(await detail())).decidedBy, "rejected");
+  sql.prepare("UPDATE staging_proposals SET decided_by = 'someone_else' WHERE id = ?").run(id);
+  assert.equal((await ok(await detail())).decidedBy, "another approver");
 });
 
 test("default required tiers reach the companion queue without exposing non-payment arguments", async t => {
@@ -2366,10 +2402,14 @@ test("three starts per device and proposal per rolling two minutes", async t => 
 });
 
 test("session reject falls through to the linked passkey-only challenge", async t => {
-  const { browser, propose, agent } = await presenceAccount(t);
+  const { browser, propose, agent, sql } = await presenceAccount(t);
   const { id: proposalId } = await propose();
   const { id } = await ok(await browser("start", { proposalId, credentialId: credential.id }));
-  await ok(await browser("reject", { proposalId, id }));
+  await ok(await browser("reject", { proposalId, id, reason: "not_now", note: "Later" }));
+  const row = sql.prepare("SELECT decided_by, reject_reason, reject_note FROM staging_proposals WHERE id = ?").get(proposalId);
+  assert.equal(row.decided_by, sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id);
+  assert.equal(row.reject_reason, "not_now");
+  assert.equal(row.reject_note, "Later");
   assert.equal((await ok(await agent("status", { id: proposalId }))).status, "rejected");
 });
 
@@ -2517,7 +2557,7 @@ test("shared History details identify the deciding approver, limit fields and pa
   assert.equal(rule.record.used, false);
   for (const index of [1, 2]) {
     const row = await ok(await get("/" + data.history[index].id));
-    assert.equal(row.decidedBy, data.history[index].status);
+    assert.equal(row.decidedBy, row.status);
     assert.equal(row.presenceCompleted, false);
     assert.equal(row.record, null);
   }
