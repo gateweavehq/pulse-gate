@@ -80,6 +80,9 @@ input { min-width: 0; flex: 1; padding: 10px; border: 1px solid #857a69; border-
 details { margin-top: 16px; }
 summary { cursor: pointer; }
 pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
+#type-instead { display: inline-block; padding-block: 14px; }
+#typed-confirm { display: grid; gap: 8px; }
+#hold-message:not(:empty) { margin-top: 12px; }
 #expiry { font-variant-numeric: tabular-nums; }
 #status:not(:empty) { border-left: 3px solid #928673; padding: 8px 14px; }
 #enrollment { margin-block: 16px; }

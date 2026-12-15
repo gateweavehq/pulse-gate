@@ -8,12 +8,13 @@ let decided = false;
 function decide() {
   if (decided) return false;
   decided = true;
+  approval.configure(false);
   document.getElementById("approve").hidden = true;
   document.getElementById("reject").hidden = true;
   return true;
 }
 
-window.approvalGesture(document.getElementById("approve"), () => {
+const approval = window.approvalGesture(document.getElementById("approve"), () => {
   if (!decide()) return;
   state.textContent = "Approved. The agent redeemed the receipt once.";
   receipt.hidden = false;
@@ -25,7 +26,8 @@ window.approvalGesture(document.getElementById("approve"), () => {
   }
   tick();
   timer = setInterval(tick, 1000);
-})(true);
+});
+approval.configure(true, 490000);
 
 document.getElementById("redeem").addEventListener("click", () => {
   if (!expires) return;

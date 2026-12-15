@@ -250,6 +250,7 @@ function updateControls() {
       (!reviewed.args?.resource || byId("delete-target").value.trim() !== reviewed.args.resource)) {
     byId("approve").disabled = true;
   }
+  approval.sync();
   byId("redeem").hidden = Boolean(proposalId) || !token;
   byId("again").hidden = Boolean(proposalId) || byId("review").hidden || pending || Boolean(token);
 }
@@ -868,7 +869,7 @@ async function route() {
     byId("tab-" + name).setAttribute("aria-current", name === tab ? "page" : "false");
   }
   if (editing) closeEditor();
-  configureApproval(false);
+  approval.configure(false);
   hideBrowserRecovery();
   byId("status").textContent = "";
   byId("review").hidden = true;
@@ -924,9 +925,9 @@ async function openPending() {
   if (polling) return;
   polling = true;
   setInterval(() => {
-    if (signedIn && !busy && !offline && !document.hidden && tab === "requests" && byId("review").hidden) {
-      void refreshPending();
-    }
+    if (!signedIn || busy || offline || document.hidden || tab !== "requests") return;
+    if (byId("review").hidden) return refreshPending();
+    if (proposalId && reviewed?.status === "pending") return pollReview();
   }, 15000);
 }
 
@@ -1045,6 +1046,7 @@ function updateExpiry() {
   if (!seconds) {
     clearInterval(countdown);
     reviewed.status = "expired";
+    approval.configure(false);
     removeReviewed();
     hideBrowserRecovery();
     byId("enrollment").hidden = true;
@@ -1109,10 +1111,13 @@ function reviewAction(item) {
   byId("delete-target").value = "";
   byId("delete-label").textContent = deletion ? "Type " + item.args?.resource + " to confirm deletion" : "";
   byId("approve").className = deletion ? "approve destructive" : "approve";
-  configureApproval(needsHold(item));
+  approval.configure(needsHold(item), amount, deletion ? item.args?.resource : undefined);
 }
 
-byId("delete-target").addEventListener("input", updateControls);
+byId("delete-target").addEventListener("input", () => {
+  updateControls();
+  approval.validate();
+});
 
 async function review() {
   const version = navigation;
@@ -1145,17 +1150,35 @@ async function review() {
     countdown = setInterval(updateExpiry, 1000);
     updateExpiry();
   } else {
-    hideBrowserRecovery();
-    byId("review").hidden = true;
-    const remaining = minutesLeft(reviewed.receiptExpiresAt);
-    const outcomes = {
-      approved: remaining ? "Approved. " + (reviewed.agentName || "The agent") + " may run this once within " + remaining + " min." : "Approved. The receipt has expired.",
-      rejected: "Rejected. The agent cannot run it.",
-      expired: "Expired",
-      redeemed: reviewed.tool === "shell.command" ? "Claude Code redeemed the approval." : "The agent ran the simulated action.",
-    };
-    announce(outcomes[reviewed.status] ?? "Proposal " + reviewed.status + ".");
+    showOutcome();
   }
+}
+
+async function pollReview() {
+  const current = reviewed;
+  const result = await api("proposal", { id: proposalId }).catch(() => null);
+  if (busy || leaving || current !== reviewed || current.status !== "pending") return;
+  if (!result || result.status === "pending") return;
+  reviewed = { ...current, ...result };
+  proposal = undefined;
+  clearInterval(countdown);
+  removeReviewed();
+  showOutcome();
+  updateControls();
+}
+
+function showOutcome() {
+  approval.configure(false);
+  hideBrowserRecovery();
+  byId("review").hidden = true;
+  const remaining = minutesLeft(reviewed.receiptExpiresAt);
+  const outcomes = {
+    approved: remaining ? "Approved. " + (reviewed.agentName || "The agent") + " may run this once within " + remaining + " min." : "Approved. The receipt has expired.",
+    rejected: "Rejected. The agent cannot run it.",
+    expired: "Expired",
+    redeemed: reviewed.tool === "shell.command" ? "Claude Code redeemed the approval." : "The agent ran the simulated action.",
+  };
+  announce(outcomes[reviewed.status] ?? "Proposal " + reviewed.status + ".");
 }
 
 async function begin() {
@@ -1171,7 +1194,7 @@ async function begin() {
   byId("settings").hidden = byId("access").hidden = true;
   byId("enrollment").hidden = true;
   if (signedIn && location.hash !== "#practice") history.pushState(null, "", "#practice");
-  configureApproval(true);
+  approval.configure(true, 490000);
   byId("approve").className = "approve";
   byId("delete-confirm").hidden = byId("first-payment").hidden = byId("camera-consent").hidden = true;
   byId("amount-words").textContent = amountWords(490000);
@@ -1202,7 +1225,7 @@ handle("access", async () => {
 }, "submit");
 handle("practice", begin);
 handle("again", begin);
-const configureApproval = handle("approve", async () => {
+const approval = handle("approve", async () => {
   requirePasskey("get");
   if (proposalId) {
     if (needsHold(reviewed)) {
@@ -1277,7 +1300,7 @@ function prepareApproval() {
   if (!proposalId || proposal?.expiresAt > Date.now()) return;
   const version = navigation;
   return startLinked().then(() => version === navigation && proposal?.expiresAt > Date.now(), error => {
-    if (version === navigation) announce(error.message, true);
+    if (version === navigation && reviewed?.status === "pending") announce(error.message, true);
     return false;
   });
 }

@@ -42,10 +42,10 @@ function runPage(context) {
   node("sheet").showModal = function() { this.open = true; };
   node("sheet").close = function() { this.open = false; };
   node("skeleton").hidden = false;
-  document.addEventListener ??= () => {};
+  document.addEventListener ??= domElement().addEventListener;
   document.createElement ??= domElement;
   window.clearInterval = () => {};
-  for (const id of ["approve", "status", "invite-visibility", "sheet-status"]) {
+  for (const id of ["approve", "type-instead", "status", "invite-visibility", "sheet-status"]) {
     node(id).setAttribute ??= domElement().setAttribute;
   }
   context.consentText = consentText;
@@ -1236,3 +1236,200 @@ test("approval readiness expires four seconds after arming and ignores a late re
   release();
   assert.equal(prompts, 1);
 });
+
+async function guardedPage(index = 0, args = { amountMinor: 490000 }) {
+  const page = await mobilePage(`#approve=request_${index}`, policyGuide(), { requirePresence: true, args });
+  const { context, node } = page;
+  const button = node("approve");
+  const pointer = { type: "pointerdown", pointerId: 7, button: 0, ...clickEvent };
+  const get = test.mock.fn(() => new Promise(() => {}));
+  context.navigator.credentials.get = get;
+  context.fetch = async path => {
+    if (path === "/api/proposal") return Response.json({ status: page.status ?? "pending" });
+    assert.equal(path, "/api/approval/start");
+    return Response.json({ id: "challenge", options: {} });
+  };
+  return Object.assign(page, {
+    button, prompts: () => get.mock.callCount(),
+    async press() {
+      button.pointerdown(pointer);
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    release: () => button.pointerup(pointer),
+  });
+}
+
+for (const source of ["pointerdown", "touchstart"]) {
+  test(`second contact cancels an unfinished hold via ${source}`, async () => {
+    const page = await guardedPage();
+    await page.press();
+    if (source === "pointerdown") page.button.pointerdown({ type: source, button: 0, isPrimary: false, pointerId: 8 });
+    else page.context.document.touchstart?.({ touches: [{}, {}] });
+    page.context.window.timer.callback();
+    page.release();
+    assert.equal(page.prompts(), 0);
+    assert.equal(page.button.textContent, "Hold to approve");
+  });
+}
+
+for (const [type, reason] of [
+  ["pointerleave", /left the button/], ["pointercancel", /interrupted/], ["scroll", /scroll/],
+  ["blur", /focus/], ["pointerdown", /second/], ["touchstart", /second/],
+]) {
+  test(`only ready holds announce ${type}`, async () => {
+    const page = await guardedPage();
+    const { button, node, context } = page;
+    const cancel = () => {
+      if (type === "touchstart") return context.document.touchstart?.({ touches: [{}, {}] });
+      const target = type === "pointerdown" || type === "scroll" ? context.document : button;
+      target[type]?.({ type, pointerId: 8, isPrimary: false });
+    };
+    await page.press();
+    cancel();
+    assert.ok(!node("hold-message").textContent);
+    await page.press();
+    context.window.timer.callback();
+    assert.equal(button["data-ready"], "true");
+    cancel();
+    page.release();
+    assert.match(node("hold-message").textContent, /^Not approved: .*Hold again to approve\.$/);
+    assert.match(node("hold-message").textContent, reason);
+    assert.equal(page.prompts(), 0);
+  });
+}
+
+test("captured touch leaving the button cancels a ready hold", async () => {
+  const page = await guardedPage();
+  await page.press();
+  page.context.window.timer.callback();
+  page.button.getBoundingClientRect = () => ({ left: 0, right: 100, top: 0, bottom: 56 });
+  page.button.pointermove?.({ pointerId: 7, clientX: 50, clientY: 57 });
+  page.release();
+  assert.equal(page.prompts(), 0);
+  assert.match(page.node("hold-message").textContent, /left the button/);
+});
+
+test("local expiry resets a ready hold before release", async () => {
+  const page = await guardedPage();
+  await page.press();
+  page.context.window.timer.callback();
+  page.context.Date = { now: () => Date.now() + 250000 };
+  page.intervals.get(1000)();
+  assert.equal(page.button["data-holding"], "false");
+  page.release();
+  assert.equal(page.prompts(), 0);
+  assert.equal(page.node("status").textContent, "Expired");
+});
+
+for (const status of ["rejected", "expired", "approved"]) {
+  test(`status poll cancels a hold when ${status}`, async () => {
+    const page = await guardedPage();
+    await page.press();
+    await page.intervals.get(15000)();
+    assert.equal(page.button["data-holding"], "true");
+    page.context.window.timer.callback();
+    page.status = status;
+    await page.intervals.get(15000)();
+    assert.equal(page.button["data-holding"], "false");
+    page.release();
+    assert.equal(page.prompts(), 0);
+    assert.equal(page.button.hidden, true);
+    assert.match(page.node("status").textContent, new RegExp(`^${status}`, "i"));
+  });
+}
+
+test("double release and quick tap start one passkey request", async () => {
+  const page = await guardedPage();
+  await page.press();
+  page.context.window.timer.callback();
+  page.release();
+  page.release();
+  await page.press();
+  page.release();
+  page.button.click(clickEvent);
+  assert.equal(page.prompts(), 1);
+});
+
+test("shared submit blocks repeat clicks until the passkey settles", async () => {
+  // Isolate the shared handler from staging's separate page-wide busy flag.
+  const { context, prompts } = await guardedPage();
+  const button = domElement();
+  const { promise, resolve } = Promise.withResolvers();
+  context.navigator.credentials.get.mock.mockImplementation(() => promise);
+  context.window.approvalGesture(button, () => context.navigator.credentials.get());
+  const first = button.click(clickEvent);
+  button.click(clickEvent);
+  assert.equal(prompts(), 1);
+  resolve();
+  await first;
+  await button.click(clickEvent);
+  assert.equal(prompts(), 2);
+});
+
+test("shared hold ignores another release until a refused passkey settles", async () => {
+  const { context, prompts } = await guardedPage();
+  const button = domElement();
+  const { promise, reject } = Promise.withResolvers();
+  context.navigator.credentials.get.mock.mockImplementationOnce(() => promise);
+  context.window.approvalGesture(button, () => context.navigator.credentials.get()).configure(true);
+  const event = { type: "pointerdown", pointerId: 1, button: 0, ...clickEvent };
+  const hold = () => {
+    button.pointerdown(event);
+    context.window.timer.callback();
+    return button.pointerup(event);
+  };
+  const first = hold();
+  button.pointerup(event);
+  button.click(clickEvent);
+  hold();
+  assert.equal(prompts(), 1);
+  reject(new Error("Refused"));
+  await assert.rejects(first, /Refused/);
+  hold();
+  assert.equal(prompts(), 2);
+});
+
+test("typed deletion reuses the resource field and still requires a passkey", async () => {
+  const { node, prompts } = await guardedPage(3, { resource: "orders" });
+  node("type-instead").click(clickEvent);
+  assert.equal(node("approval-value").hidden, true);
+  const field = node("delete-target");
+  field.value = "Orders";
+  field.input();
+  assert.equal(node("typed-approve").disabled, true);
+  field.value = "orders";
+  field.input();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prompts(), 0);
+  node("typed-approve").click(clickEvent);
+  assert.equal(prompts(), 1);
+});
+
+for (const [index, amountMinor, expected] of [[0, 490000, "4900"], [1, 1234, "1234"], [0, 5, "005"], [2, undefined, "APPROVE"]]) {
+  test(`typed ${expected} starts one synchronous passkey request`, async () => {
+    const page = await guardedPage(index, { amountMinor });
+    const { node } = page;
+    const field = node("approval-value");
+    const submit = node("typed-approve");
+    assert.equal(node("type-instead").hidden, false);
+    node("type-instead").click(clickEvent);
+    assert.equal(node("typed-confirm").hidden, false);
+    field.value = `${expected}0`;
+    field.input();
+    assert.equal(submit.disabled, true);
+    assert.match(node("approval-hint").textContent, /match/i);
+    submit.click(clickEvent);
+    field.value = expected;
+    field.input();
+    assert.equal(submit.disabled, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(page.prompts(), 0);
+    assert.equal(submit.disabled, false);
+    page.button.click(clickEvent);
+    assert.equal(page.prompts(), 0);
+    submit.click(clickEvent);
+    assert.equal(page.prompts(), 1);
+    submit.click(clickEvent);
+    assert.equal(page.prompts(), 1);
+  });
+}

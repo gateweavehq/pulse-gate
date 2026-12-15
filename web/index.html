@@ -48,6 +48,14 @@
           <button id="reject">Reject</button>
           <button id="approve" class="approve">Approve</button>
         </div>
+        <div id="hold-message" role="status" aria-live="polite"></div>
+        <a id="type-instead" href="#typed-confirm" aria-controls="typed-confirm" aria-expanded="false" hidden>Can't hold? Type the amount instead</a>
+        <div id="typed-confirm" hidden>
+          <label id="approval-label" for="approval-value">Type the amount to confirm</label>
+          <input id="approval-value" autocomplete="off" spellcheck="false" aria-describedby="approval-hint">
+          <div id="approval-hint" role="status"></div>
+          <button id="typed-approve" class="approve" type="button" disabled>Approve</button>
+        </div>
         <p id="state" role="status">Waiting for your decision.</p>
         <div id="receipt" hidden>
           <h3>Simulated receipt</h3>

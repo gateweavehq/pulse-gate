@@ -243,3 +243,35 @@ test("external destinations, staging footer and accessible hold feedback ship in
     assert.match(css, /#approve.destructive.*#aa1e28/);
   }
 });
+
+test("both builds label typed confirmation and announce cancellations politely", () => {
+  for (const output of [site, staging]) {
+    const html = read("index.html", output);
+    assert.match(html, /id="hold-message"[^>]*aria-live="polite"/);
+    assert.match(html, /<a [^>]*id="type-instead"[^>]*aria-controls="typed-confirm"/);
+    assert.match(html, /<label [^>]*for="approval-value"/);
+    assert.match(html, /<input [^>]*id="approval-value"[^>]*aria-describedby="approval-hint"/);
+    assert.match(html, /<button [^>]*id="typed-approve"[^>]*disabled>Approve<\/button>/);
+  }
+});
+
+test("homepage accepts only the displayed payment digits for a simulated receipt", () => {
+  const nodes = new Map();
+  for (const [, id] of read("index.html").matchAll(/ id="([^"]+)"/g)) {
+    nodes.set(id, { focus() {}, setAttribute(name, value) { this[name] = value; }, addEventListener(type, fn) { this[type] = fn; } });
+  }
+  const node = id => nodes.get(id);
+  vm.runInNewContext(read("example.js"), {
+    window: { addEventListener() {} }, document: { addEventListener() {}, getElementById: node }, setInterval() {},
+  });
+  assert.equal(node("type-instead").textContent, "Can't hold? Type the amount instead");
+  node("type-instead").click({ preventDefault() {} });
+  for (const value of ["49", "490000", "4900"]) {
+    node("approval-value").value = value;
+    node("approval-value").input();
+    assert.equal(node("typed-approve").disabled, value !== "4900");
+    node("typed-approve").click({ preventDefault() {} });
+    assert.equal(node("receipt").hidden === false, value === "4900");
+  }
+  assert.equal(node("typed-confirm").hidden, true);
+});

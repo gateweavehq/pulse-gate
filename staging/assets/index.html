@@ -99,10 +99,18 @@
           </div>
           <div id="delete-confirm" hidden>
             <label id="delete-label" for="delete-target"></label>
-            <input id="delete-target" autocorrect="off" autocapitalize="off" autocomplete="off" spellcheck="false">
+            <input id="delete-target" aria-describedby="approval-hint" autocorrect="off" autocapitalize="off" autocomplete="off" spellcheck="false">
           </div>
           <p id="expiry" role="timer" aria-label="Time remaining"></p>
           <details id="arguments"><summary>Details</summary><p id="summary" tabindex="-1"></p><pre id="details"></pre></details>
+          <div id="hold-message" role="status" aria-live="polite"></div>
+          <a id="type-instead" href="#typed-confirm" aria-controls="typed-confirm" aria-expanded="false" hidden>Can't hold? Type the amount instead</a>
+          <div id="typed-confirm" hidden>
+            <label id="approval-label" for="approval-value">Type the amount to confirm</label>
+            <input id="approval-value" autocomplete="off" spellcheck="false" aria-describedby="approval-hint">
+            <div id="approval-hint" role="status"></div>
+            <button id="typed-approve" class="approve" type="button" disabled>Approve</button>
+          </div>
         </div>
         <div class="action-bar">
           <button id="reject">Reject</button>
