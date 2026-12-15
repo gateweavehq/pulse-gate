@@ -238,6 +238,24 @@
         <p id="identity"></p><p id="passkey-info"></p>
         <a href="mailto:support@gateweave.com?subject=Data%20request">Request your data</a><button id="signout" hidden type="button">Sign out</button>
       </div>
+      <section class="panel" id="devices" aria-labelledby="devices-title">
+        <h2 id="devices-title">Your devices</h2>
+        <div id="device-list"></div>
+      </section>
+      <dialog id="device-sheet" aria-labelledby="device-title" aria-describedby="device-name device-warning">
+        <form id="device-form">
+          <h2 id="device-title"></h2>
+          <strong id="device-name"></strong>
+          <p id="device-warning"></p>
+          <label id="device-field" hidden>Passkey name (1 to 40 characters)
+            <input id="device-label" autocomplete="off">
+          </label>
+          <div class="rule-actions">
+            <button id="device-cancel" type="button">Cancel</button>
+            <button id="device-confirm" type="submit"></button>
+          </div>
+        </form>
+      </dialog>
       <p id="install-hint" hidden>For approval alerts, choose Share → Add to Home Screen.
         <button id="dismiss-hint" type="button">Dismiss</button>
       </p>

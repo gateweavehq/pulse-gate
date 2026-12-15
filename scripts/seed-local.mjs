@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
+import { keyHash } from "../shared/agent-key.mjs";
 import { actionHash } from "../shared/action.mjs";
 import { describeAction, needsLiveCheck, maxPayment } from "../worker/actions.mts";
 import { commandInvocation } from "./link-companion.mjs";
@@ -114,7 +115,16 @@ export async function sample(now = Date.now()) {
     const age = i < 7 ? (i + 1) * 1800000 : Math.floor(day * (1 + ((i - 7 + random()) * 13) / 38));
     history.push(await request(item, i, status, age, [null, null, null, rules[0], rules[0], rules[1], rules[3]][i]));
   }
-  return { agents, rules, pending, history };
+  const sessions = [
+    { id: "current", label: "Safari on iPhone", current: true, createdAt: now - 600000, lastSeenAt: now },
+    { id: "seed-browser", label: "Chrome on Windows", current: false, createdAt: now - 3600000, lastSeenAt: now - 900000 },
+  ].map(session => ({ ...session, expiresAt: session.createdAt + day / 2 }));
+  const passkeys = [
+    { id: "primary", label: null, createdAt: now - 30 * day, lastUsedAt: now - 600000 },
+    { id: "seed-passkey", label: "Security key", createdAt: now - 10 * day, lastUsedAt: now - day },
+  ];
+  const companions = [{ agentId: "seed-companion", name: "companion" }];
+  return { agents, rules, pending, history, sessions, passkeys, companions };
 }
 
 export function seedSql(data, now) {
@@ -129,7 +139,9 @@ export function seedSql(data, now) {
     ["approval_receipts", "jti", approved.map((row) => row.record.id + "-sample")],
     ["challenges", "id", approved.map((row) => "seed-check-" + row.id)],
     ["staging_policy_rules", "id", data.rules.map((row) => row.id)],
-    ["staging_agents", "id", data.agents.map((row) => row.id)],
+    ["approval_passkeys", "id", [data.passkeys[1].id]],
+    ["staging_companions", "agent_id", [data.companions[0].agentId]],
+    ["staging_agents", "id", [...data.agents.map((row) => row.id), data.companions[0].agentId]],
   ]) {
     statements.push(`DELETE FROM ${table} WHERE ${key} GLOB 'seed-*' AND ${key} IN (${ids.map(value).join(",")})`);
   }
@@ -138,6 +150,20 @@ export function seedSql(data, now) {
   }
   for (const a of data.agents)
     insert("staging_agents", "id,name,key_hash,created_at", a.id, a.name, a.id, now - 15 * day);
+  // The enrolled browser and its passkey supply the first row in each group.
+  const browser = data.sessions[1], spare = data.passkeys[1], companion = data.companions[0];
+  const tokenHash = keyHash(browser.id);
+  statements.push(`DELETE FROM staging_sessions WHERE token_hash = ${value(tokenHash)}`);
+  insert("staging_sessions", "token_hash,approver_id,created_at,expires_at,last_seen_at,user_agent_label",
+    tokenHash, owner, browser.createdAt, browser.expiresAt, browser.lastSeenAt, browser.label);
+  insert("approval_passkeys", "id,user_handle,public_key,counter,approver_id,created_at,last_used_at,label",
+    spare.id, owner, "sample", 0, owner, spare.createdAt, spare.lastUsedAt, spare.label);
+  statements.push(`INSERT INTO staging_agents (id,name,key_hash,created_at)
+    SELECT ${value(companion.agentId)}, 'companion', ${value(companion.agentId)}, ${now}
+    WHERE NOT EXISTS (SELECT 1 FROM staging_companions c JOIN staging_agents a ON a.id = c.agent_id
+      WHERE c.approver_id = ${owner} AND a.revoked_at IS NULL)`);
+  statements.push(`INSERT INTO staging_companions (agent_id,approver_id)
+    SELECT id, ${owner} FROM staging_agents WHERE id = ${value(companion.agentId)}`);
   for (const r of data.rules)
     insert(
       "staging_policy_rules",

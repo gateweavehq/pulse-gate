@@ -115,10 +115,98 @@ function migrationKey(env: Env) {
 async function readSession(request: Request, env: Env) {
   const token = request.headers.get("cookie")?.match(/(?:^|;\s*)__Host-pg_session=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1];
   if (!token) return null;
-  return env.DB.prepare(`SELECT a.id, a.name, s.token_hash, s.created_at FROM staging_sessions s
+  const now = Date.now();
+  const session = await env.DB.prepare(`SELECT a.id, a.name, s.token_hash, s.created_at, s.last_seen_at FROM staging_sessions s
     JOIN staging_approvers a ON a.id = s.approver_id
     WHERE s.token_hash = ? AND s.expires_at > ? AND s.revoked_at IS NULL AND a.revoked_at IS NULL`)
-    .bind(keyHash(token), Date.now()).first<Session>();
+    .bind(keyHash(token), now).first<Session & { last_seen_at: number | null }>();
+  const cutoff = now - 300_000;
+  if (session && (session.last_seen_at === null || session.last_seen_at <= cutoff)) {
+    await env.DB.prepare(`UPDATE staging_sessions SET last_seen_at = ? WHERE token_hash = ?
+      AND (last_seen_at IS NULL OR last_seen_at <= ?)`).bind(now, session.token_hash, cutoff).run();
+  }
+  return session;
+}
+
+function browserLabel(request: Request) {
+  const ua = request.headers.get("User-Agent") ?? "";
+  const browser = /Edg(e|A|iOS)?\//i.test(ua) ? "Edge"
+    : /Firefox|FxiOS/i.test(ua) ? "Firefox"
+    : /Chrome|CriOS/i.test(ua) ? "Chrome"
+    : /Safari/i.test(ua) ? "Safari" : "Browser";
+  const platform = /iPhone/i.test(ua) ? "iPhone" : /iPad/i.test(ua) ? "iPad"
+    : /Android/i.test(ua) ? "Android" : /Windows/i.test(ua) ? "Windows"
+    : /Macintosh/i.test(ua) ? "Mac" : /Linux/i.test(ua) ? "Linux" : "";
+  return platform ? browser + " on " + platform : browser;
+}
+
+function requireRecentSession(session: Session, now: number) {
+  if (session.created_at > now || now - session.created_at > 600_000) return json({ error: "step_up_required" }, 403);
+}
+
+async function listDevices(db: Env["DB"], session: Session) {
+  const [sessions, passkeys, companions] = await Promise.all([
+    db.prepare(`SELECT substr(token_hash, 1, 24) AS id, user_agent_label AS label, created_at AS createdAt,
+      last_seen_at AS lastSeenAt, expires_at AS expiresAt, token_hash = ? AS current
+      FROM staging_sessions WHERE approver_id = ? AND expires_at > ? AND revoked_at IS NULL
+      ORDER BY current DESC, coalesce(last_seen_at, created_at) DESC`)
+      .bind(session.token_hash, session.id, Date.now()).all<{ current: number }>(),
+    db.prepare(`SELECT id, label, created_at AS createdAt, last_used_at AS lastUsedAt
+      FROM approval_passkeys WHERE approver_id = ? AND revoked_at IS NULL ORDER BY created_at DESC`)
+      .bind(session.id).all(),
+    db.prepare(`SELECT a.id AS agentId, a.name FROM staging_companions c JOIN staging_agents a ON a.id = c.agent_id
+      WHERE c.approver_id = ? AND a.revoked_at IS NULL`).bind(session.id).all(),
+  ]);
+  return json({
+    sessions: sessions.results.map(row => ({ ...row, current: !!row.current })),
+    passkeys: passkeys.results,
+    companions: companions.results,
+  });
+}
+
+async function changeDevice(db: Env["DB"], session: Session, path: string, body: Record<string, unknown>) {
+  const now = Date.now();
+  const id = field(body.id);
+  const missing = () => json({ error: "device_unavailable" }, 404);
+  const done = () => json({ ok: true });
+  if (path === "/api/devices/session/revoke") {
+    const revoked = await db.prepare(`UPDATE staging_sessions SET revoked_at = ?
+      WHERE approver_id = ? AND substr(token_hash, 1, 24) = ? AND revoked_at IS NULL AND expires_at > ?
+      RETURNING token_hash`).bind(now, session.id, id, now).first<{ token_hash: string }>();
+    if (!revoked) return missing();
+    return revoked.token_hash === session.token_hash ? sessionResponse({ signedIn: false }, "") : done();
+  }
+  if (path === "/api/devices/sessions/revoke-others") {
+    await db.prepare(`UPDATE staging_sessions SET revoked_at = ?
+      WHERE approver_id = ? AND token_hash <> ? AND revoked_at IS NULL AND expires_at > ?`)
+      .bind(now, session.id, session.token_hash, now).run();
+    return done();
+  }
+  const challenge = requireRecentSession(session, now);
+  if (challenge) return challenge;
+  if (path === "/api/devices/passkey/rename") {
+    const label = typeof body.label === "string" ? body.label.replace(/[\p{Cc}\p{Cf}]/gu, "").trim() : "";
+    if (!label || [...label].length > 40) return json({ error: "invalid_label" }, 400);
+    const result = await db.prepare(`UPDATE approval_passkeys SET label = ?
+      WHERE approver_id = ? AND id = ? AND revoked_at IS NULL`).bind(label, session.id, id).run();
+    return changed(result) ? done() : missing();
+  }
+  if (path === "/api/devices/passkey/remove") {
+    const result = await db.prepare(`UPDATE approval_passkeys SET revoked_at = ?
+      WHERE approver_id = ? AND id = ? AND revoked_at IS NULL
+      AND (SELECT count(*) FROM approval_passkeys WHERE approver_id = ? AND id <> ? AND revoked_at IS NULL) > 0`)
+      .bind(now, session.id, id, session.id, id).run();
+    if (changed(result)) return done();
+    const active = await db.prepare("SELECT id FROM approval_passkeys WHERE approver_id = ? AND id = ? AND revoked_at IS NULL")
+      .bind(session.id, id).first();
+    return active ? json({ error: "last_passkey" }, 409) : missing();
+  }
+  if (path === "/api/devices/companion/unlink") {
+    const result = await db.prepare("DELETE FROM staging_companions WHERE approver_id = ? AND agent_id = ?")
+      .bind(session.id, field(body.agentId)).run();
+    return changed(result) ? done() : missing();
+  }
+  return missing();
 }
 
 function sessionResponse(body: unknown, token: string) {
@@ -350,7 +438,8 @@ async function changeRule(db: Env["DB"], session: Session, body: Record<string, 
       .bind(now, session.id, field(body.revoke), session.id).run();
     return result.meta.changes > 0 ? json({ revoked: true }) : json({ error: "not_found" }, 404);
   }
-  if (session.created_at > now || now - session.created_at > 600_000) return json({ error: "step_up_required" }, 403);
+  const challenge = requireRecentSession(session, now);
+  if (challenge) return challenge;
   const { action, agentId = null, maxAmountMinor: max = null, dailyLimitMinor: daily = null } = body;
   if (agentId !== null && (typeof agentId !== "string" || !field(agentId).trim())) {
     return json({ error: "invalid_rule", detail: "Enter a valid agent ID" }, 400);
@@ -694,9 +783,10 @@ const handler = {
         const session = await readSession(request, env);
         return json({ signedIn: !!session, name: session?.name ?? null, keyPathEnabled: !!migrationKey(env) });
       }
-      if (request.method === "GET" && (url.pathname === "/api/policy" || /^\/api\/history(?:\/[^/]+)?$/.test(url.pathname))) {
+      if (request.method === "GET" && (url.pathname === "/api/devices" || url.pathname === "/api/policy" || /^\/api\/history(?:\/[^/]+)?$/.test(url.pathname))) {
         const session = url.origin === env.STAGING_ORIGIN && await readSession(request, env);
         if (!session) return json({ error: "unauthorized" }, 401);
+        if (url.pathname === "/api/devices") return await listDevices(env.DB, session);
         return await (url.pathname !== "/api/policy" ? history(env.DB, session, url) : listRules(env.DB, session, url.searchParams.get("overview") === "1"));
       }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -731,6 +821,10 @@ const handler = {
       const unavailable = () => json({ error: "approval_unavailable" }, 409);
       const keyConfig = { issuer: origin, keyId: signingKeyId };
 
+      if (url.pathname.startsWith("/api/devices/")) {
+        if (!session) return json({ error: "unauthorized" }, 401);
+        return await changeDevice(db, session, url.pathname, body);
+      }
       switch (url.pathname) {
         case "/api/policy":
           if (!session) return json({ error: "unauthorized" }, 401);
@@ -834,11 +928,11 @@ const handler = {
               .bind(claim, hash, now, id, hash, pending.challenge, now),
             db.prepare(`INSERT INTO staging_approvers (id, name, created_at)
               SELECT ?, approver_name, ? ${claimedInvite}`).bind(id, now, hash, claim),
-            db.prepare(`INSERT INTO approval_passkeys (id, user_handle, public_key, counter, approver_id)
-              SELECT ?, ?, ?, ?, ? ${claimedInvite}`)
-              .bind(credential.id, base64url.encode(new TextEncoder().encode(id)), base64url.encode(credential.publicKey), credential.counter, id, hash, claim),
-            db.prepare(`INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at)
-              SELECT ?, ?, ?, ? ${claimedInvite}`).bind(keyHash(token), id, now, now + sessionSeconds * 1000, hash, claim),
+            db.prepare(`INSERT INTO approval_passkeys (id, user_handle, public_key, counter, approver_id, created_at)
+              SELECT ?, ?, ?, ?, ?, ? ${claimedInvite}`)
+              .bind(credential.id, base64url.encode(new TextEncoder().encode(id)), base64url.encode(credential.publicKey), credential.counter, id, now, hash, claim),
+            db.prepare(`INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at, user_agent_label)
+              SELECT ?, ?, ?, ?, ? ${claimedInvite}`).bind(keyHash(token), id, now, now + sessionSeconds * 1000, browserLabel(request), hash, claim),
             db.prepare(`DELETE FROM staging_enrollments WHERE id = ? AND EXISTS (SELECT 1 ${claimedInvite})`).bind(id, hash, claim),
             db.prepare("UPDATE staging_invites SET used_at = ? WHERE code_hash = ? AND used_at = ?").bind(now, hash, claim),
           ]);
@@ -876,11 +970,11 @@ const handler = {
           const now = Date.now();
           const token = newSessionToken();
           const [updated] = await db.batch([
-            db.prepare(`UPDATE approval_passkeys SET counter = ? WHERE id = ? AND counter = ? AND revoked_at IS NULL
+            db.prepare(`UPDATE approval_passkeys SET counter = ?, last_used_at = ? WHERE id = ? AND counter = ? AND revoked_at IS NULL
               AND approver_id = ? AND EXISTS (SELECT 1 FROM staging_approvers WHERE id = ? AND revoked_at IS NULL)`)
-              .bind(verified.newCounter, credential.id, credential.counter, credential.owner, credential.owner),
-            db.prepare(`INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at)
-              SELECT ?, ?, ?, ? WHERE changes() = 1`).bind(keyHash(token), credential.owner, now, now + sessionSeconds * 1000),
+              .bind(verified.newCounter, now, credential.id, credential.counter, credential.owner, credential.owner),
+            db.prepare(`INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at, user_agent_label)
+              SELECT ?, ?, ?, ?, ? WHERE changes() = 1`).bind(keyHash(token), credential.owner, now, now + sessionSeconds * 1000, browserLabel(request)),
           ]);
           return changed(updated) ? sessionResponse({ credentialId: credential.id }, token) : denied();
         }

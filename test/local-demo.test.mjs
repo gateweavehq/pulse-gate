@@ -59,7 +59,7 @@ function fixture(t) {
   function enroll() {
     db.exec(`UPDATE staging_invites SET used_at = 1;
       INSERT INTO staging_approvers SELECT 'judge', approver_name, 1, NULL FROM staging_invites;
-      INSERT INTO approval_passkeys VALUES ('passkey','user','public',0,NULL,'judge');`);
+      INSERT INTO approval_passkeys (id, user_handle, public_key, counter, revoked_at, approver_id) VALUES ('passkey','user','public',0,NULL,'judge');`);
   }
   let stdout = "";
   t.mock.method(process.stdout, "write", chunk => { stdout += chunk; return true; });

@@ -40,7 +40,7 @@ function runPage(context) {
     const item = node(id);
     if (!item.setAttribute) Object.assign(item, domElement());
   }
-  for (const id of ["sheet", "reject-sheet", "decision"]) {
+  for (const id of ["sheet", "reject-sheet", "decision", "device-sheet"]) {
     node(id).showModal = function() { this.open = true; };
     node(id).close = function() { this.open = false; };
   }
@@ -839,6 +839,14 @@ const actions = [
 ];
 
 async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {}) {
+  const devices = {
+    sessions: [
+      { id: "here", label: "Safari on iPhone", current: true, lastSeenAt: Date.now() },
+      { id: "away", label: "Chrome on Windows", current: false, lastSeenAt: Date.now() - 600000 },
+    ],
+    passkeys: [{ id: "a", label: "<img src=x onerror=alert(1)>" }, { id: "b", createdAt: 1000 }],
+    companions: [{ name: "Office computer", agentId: "office" }],
+  };
   const nodes = new Map();
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, Object.assign(domElement(), { hidden: true, focus() {} }));
@@ -865,6 +873,22 @@ async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {})
       const body = init.body && JSON.parse(init.body);
       calls.push([path, body]);
       switch (path) {
+        case "/api/devices": return Response.json(devices);
+        case "/api/devices/sessions/revoke-others":
+          devices.sessions.pop();
+          return Response.json({ ok: true });
+        case "/api/devices/passkey/rename":
+          devices.passkeys.find(key => key.id === body.id).label = body.label;
+          return Response.json({ ok: true });
+        case "/api/devices/companion/unlink":
+          devices.companions = devices.companions.filter(item => item.agentId !== body.agentId);
+          return Response.json({ ok: true });
+        case "/api/devices/passkey/remove":
+          if (!calls.some(([route]) => route === "/api/session/finish")) {
+            return Response.json({ error: "step_up_required" }, { status: 403 });
+          }
+          devices.passkeys = devices.passkeys.filter(key => key.id !== body.id);
+          return Response.json({ ok: true });
         case "/api/session": return Response.json({ signedIn: true });
         case "/api/pending": return Response.json(rows);
         case "/api/history": return Response.json(decisions);
@@ -1142,6 +1166,7 @@ test("signed-in Settings switch registers routed keys and unsubscribes", async (
     async fetch(path, init) {
       if (path === "/api/session") return Response.json({ signedIn: true });
       if (path === "/api/pending") return Response.json([]);
+      if (path === "/api/devices") return Response.json({ sessions: [], passkeys: [], companions: [] });
       if (path === "/api/push/key") return Response.json({ publicKey: "-_8" });
       writes.push([path, JSON.parse(init.body)]);
       return Response.json({});
@@ -2069,4 +2094,41 @@ test("an ambiguous approval finish re-reads the request before reporting the res
   await node("approve").click(clickEvent);
   assert.equal(node("outcome").textContent, "Approved");
   assert.equal(node("review").hidden, true);
+});
+
+test("Settings renders device labels literally, signs out other browsers and protects the last passkey", async () => {
+  const { node, calls } = await mobilePage("#settings");
+  const flatten = item => [item, ...item.children.flatMap(flatten)];
+  const find = text => flatten(node("device-list")).find(item => item.textContent === text);
+  for (const text of ["Signed-in browsers", "This device", "Safari on iPhone", "Chrome on Windows",
+    "Passkeys", "<img src=x onerror=alert(1)>", "Linked companions", "Office computer"]) assert.ok(find(text), text);
+  await find("Sign out other browsers").click(clickEvent);
+  assert.deepEqual(calls.at(-2), ["/api/devices/sessions/revoke-others", {}]);
+  assert.equal(find("Chrome on Windows"), undefined);
+  const unlink = find("Unlink");
+  unlink.click();
+  assert.equal(node("device-warning").textContent, "This computer can no longer run live checks for you. Its agent key stays active.");
+  node("device-cancel").click(clickEvent);
+  assert.ok(unlink.focused);
+  find("Remove").click();
+  assert.equal(node("device-sheet").open, true);
+  assert.equal(node("device-title").textContent, "Remove passkey?");
+  assert.equal(node("device-name").textContent, "<img src=x onerror=alert(1)>");
+  await node("device-form").submit(clickEvent);
+  assert.equal(node("device-sheet").open, false);
+  assert.deepEqual(calls.slice(-5).map(([path]) => path), ["/api/devices/passkey/remove", "/api/session/start",
+    "/api/session/finish", "/api/devices/passkey/remove", "/api/devices"]);
+  assert.deepEqual(calls.at(-2)[1], { id: "a" });
+  assert.equal(find("Remove").disabled, true);
+  assert.equal(find("Remove")["aria-describedby"], find("You need at least one passkey").id);
+  find("Rename").click();
+  node("device-label").value = "  Travel key  ";
+  await node("device-form").submit(clickEvent);
+  assert.deepEqual(calls.at(-2), ["/api/devices/passkey/rename", { id: "b", label: "Travel key" }]);
+  assert.ok(find("Travel key"));
+  assert.ok(find("Rename").focused);
+  find("Unlink").click();
+  await node("device-form").submit(clickEvent);
+  assert.deepEqual(calls.at(-2), ["/api/devices/companion/unlink", { agentId: "office" }]);
+  assert.ok(find("No linked companions"));
 });

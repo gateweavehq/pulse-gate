@@ -36,7 +36,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -102,10 +102,11 @@ async function setup(t, beforeApprovers) {
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
   async function request(route, { method = "POST", body = {}, raw, key = env.STAGING_ACCESS_KEY,
-    cookie, ip, headerOrigin = origin, urlOrigin = origin } = {}) {
+    cookie, ip, userAgent, headerOrigin = origin, urlOrigin = origin } = {}) {
     const path = route.startsWith("/") ? route : api + route;
     const headers = { Origin: headerOrigin, "Content-Type": "application/json" };
     if (headerOrigin === null) delete headers.Origin;
+    if (userAgent) headers["User-Agent"] = userAgent;
     if (ip) headers["CF-Connecting-IP"] = ip;
     if (cookie) headers.Cookie = cookie;
     if (key != null) headers.Authorization = `Bearer ${key}`;
@@ -1259,9 +1260,10 @@ test("a single-use invite admits exactly one racing enrollment", async t => {
   assert.deepEqual(await ok(await request("session", { method: "GET", cookie })), {
     signedIn: true, name: "Staging approver", keyPathEnabled: true,
   });
-  const rows = sql.prepare(`SELECT p.id FROM approval_passkeys p JOIN staging_approvers a ON a.id = p.approver_id
+  const rows = sql.prepare(`SELECT p.id, p.created_at FROM approval_passkeys p JOIN staging_approvers a ON a.id = p.approver_id
     JOIN staging_sessions s ON s.approver_id = a.id`).all();
   assert.deepEqual(rows.map(r => r.id), [credentialId]);
+  assert.ok(rows[0].created_at > 0);
 });
 
 test("expired and unknown invites receive the same refusal", async t => {
@@ -1282,12 +1284,12 @@ async function account(t) {
       .run(credential.id, fixture.userHandle, credential.publicKey, credential.counter);
   });
   const { request, sql } = ctx;
-  async function signin() {
+  async function signin(userAgent) {
     const { id, options } = await ok(await request("session/start", { key: null }));
     assert.equal(options.allowCredentials?.length ?? 0, 0);
     assert.equal(options.userVerification, "required");
     sql.prepare("UPDATE staging_signins SET challenge = ? WHERE id = ?").run(fixture.withVerification.challenge, id);
-    const finish = () => request("session/finish", { key: null, body: { id, response: fixture.withVerification.response } });
+    const finish = () => request("session/finish", { key: null, userAgent, body: { id, response: fixture.withVerification.response } });
     return { response: await finish(), finish };
   }
   return { ...ctx, signin };
@@ -1969,7 +1971,7 @@ async function presenceAccount(t, turnsOnly = false, elapsed = 12000) {
   const device = newAgent(sql, "companion");
   sql.prepare("INSERT INTO staging_companions VALUES (?, ?)").run(device.id, owner);
   const session = randomBytes(32).toString("base64url");
-  sql.prepare("INSERT INTO staging_sessions VALUES (?, ?, ?, ?, NULL)").run(hash(session), owner, Date.now(), Date.now() + 300000);
+  sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, NULL)").run(hash(session), owner, Date.now(), Date.now() + 300000);
   const browser = (route, body) => request("approval/" + route, { key: null, cookie: "__Host-pg_session=" + session, body });
   const proposal = await propose({ ...payment, requirePresence: true });
   const { id } = proposal;
@@ -2255,9 +2257,9 @@ test("a second account cannot sign the first account's accepted presence", async
   await ok(await submit());
   sql.exec("INSERT INTO staging_approvers VALUES ('second', 'Second', 1, NULL)");
   const value = randomBytes(32).toString("base64url");
-  sql.prepare("INSERT INTO staging_sessions VALUES (?, 'second', ?, ?, NULL)").run(hash(value), Date.now(), Date.now() + 60000);
+  sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at, revoked_at) VALUES (?, 'second', ?, ?, NULL)").run(hash(value), Date.now(), Date.now() + 60000);
   const second = randomBytes(32).toString("base64url");
-  sql.prepare("INSERT INTO approval_passkeys VALUES (?, ?, ?, 0, NULL, 'second')").run(second, second, credential.publicKey);
+  sql.prepare("INSERT INTO approval_passkeys (id, user_handle, public_key, counter, revoked_at, approver_id) VALUES (?, ?, ?, 0, NULL, 'second')").run(second, second, credential.publicKey);
   const mine = await view(session);
   assert.equal(mine.waitingFor, undefined);
   assert.equal(mine.presenceReady, true);
@@ -2484,7 +2486,7 @@ test("first payment is scoped to the receipt owner and case-insensitive recipien
   assert.equal((await view({ ...payment, args: { ...payment.args, recipient: payment.args.recipient.toUpperCase() } })).firstPayment, false);
   sql.exec("INSERT INTO staging_approvers VALUES ('other', 'Other', 1, NULL)");
   const other = randomBytes(32).toString("base64url");
-  sql.prepare("INSERT INTO staging_sessions VALUES (?, 'other', ?, ?, NULL)").run(hash(other), Date.now(), Date.now() + 60000);
+  sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at, revoked_at) VALUES (?, 'other', ?, ?, NULL)").run(hash(other), Date.now(), Date.now() + 60000);
   assert.equal((await view(payment, "__Host-pg_session=" + other)).firstPayment, true);
   assert.equal((await view({ ...payment, args: { ...payment.args, recipient: "new@example.org" } })).firstPayment, true);
 });
@@ -2504,6 +2506,10 @@ test("shared History details identify the deciding approver, limit fields and pa
   const script = seedSql(data, now);
   sql.exec(script);
   sql.exec(script);
+  const devices = await ok(await request("devices", { method: "GET", cookie }));
+  assert.equal(devices.sessions.length, 2);
+  assert.equal(devices.passkeys.length, 2);
+  assert.deepEqual(devices.companions, data.companions);
   const get = (path, session = cookie) => request("history" + path, { method: "GET", cookie: session, key: null });
   const path = "/" + data.history[0].id;
   await refused(await get(path, null), 401, "unauthorized");
@@ -2577,7 +2583,7 @@ test("shared History details identify the deciding approver, limit fields and pa
   assert.equal((await ok(await get("")))[0].decidedBy, "Second reviewer");
   assert.equal((await ok(await get(path))).decidedBy, "Second reviewer");
   const second = randomBytes(32).toString("base64url");
-  sql.prepare("INSERT INTO staging_sessions VALUES (?, 'other', ?, ?, NULL)").run(hash(second), now, now + 60000);
+  sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at, revoked_at) VALUES (?, 'other', ?, ?, NULL)").run(hash(second), now, now + 60000);
   const other = "__Host-pg_session=" + second;
   assert.equal((await ok(await get(path, other))).decidedBy, "you");
   assert.equal((await ok(await get("", other)))[0].decidedBy, "you");
@@ -2591,4 +2597,140 @@ test("shared History details identify the deciding approver, limit fields and pa
   assert.equal(legacy.rule.dailyLimitMinor, null);
   sql.exec("UPDATE approval_receipts SET approver_id=NULL");
   assert.equal((await ok(await get(path))).decidedBy, "another approver");
+});
+
+const deviceWrites = ["session/revoke", "sessions/revoke-others", "passkey/rename", "passkey/remove", "companion/unlink"];
+
+test("devices require a browser session even with a migration key", async t => {
+  const { request } = await setup(t);
+  await refused(await request("devices", { method: "GET" }), 401, "unauthorized");
+  for (const path of deviceWrites) await refused(await request("devices/" + path), 401, "unauthorized");
+});
+
+test("device metadata stores only a coarse browser label and throttles last seen writes", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { sql, request, signin } = await account(t);
+  const { response } = await signin("Mozilla/5.0 (iPhone) Version/18.0 Safari/604.1 private-marker");
+  const cookie = response.headers.get("set-cookie").split(";")[0];
+  assert.equal(sql.prepare("SELECT user_agent_label FROM staging_sessions").get().user_agent_label, "Safari on iPhone");
+  assert.equal(sql.prepare("SELECT last_used_at FROM approval_passkeys").get().last_used_at, Date.now());
+  const changes = () => sql.prepare("SELECT total_changes() AS n").get().n;
+  const use = () => request("session", { method: "GET", cookie }).then(ok);
+  const before = changes();
+  await use();
+  t.mock.timers.tick(299999);
+  await use();
+  assert.equal(changes(), before + 1);
+  t.mock.timers.tick(1);
+  await Promise.all([use(), use()]);
+  assert.equal(changes(), before + 2);
+  assert.equal(sql.prepare("SELECT last_seen_at FROM staging_sessions").get().last_seen_at, Date.now());
+});
+
+async function deviceAccount(t) {
+  const ctx = await policyAccount(t);
+  const { sql, request, cookie } = ctx;
+  const other = newAgent(sql, "companion");
+  const own = newAgent(sql, "companion");
+  sql.exec("INSERT INTO staging_approvers VALUES ('other','Other',1,NULL)");
+  const owner = fixture.userHandle;
+  for (const [id, agent, key] of [[owner, own, "spare"], ["other", other, "foreign"]]) {
+    sql.prepare("INSERT INTO staging_companions VALUES (?, ?)").run(agent.id, id);
+    sql.prepare("INSERT INTO approval_passkeys (id,user_handle,public_key,counter,approver_id) VALUES (?,?,'secret',0,?)")
+      .run(key, id, id);
+    sql.prepare("INSERT INTO staging_sessions (token_hash,approver_id,created_at,expires_at) VALUES (?,?,?,?)")
+      .run(hash(key.repeat(10).slice(0, 43)), id, Date.now(), Date.now() + 600000);
+  }
+  const devices = async (path, body, session = cookie) => {
+    const response = await request(path ? "devices/" + path : "devices", {
+      method: path ? "POST" : "GET", body, cookie: session, key: null,
+    });
+    const text = await response.clone().text();
+    assert.doesNotMatch(text, /token_hash|public_key|counter/);
+    for (const row of sql.prepare("SELECT token_hash FROM staging_sessions").all()) assert.ok(!text.includes(row.token_hash));
+    assert.ok(!text.includes(credential.publicKey));
+    return response;
+  };
+  return { ...ctx, devices, own, other };
+}
+
+test("devices list only active owned rows and omit session and passkey secrets", async t => {
+  const { devices, sql, own } = await deviceAccount(t);
+  const list = await ok(await devices());
+  assert.deepEqual(list.sessions.map(s => s.current), [true, false]);
+  assert.deepEqual(Object.keys(list.sessions[0]).sort(), ["createdAt", "current", "expiresAt", "id", "label", "lastSeenAt"]);
+  assert.deepEqual(list.passkeys.map(p => p.id).sort(), [credential.id, "spare"].sort());
+  assert.deepEqual(Object.keys(list.passkeys[0]).sort(), ["createdAt", "id", "label", "lastUsedAt"]);
+  assert.deepEqual(list.companions, [{ agentId: own.id, name: "companion" }]);
+  sql.exec("UPDATE staging_agents SET revoked_at = 1; UPDATE staging_sessions SET expires_at = 1 WHERE last_seen_at IS NULL");
+  const active = await ok(await devices());
+  assert.equal(active.sessions.length, 1);
+  assert.deepEqual(active.companions, []);
+});
+
+test("device writes cannot revoke, rename, remove or unlink another approver's devices", async t => {
+  const { devices, other } = await deviceAccount(t);
+  const foreign = () => devices(undefined, undefined, "__Host-pg_session=" + "foreign".repeat(10).slice(0, 43)).then(ok);
+  const before = await foreign();
+  await refused(await devices("session/revoke", { id: before.sessions[0].id }), 404, "device_unavailable");
+  await refused(await devices("passkey/rename", { id: "foreign", label: "Mine" }), 404, "device_unavailable");
+  await refused(await devices("passkey/remove", { id: "foreign" }), 404, "device_unavailable");
+  await refused(await devices("companion/unlink", { agentId: other.id }), 404, "device_unavailable");
+  await ok(await devices("sessions/revoke-others", {}));
+  assert.deepEqual(await foreign(), before);
+});
+
+test("device passkey rename, remove and companion unlink require step-up", async t => {
+  const { devices, own, sql } = await deviceAccount(t);
+  sql.exec("UPDATE staging_sessions SET created_at = created_at - 601000");
+  for (const path of deviceWrites.slice(2)) {
+    await refused(await devices(path, { id: "spare", label: "Mine", agentId: own.id }), 403, "step_up_required");
+  }
+  await ok(await devices("sessions/revoke-others", {}));
+  const { sessions } = await ok(await devices());
+  assert.deepEqual(sessions.map(s => s.current), [true]);
+  const response = await devices("session/revoke", { id: sessions[0].id });
+  assert.match(response.headers.get("set-cookie"), /Max-Age=0/);
+  await ok(response);
+  await refused(await devices(), 401, "unauthorized");
+});
+
+test("a revoked browser is signed out and cannot approve", async t => {
+  const { devices, request } = await deviceAccount(t);
+  const { sessions } = await ok(await devices());
+  const cookie = "__Host-pg_session=" + "spare".repeat(10).slice(0, 43);
+  const status = () => request("session", { method: "GET", cookie, key: null }).then(ok);
+  assert.equal((await status()).signedIn, true);
+  await ok(await devices("session/revoke", { id: sessions[1].id }));
+  assert.equal((await status()).signedIn, false);
+  for (const path of ["approval/start", "approval/finish"]) {
+    await refused(await request(path, { key: null, cookie, body: { credentialId: credential.id } }), 401, "unauthorized");
+  }
+});
+
+test("device labels strip controls and formatting and enforce length", async t => {
+  const { devices } = await deviceAccount(t);
+  const rename = label => devices("passkey/rename", { id: "spare", label });
+  for (const label of [null, " \u200b\n", "a".repeat(41)]) await refused(await rename(label), 400, "invalid_label");
+  await ok(await rename("  My\u202e\t phone  "));
+  assert.equal((await ok(await devices())).passkeys.find(p => p.id === "spare").label, "My phone");
+});
+
+test("racing removals soft revoke exactly one passkey and protect the last passkey", async t => {
+  const { devices, sql } = await deviceAccount(t);
+  const remove = id => devices("passkey/remove", { id });
+  const results = await Promise.all([remove(credential.id), remove("spare")]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  await refused(results.find(r => r.status === 409), 409, "last_passkey");
+  const { passkeys } = await ok(await devices());
+  assert.equal(passkeys.length, 1);
+  await refused(await remove(passkeys[0].id), 409, "last_passkey");
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM approval_passkeys WHERE revoked_at IS NOT NULL").get().n, 1);
+});
+
+test("unlink stops companion live checks and leaves the agent key active", async t => {
+  const { request, cookie, device, id, sql } = await presenceAccount(t);
+  await ok(await request("devices/companion/unlink", { cookie, body: { agentId: device.id } }));
+  await refused(await request("agent/presence/start", { key: device.key, body: { id } }), 409, "presence_refused");
+  assert.equal(sql.prepare("SELECT revoked_at FROM staging_agents WHERE id = ?").get(device.id).revoked_at, null);
 });
