@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { execute, linkCompanion } from "../scripts/link-companion.mjs";
+import { commandInvocation, execute, linkCompanion } from "../scripts/link-companion.mjs";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
 
 test("key parser validates base32 ids and canonical 32-byte secrets", () => {
@@ -116,12 +116,26 @@ test("link companion verifies remote upsert and refuses ambiguous approver names
   assert.equal(db.prepare("SELECT approver_id FROM staging_companions").get().approver_id, "second");
 });
 
+test("Windows command invocation avoids DEP0190", async () => {
+  const warnings = [];
+  const capture = warning => warnings.push(warning.code);
+  process.on("warning", capture);
+  try {
+    const { command, args, shell } = commandInvocation("echo", ["ok"], "win32");
+    execFileSync(command, args, { shell });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(!warnings.includes("DEP0190"));
+  } finally {
+    process.off("warning", capture);
+  }
+});
+
 test("Windows Wrangler preserves SQL and config boundaries", () => {
   const args = ["--config", "C:\\My Path\\config.toml", "--command", "SELECT\n  CAST(X'27' AS TEXT)"];
   execute(args, "win32", (command, argv, options) => {
-    assert.equal(command, "wrangler");
+    assert.equal(command, `wrangler "--config" "C:\\My Path\\config.toml" "--command" "SELECT CAST(X'27' AS TEXT)"`);
     assert.equal(options.shell, true);
-    assert.deepEqual(argv, ['"--config"', '"C:\\My Path\\config.toml"', '"--command"', '"SELECT CAST(X\'27\' AS TEXT)"']);
+    assert.deepEqual(argv, []);
     return '[{"success":true,"results":[]}]';
   });
   for (const path of ['x"&echo bad', "%PATH%", "bad\npath"]) {
