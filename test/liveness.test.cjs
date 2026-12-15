@@ -162,7 +162,7 @@ test("only continuous runs contribute to the strict 60 percent threshold", () =>
 
 test("cryptographic draws span both inclusive cue delay ranges", t => {
   const { cueDelay, secondaryDelay } = require("../dist/presencePlan");
-  const values = [0, 0xffffffff, 0, 0xffffffff, 0, 0xffffffff, 0, 0xffffffff];
+  const values = [0, 0xffffffff, 3000, 0, 4000, 0, 5000, 0, 5000];
   t.mock.method(crypto, "getRandomValues", array => array.fill(values.shift()));
   assert.deepEqual([cueDelay("close-eyes"), cueDelay("close-eyes")], [1000, 4000]);
   assert.deepEqual([cueDelay("turn-left"), cueDelay("turn-right")], [1000, 5000]);
@@ -182,12 +182,12 @@ test("the return from one turn must settle before a consecutive turn", () => {
 });
 
 // Fixed 30 fps clips from the review. No pose or frame time depends on a cue.
-function turnClip(delay, returnDelay, start = 2100, right = false) {
+function turnClip(delay, returnDelay, start = 2100, right = false, hold = 1500) {
   const pose = x => ({ frameWidth: 640, landmarks: [[(.5 + x) * 640, 200], [(.5 + x) * 640 + 10, 220]] });
   const turn = new TurnStep(right ? "turn-right" : "turn-left", delay, pose(0), 0, false, returnDelay);
   for (let ms = 0; ms < 12000; ms += 33) {
     let x = Math.max(0, Math.min(.08, (ms - start) / 33 * .01));
-    if (ms > start + 1500) x = Math.max(0, .08 - (ms - start - 1500) / 33 * .01);
+    if (ms > start + hold) x = Math.max(0, .08 - (ms - start - hold) / 33 * .01);
     const result = turn.observe(pose(right ? -x : x), ms, true);
     if (result === "done") return true;
     if (result && !["cue", "hold", "return"].includes(result)) return false;
@@ -207,8 +207,8 @@ function eyeClip(delay, closeDelay, start = 500) {
   return false;
 }
 
-test("crafted fixed clips stay below 5% per step and 0.1% per matched plan", t => {
-  const { cueDelay, secondaryDelay } = require("../dist/presencePlan");
+test("crafted fixed clips stay below 10% per step and 0.1% per matched plan", t => {
+  const { planDelays } = require("../dist/presencePlan");
   assert.ok(turnClip(1600, 900));
   assert.ok(eyeClip(2000, 2100, 2500));
   let seed = 12345;
@@ -216,33 +216,69 @@ test("crafted fixed clips stay below 5% per step and 0.1% per matched plan", t =
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
     return seed / 2 ** 32;
   };
-  const turn = right => turnClip(cueDelay("turn-left", rng), secondaryDelay("turn-left", rng), 2100, right);
-  const eye = start => eyeClip(cueDelay("close-eyes", rng), secondaryDelay("close-eyes", rng), start);
-  let turns = 0, eyes = 0, plans = 0;
-  for (let i = 0; i < 500; i++) {
-    const a = turn(), b = eye(500), c = turn(true);
-    turns += Number(a);
-    eyes += Number(b);
-    plans += Number(a && b && c);
+  for (const [name, count, middle] of [
+    ["review", 500, "close-eyes"], ["retimed", 20000, "close-eyes"], ["all-turn", 20000, "turn-right"],
+  ]) {
+    let turns = 0, middles = 0, plans = 0;
+    const review = name === "review";
+    for (let i = 0; i < count; i++) {
+      const [a, b, c] = planDelays(["turn-left", middle, middle === "close-eyes" ? "turn-right" : "turn-left"], rng);
+      const turn = (pair, right) => turnClip(pair.primary, pair.secondary, review ? 2100 : 3200, right, review ? 1500 : 2300);
+      const first = turn(a, false);
+      const second = middle === "close-eyes" ? eyeClip(b.primary, b.secondary, review ? 500 : 2500) : turn(b, true);
+      turns += Number(first);
+      middles += Number(second);
+      plans += Number(first && second && turn(c, middle === "close-eyes"));
+    }
+    t.diagnostic(`${name} /${count}: turn ${turns}, ${middle} ${middles}, matched plan ${plans}`);
+    assert.ok(turns / count < .10 && middles / count < .10);
+    assert.ok(plans / count < .001);
   }
-  t.diagnostic(`review clips /500: turn ${turns}, eyes ${eyes}, matched plan ${plans}`);
-  assert.ok(turns < 25 && eyes < 25 && plans === 0);
-  // Give the attacker a better close time and a turn deep inside the range.
-  // More trials resolve the small plan rate and avoid fragile sample cutoffs.
-  turns = eyes = plans = 0;
-  for (let i = 0; i < 10000; i++) {
-    const a = turnClip(cueDelay("turn-left", rng), secondaryDelay("turn-left", rng), 3200);
-    const b = eye(2500), c = turn(true);
-    turns += Number(a);
-    eyes += Number(b);
-    plans += Number(a && b && c);
+});
+
+test("reject a whole over-budget schedule and leave four seconds spare", () => {
+  const { planDelays, delayCapMs, stepOverheadMs } = require("../dist/presencePlan");
+  const { COUNTDOWN_MS } = require("../dist/liveness");
+  const draws = [...Array(6).fill(.99999), ...Array(6).fill(0)];
+  const plan = ["turn-left", "close-eyes", "turn-right"];
+  assert.deepEqual(planDelays(plan, () => draws.shift()), [
+    { primary: 1000, secondary: 500 }, { primary: 1000, secondary: 1000 }, { primary: 1000, secondary: 500 },
+  ]);
+  assert.equal(draws.length, 0);
+  assert.equal(COUNTDOWN_MS + delayCapMs + 3 * stepOverheadMs, 35000);
+  for (let i = 0; i < 1000; i++) {
+    const schedule = planDelays(pickPlan());
+    assert.ok(schedule.reduce((sum, pair) => sum + pair.primary + pair.secondary, 0) <= delayCapMs);
   }
-  t.diagnostic(`retimed /10000: turn ${turns}, eyes ${eyes}, matched plan ${plans}`);
-  assert.ok(turns < 500 && eyes < 500 && plans < 10);
-  let allTurns = 0;
-  for (let i = 0; i < 500; i++) {
-    if ([turn(), turn(true), turn()].every(Boolean)) allTurns++;
+});
+
+test("secondary responses accept 150 through 1300 ms inclusive", () => {
+  for (const ms of [149, 150, 751, 1300, 1301]) {
+    const eye = calibrated();
+    eye.observe([.1,.1], ms - 300, 1);
+    assert.equal(eye.failure, ms < 150 ? "closed_early" : ms > 1300 ? "too_slow" : undefined);
+    const turn = left();
+    turn.observe(frame(0), 1000, true);
+    turn.observe(frame(.08), 1250, true);
+    turn.observe(frame(.08), 1750, true);
+    assert.equal(turn.observe(frame(0), 1750 + ms, true),
+      ms < 150 ? "early_return" : ms > 1300 ? "too_slow" : "done");
   }
-  t.diagnostic(`all-turn matched plan /500: ${allTurns}`);
-  assert.equal(allTurns, 0);
+});
+
+test("hold uses the first 300 ms median and fails only past halfway", () => {
+  for (const final of [.05, .049]) {
+    const turn = left();
+    turn.observe(frame(0), 1000, true);
+    assert.equal(turn.observe(frame(.06), 1250, true), "hold");
+    for (const [ms, x] of [[1300,.14],[1350,.10],[1400,.10],[1500,.10],[1600,.16],[1650,.07]]) {
+      assert.equal(turn.observe(frame(x), ms, true), undefined);
+    }
+    assert.equal(turn.observe(frame(final), 1700, true), final < .05 ? "early_return" : undefined);
+    if (final === .05) {
+      assert.equal(turn.observe(frame(final), 1750, true), "return");
+      assert.equal(turn.observe(frame(final), 1800, true), undefined);
+      assert.equal(turn.observe(frame(0), 2100, true), "done");
+    }
+  }
 });

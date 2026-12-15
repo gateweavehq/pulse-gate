@@ -1,7 +1,7 @@
 import { Tone } from "./tone";
 import type { GateState, RealSignal, SignalSample, StagingProposal } from "../types";
 import { ClosureTracker, EyeStep, eyeRatios, faceHeight, STEP_MS, COUNTDOWN_MS, TurnStep, pickPlan, type Action } from "../liveness";
-import { secondaryDelay, cueDelay, sideOf, type StepResult, type Plan } from "../presencePlan";
+import { planDelays, delayCapMs, stepOverheadMs, sideOf, type StepResult, type Plan } from "../presencePlan";
 import { SESSION_MS } from "../session";
 import { HINTS } from "./guidance";
 
@@ -76,6 +76,7 @@ export class Controller {
   private eyes = new EyeStep();
   private lastMesh = -Infinity;
   private delay = 0;
+  private schedule: ReturnType<typeof planDelays> = [];
   private stepBudget = STEP_MS;
   private allowVirtualCamera = false;
   private invalidSince?: number;
@@ -194,7 +195,14 @@ export class Controller {
   }
   private failStep(reason: Failure, notice = failures[reason]) {
     this.update({ reason });
-    this.failCheck(notice);
+    this.failCheck(reason === "too_slow"
+      ? `${notice} If you use Bluetooth headphones, try the computer's speakers.`
+      : notice);
+  }
+  private timingMiss(reason: "too_slow" | "anticipated_turn") {
+    if (this.restarted) return this.failStep(reason);
+    this.prompt(false, true);
+    if (reason === "anticipated_turn") this.update({ reason });
   }
   private lostFace = () => {
     if (!this.state.challenge) return this.pause();
@@ -358,14 +366,19 @@ export class Controller {
       if (step === 1) this.plan[2] = other;
     }
     const challenge = this.plan[step];
-    this.delay = cueDelay(challenge, this.sources.rng);
-    const extraDelay = secondaryDelay(challenge, this.sources.rng);
+    if (!this.schedule.length || restart || fallback) {
+      const prefix = this.schedule.slice(0, step);
+      const remaining = prefix.reduce((cap, pair) => cap - pair.primary - pair.secondary, delayCapMs);
+      this.schedule = prefix.concat(planDelays(this.plan.slice(step), this.sources.rng, remaining));
+    }
+    this.delay = this.schedule[step].primary;
+    const extraDelay = this.schedule[step].secondary;
     // Long pairs of draws can use spare measurement time. Neither deadline
     // for the overall check moves, even on a local restart.
-    this.stepBudget = Math.max(STEP_MS, this.delay + extraDelay + 3500);
+    this.stepBudget = Math.max(STEP_MS, this.delay + extraDelay + stepOverheadMs);
     this.active?.holdCrop?.(challenge !== "close-eyes");
     this.detect = challenge === "close-eyes" ? undefined :
-      new TurnStep(challenge, this.delay, this.latestFrame, step && !restart ? this.lastMesh / 1000 : undefined,
+      new TurnStep(challenge, this.delay, restart ? {} : this.latestFrame, step && !restart ? this.lastMesh / 1000 : undefined,
         !!this.plan[step + 1]?.startsWith("turn-"), extraDelay);
     this.update({ challenge, promptedAt: Date.now() - this.started, countdown: 0,
       returning: false, turnNow: false, closing: !this.state.real, holding: false, turned: false, reason: null, openEyes: false, fallback });
@@ -483,6 +496,8 @@ export class Controller {
     this.recording?.sample(s);
     const stableAt = s.freshPulse ? (s.pulseStable === false ? null : now - this.started) : this.state.stableAt;
     const stamp = s.landmarkTimestamp;
+    const packetEnd = stamp !== undefined && (s.landmarkPacketEnd === undefined || stamp >= s.landmarkPacketEnd);
+    if (this.state.real && packetEnd && Number.isSafeInteger(stamp)) this.tone.observe(stamp / 1000, arrival);
     let fps = s.fps ?? this.state.fps;
     // SDK capture times are microseconds. Count distinct frames, even in a batched packet.
     if (s.fps === undefined && stamp !== undefined && Number.isSafeInteger(stamp) &&
@@ -536,8 +551,7 @@ export class Controller {
       this.lastMesh = stamp;
       this.latestFrame = { landmarks: s.landmarks, frameWidth: s.frameWidth };
       // Only the newest capture in a packet can coincide with an audible cue.
-      const packetEnd = s.landmarkPacketEnd === undefined || stamp >= s.landmarkPacketEnd;
-      const play = (ms: number) => this.tone.play(ms, arrival);
+      const play = (ms: number) => this.tone.play(ms, arrival, this.debug);
       const pair = code === 0 ? eyeRatios(s) : undefined;
       if (eyeStep) {
         if (!pair) {
@@ -548,6 +562,7 @@ export class Controller {
         }
         this.invalidSince = undefined;
         this.eyes.observe(pair, stamp / 1000, faceHeight(s), packetEnd, play);
+        if (this.eyes.failure === "too_slow") return this.timingMiss("too_slow");
         if (this.eyes.failure) return this.failStep(this.eyes.failure);
         if (this.eyes.closing && !this.state.closing) this.update({ closing: true });
         if (this.eyes.ready && !this.state.openEyes) {
@@ -564,13 +579,16 @@ export class Controller {
       } else if ((this.state.countdown || turn) && pair && now >= this.forwardAfter) this.eyes.calibrate(pair, faceHeight(s));
       if (detector && (code === 0 || turnGrace)) {
         const result = detector.observe(s, stamp / 1000, packetEnd, play);
-        if (this.state.holding !== detector.holding) this.update({ holding: detector.holding });
+        const holding = detector.holding || detector.relaxed;
+        if (this.state.holding !== holding) this.update({ holding });
         switch (result) {
           case undefined: break;
           case "hold": this.update({ turned: true }); break;
-          case "anticipated_turn": case "wrong_side": case "too_slow": case "early_return":
+          case "anticipated_turn": return this.timingMiss(result);
+          case "too_slow": return detector.awaitingReturn ? this.timingMiss(result) : this.failStep(result);
+          case "wrong_side": case "early_return":
             return this.failStep(result);
-          case "cue": this.update({ turnNow: true }); break;
+          case "cue": this.update({ turnNow: true, reason: null }); break;
           case "return": this.update({ returning: true }); break;
           case "done": return this.completeStep(detector.reactionMs!);
         }
@@ -604,6 +622,7 @@ export class Controller {
     this.lastNote = undefined;
     this.firstGood = undefined;
     this.plan = undefined;
+    this.schedule = [];
     this.detect = undefined;
     this.pulseReady = false;
     this.recordingLog = [];

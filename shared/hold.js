@@ -1,6 +1,6 @@
 // Shared by the public example and the approval page. Keep passkey activation
 // on the matching release, even when the hold timer has already elapsed.
-window.approvalGesture = function approvalGesture(button, submit, prepare) {
+window.approvalGesture = function approvalGesture(button, submit, prepare, releasedWhileWaiting) {
   let required = false;
   let active;
 
@@ -9,6 +9,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare) {
     window.clearTimeout(active.timer);
     if (active.countdown !== undefined) window.clearInterval(active.countdown);
     active = undefined;
+    button.setAttribute("data-ready", "false");
     button.textContent = "Hold to approve";
     button.setAttribute("aria-label", instructions);
     button.setAttribute("data-holding", "false");
@@ -23,7 +24,14 @@ window.approvalGesture = function approvalGesture(button, submit, prepare) {
     } else if (event.button !== 0 || event.isPrimary === false) return;
     if (active) return;
     const hold = { key: event.key, pointerId: event.pointerId };
-    prepare?.();
+    const pending = prepare?.();
+    hold.prepared = !pending;
+    pending?.then(ok => {
+      if (active !== hold) return;
+      if (!ok) return reset();
+      hold.prepared = true;
+      if (hold.elapsed) arm();
+    });
     active = hold;
     button.setAttribute("data-holding", "true");
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
@@ -32,12 +40,20 @@ window.approvalGesture = function approvalGesture(button, submit, prepare) {
       display();
       hold.countdown = window.setInterval(display, 500);
     }
+    function arm() {
+      if (button.hidden || button.disabled || document.hidden) return reset();
+      hold.ready = true;
+      button.setAttribute("data-ready", "true");
+      button.textContent = "Release to approve";
+      button.setAttribute("aria-label", button.textContent);
+    }
     hold.timer = window.setTimeout(() => {
       if (active !== hold) return;
       if (button.hidden || button.disabled || document.hidden) return reset();
-      hold.ready = true;
+      hold.elapsed = true;
       window.clearInterval(hold.countdown);
-      button.textContent = "Release to approve";
+      if (hold.prepared) return arm();
+      button.textContent = "Keep holding…";
       button.setAttribute("aria-label", button.textContent);
     }, 1500);
   }
@@ -45,8 +61,9 @@ window.approvalGesture = function approvalGesture(button, submit, prepare) {
   const instructions = "Approve. Hold for 1.5 seconds with your finger, mouse, Space or Enter. Release to approve.";
   function release(event) {
     if (!active || event.key !== active.key || event.pointerId !== active.pointerId) return;
-    const ready = active.ready;
+    const { ready, elapsed } = active;
     reset();
+    if (elapsed && !ready) return releasedWhileWaiting?.();
     if (ready && required && !button.hidden && !button.disabled && !document.hidden) return submit(event);
   }
   button.addEventListener("keyup", release);

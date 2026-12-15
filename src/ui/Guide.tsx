@@ -27,10 +27,11 @@ export function guidePrompt(s: Snapshot) {
   if (s.completed.length === 3) return "Done";
   if (!s.challenge || s.phase !== "waiting") return "";
   if (s.reason === "face_lost") return "Center your face in the frame";
-  if (s.holding) return "Hold still";
+  if (s.reason === "anticipated_turn") return "Wait for the tone";
+  if (s.holding) return s.turned ? "Hold the turn" : "Hold still";
   if (s.challenge === "close-eyes") {
     if (s.openEyes) return "Open your eyes";
-    return s.closing ? instructions["close-eyes"] : "Close your eyes at the first tone";
+    return s.closing ? "Now" : instructions["close-eyes"];
   }
   if (s.returning) return "Face forward";
   if (s.turned) return "Hold until the next tone";

@@ -41,12 +41,16 @@ function turn(frame, x, options = {}) {
   frame(250, options);
 }
 
-test("turn starting before the cue cannot count even if it finishes afterward", async t => {
+test("an early turn restarts locally once and a second early turn fails", async t => {
   const { ui, frame } = await setup(t);
   frame(0);
   frame(500, { x: .52 });
   frame(500, { x: .58 });
+  assert.equal(ui.snapshot().phase, "waiting");
+  assert.equal(require("../dist/ui/Guide").guidePrompt(ui.snapshot()), "Wait for the tone");
   frame(200);
+  frame(500, { x: .58 });
+  assert.equal(ui.snapshot().reason, "anticipated_turn");
   assert.equal(ui.snapshot().completed.length, 0);
   assert.equal(ui.snapshot().phase, "idle");
 });
@@ -403,7 +407,8 @@ test("closure cues tone and voice at 1000 ms and passes only on reopening", asyn
   });
   const { ui, frame } = await setup(t, true, 0);
   const start = Date.now();
-  t.mock.method(performance, "now", () => 100);
+  t.mock.getter(performance, "timeOrigin", () => 0);
+  t.mock.method(performance, "now", () => Date.now());
   let opening = false;
   ui.subscribe(() => {
     const state = ui.snapshot();
@@ -464,7 +469,7 @@ async function preflight(t, response = async () => ({ plan: ["close-eyes", "turn
     start: t.mock.fn((callback, fail, opened) => { emit = callback; opened({ getVideoTracks: () => [] }); }),
     stopProcessing: t.mock.fn(), stop: t.mock.fn(),
   };
-  const ui = new Controller({ mock: new MockSignal(), real: () => signal,
+  const ui = new Controller({ rng: () => 0, mock: new MockSignal(), real: () => signal,
     presence: { startPresence, finishPresence: async () => ({}) } });
   t.after(ui.close);
   ui.configure({ realAvailable: true });
@@ -763,6 +768,7 @@ test("Web Audio output time maps onto the newest SDK capture before turn onset",
   const starts = [];
   globalThis.AudioContext = class {
     currentTime = 2;
+    outputLatency = .04;
     getOutputTimestamp() { return { contextTime: 1.875, performanceTime: 1000 }; }
     createOscillator() {
       return { frequency: {}, connect: node => node, start: ms => starts.push(ms), stop() {} };
@@ -772,12 +778,19 @@ test("Web Audio output time maps onto the newest SDK capture before turn onset",
     }
   };
   t.after(() => { delete globalThis.AudioContext; });
-  t.mock.method(performance, "now", () => 1000);
+  const log = t.mock.method(console, "debug", () => {});
+  let gap = 180;
+  t.mock.getter(performance, "timeOrigin", () => 4180);
+  t.mock.method(performance, "now", () => Date.now() + gap - performance.timeOrigin);
   const { ui, frame } = await setup(t);
+  ui.configure({ realAvailable: true, debug: true });
+  gap = 80;
   frame(0);
+  gap = 180;
   frame(1000);
   assert.deepEqual(starts, [2]);
-  frame(425, { x: .58 });
+  assert.deepEqual(log.mock.calls[0].arguments, [80, 40]);
+  frame(505, { x: .58 });
   frame(500, { x: .58 });
   frame(425);
   assert.equal(ui.snapshot().completed[0].reactionMs, 300);
@@ -825,4 +838,86 @@ test("mid-step low fps shows neutral guidance and its own failure code", async t
   t.mock.timers.tick(5000);
   assert.equal(ui.snapshot().notice, prompt);
   assert.equal(ui.snapshot().reason, "low_fps");
+});
+
+for (const eye of [true, false]) {
+  test(`late ${eye ? "closure" : "return"} restarts locally once, then fails`, async t => {
+    const { ui, frame } = await setup(t, true, eye ? 0 : .5);
+    const miss = () => {
+      frame(33);
+      frame(1000);
+      if (!eye) {
+        frame(250, { x: .58 });
+        frame(500, { x: .58 });
+      }
+      frame(1301);
+    };
+    miss();
+    assert.equal(ui.snapshot().phase, "waiting");
+    assert.equal(ui.snapshot().completed.length, 0);
+    miss();
+    assert.equal(ui.snapshot().phase, "idle");
+    assert.equal(ui.snapshot().reason, "too_slow");
+    assert.match(ui.snapshot().notice, /If you use Bluetooth headphones, try the computer's speakers\./);
+  });
+}
+
+for (const early of [true, false]) {
+  test(`${early ? "early turn" : "late return"} keeps the nonce until the second miss`, async t => {
+    const nonce = crypto.randomUUID();
+    const { ui, startPresence, sample, emit } = await preflight(t, async () =>
+      ({ nonce, plan: ["turn-left", "turn-right", "close-eyes"] }));
+    const finish = t.mock.method(ui.sources.presence, "finishPresence");
+    sample(30);
+    await Promise.resolve();
+    countdown(t, emit, { validationCode: 0, pulseBpm: null });
+    const frame = (ms, x = .5) => {
+      t.mock.timers.tick(ms);
+      emit({ fps: 30, validationCode: 0, frameWidth: 640, landmarks: mesh(1, 1, x), landmarkTimestamp: Date.now() * 1000 });
+    };
+    const miss = () => {
+      frame(33);
+      frame(1000);
+      frame(early ? 199 : 200, .58);
+      if (!early) {
+        frame(500, .58);
+        frame(1301);
+      }
+    };
+    miss();
+    assert.equal(ui.snapshot().phase, "waiting");
+    assert.equal(finish.mock.callCount(), 0);
+    miss();
+    assert.equal(startPresence.mock.callCount(), 1);
+    assert.equal(finish.mock.callCount(), 1);
+    assert.equal(finish.mock.calls[0].arguments[0].nonce, nonce);
+    assert.equal(ui.snapshot().reason, early ? "anticipated_turn" : "too_slow");
+  });
+}
+
+test("relaxing beyond 3% prompts a hold and still allows a fresh return", async t => {
+  const { ui, frame } = await setup(t);
+  const { guidePrompt } = require("../dist/ui/Guide");
+  frame(0);
+  frame(1000);
+  frame(250, { x: .60 });
+  frame(300, { x: .57 });
+  assert.equal(guidePrompt(ui.snapshot()), "Hold until the next tone");
+  frame(100, { x: .56 });
+  assert.equal(guidePrompt(ui.snapshot()), "Hold the turn");
+  frame(100, { x: .56 });
+  assert.equal(guidePrompt(ui.snapshot()), "Face forward");
+  frame(1000);
+  assert.equal(ui.snapshot().completed.length, 1);
+});
+
+test("a late closure can recover without repeating the previous turn", async t => {
+  const { ui, frame } = await setup(t);
+  frame(0);
+  turn(frame, .58);
+  frame(33);
+  frame(1000);
+  frame(1301);
+  hold(frame);
+  assert.deepEqual(ui.snapshot().completed.map(step => step.action), ["turn-left", "close-eyes"]);
 });

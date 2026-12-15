@@ -2,7 +2,7 @@ import { secondaryWindow, timing, type Action } from "./presencePlan";
 import type { SignalSample } from "./types";
 
 export const instructions = {
-  "close-eyes": "Close your eyes. Open them at the tone.",
+  "close-eyes": "Close your eyes at the tone, open them at the next tone.",
   "turn-left": "Turn left at the tone",
   "turn-right": "Turn right at the tone",
 };
@@ -31,7 +31,11 @@ export class TurnStep {
   private driftDeadline?: number;
   private dipSince?: number;
   private reached?: number;
-  private peak = 0;
+  private settling: number[] = [];
+  private settled?: number;
+  private returnFrom = 0;
+  relaxed = false;
+  get awaitingReturn() { return this.returnCue !== undefined && !this.movingBack; }
   private returnCue?: number;
   private movingBack = false;
   reactionMs?: number;
@@ -70,11 +74,17 @@ export class TurnStep {
       return;
     }
     if (this.reached !== undefined) {
-      this.peak = Math.max(this.peak, delta);
-      const back = this.peak - delta >= .015;
       if (this.returnCue === undefined) {
-        if (back) return "early_return";
-        if (packetEnd && ms - this.reached >= this.returnDelay) {
+        const held = ms - this.reached;
+        if (held < 300) this.settling.push(delta);
+        else this.settled ??= median(this.settling);
+        const reference = this.settled ?? .06;
+        if (delta < reference / 2 - 1e-12) return "early_return";
+        this.relaxed = reference - delta > .03 + 1e-12;
+        if (packetEnd && held >= this.returnDelay) {
+          // Require fresh motion after the tone, even after a relaxed hold.
+          this.returnFrom = delta;
+          this.relaxed = false;
           this.returnCue = play(ms);
           return "return";
         }
@@ -83,7 +93,7 @@ export class TurnStep {
       if (!this.movingBack) {
         const elapsed = ms - this.returnCue;
         if (elapsed > secondaryWindow.maxReaction) return "too_slow";
-        if (!back) return;
+        if (this.returnFrom - delta < .015 - 1e-12) return;
         if (elapsed < secondaryWindow.minReaction) return "early_return";
         this.movingBack = true;
       }
@@ -104,7 +114,7 @@ export class TurnStep {
     else this.dipSince = undefined;
     if (delta >= .06 - Number.EPSILON) {
       this.reached = ms;
-      this.peak = delta;
+      this.settling.push(delta);
       return "hold";
     }
   }

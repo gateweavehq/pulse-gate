@@ -28,7 +28,7 @@ let waiting = [];
 let credentialId = readCredential();
 let proposal;
 let linkedChallengePending = false;
-let preparing, preparationError;
+let preparing;
 let token;
 let countdown;
 let busy = false;
@@ -336,7 +336,7 @@ function handle(id, callback, eventName = "click") {
       if (reloadPending) reloadWhenIdle();
     }
   };
-  if (id === "approve") return window.approvalGesture(byId(id), run, prepareApproval);
+  if (id === "approve") return window.approvalGesture(byId(id), run, prepareApproval, holdAgain);
   byId(id).addEventListener(eventName, run);
 }
 
@@ -875,7 +875,7 @@ async function route() {
   if (countdown) clearInterval(countdown);
   reviewed = proposal = token = undefined;
   linkedChallengePending = false;
-  preparing = preparationError = undefined;
+  preparing = undefined;
   proposalId = id;
   updateControls();
   window.scrollTo(0, 0);
@@ -1206,9 +1206,8 @@ const configureApproval = handle("approve", async () => {
   requirePasskey("get");
   if (proposalId) {
     if (needsHold(reviewed)) {
-      if (preparationError) throw preparationError;
       if (!proposal || proposal.expiresAt <= Date.now()) {
-        return announce("The passkey request isn’t ready yet. Hold again to approve.", true);
+        return holdAgain();
       }
     } else await startLinked();
     linkedChallengePending = true;
@@ -1270,12 +1269,16 @@ if (!offline) loadSession().catch(() => announce("Could not load staging access.
 updateConnection();
 
 // Fetch only the challenge during a hold. Never resume WebAuthn from a promise.
+function holdAgain() {
+  announce("The passkey request isn’t ready yet. Hold again to approve.", true);
+}
+
 function prepareApproval() {
-  if (!proposalId) return;
+  if (!proposalId || proposal?.expiresAt > Date.now()) return;
   const version = navigation;
-  preparationError = undefined;
-  startLinked().catch(error => {
-    if (version === navigation) preparationError = error;
+  return startLinked().then(() => version === navigation && proposal?.expiresAt > Date.now(), error => {
+    if (version === navigation) announce(error.message, true);
+    return false;
   });
 }
 

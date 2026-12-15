@@ -23,14 +23,45 @@ export const timing = (action: Action) => action === E
   ? { minDelay: 1000, maxDelay: 4000, minReaction: 250, maxReaction: 1300 }
   : { minDelay: 1000, maxDelay: 5000, minReaction: 200, maxReaction: 1300 };
 
-export function cueDelay(action: Action, rng = random) {
-  const { minDelay, maxDelay } = timing(action);
-  return minDelay + Math.floor(rng() * (maxDelay - minDelay + 1));
+// Discard the incomplete final bucket so each millisecond has exactly
+// the same number of 32-bit inputs. Tests can supply a deterministic RNG.
+function draw(count: number, rng?: () => number) {
+  if (rng) return Math.floor(rng() * count);
+  const limit = 2 ** 32 - 2 ** 32 % count;
+  const word = new Uint32Array(1);
+  do crypto.getRandomValues(word); while (word[0] >= limit);
+  return word[0] % count;
 }
 
-// Independent timing for closing the eyes or starting the return to center.
+export function cueDelay(action: Action, rng?: () => number, slack = Infinity) {
+  const { minDelay, maxDelay } = timing(action);
+  return minDelay + draw(Math.min(maxDelay - minDelay, slack) + 1, rng);
+}
+
+// Local timing for closing the eyes or starting the return to center.
 // This local check adds no new biometric or timing fields to the receipt.
-export const secondaryWindow = { minReaction: 150, maxReaction: 750 };
-export function secondaryDelay(action: Action, rng = random) {
-  return (action === E ? 1000 : 500) + Math.floor(rng() * 5001);
+export const secondaryWindow = { minReaction: 150, maxReaction: 1300 };
+const secondaryMin = (action: Action) => action === E ? 1000 : 500;
+export function secondaryDelay(action: Action, rng?: () => number, slack = Infinity) {
+  return secondaryMin(action) + draw(Math.min(5000, slack) + 1, rng);
+}
+
+// Reserve the countdown, two full reactions plus 900 ms of motion and
+// sampling per step, and four seconds of slack within the measurement window.
+export const stepOverheadMs = 3500;
+export const delayCapMs = 39000 - 3000 - 3 * stepOverheadMs - 4000;
+
+export function planDelays(plan: Action[], rng?: () => number, cap = delayCapMs) {
+  // A retry may have very little budget left after completed steps.
+  // Exclude values that cannot fit even with every other draw at minimum.
+  const slack = plan.reduce((left, action) => left - timing(action).minDelay - secondaryMin(action), cap);
+  if (slack < 0) throw new RangeError("Insufficient cue budget");
+  // Reject whole schedules. Clamping or redrawing only the last delay
+  // would bias the distribution toward long first steps.
+  for (;;) {
+    const draws = plan.map(action => ({
+      primary: cueDelay(action, rng, slack), secondary: secondaryDelay(action, rng, slack),
+    }));
+    if (draws.reduce((sum, pair) => sum + pair.primary + pair.secondary, 0) <= cap) return draws;
+  }
 }

@@ -1178,10 +1178,30 @@ test("a late challenge never prompts after release without another hold", async 
   };
   await gesture();
   assert.equal(prompts, 0);
+  assert.equal(button.textContent, "Hold to approve");
   assert.match(node("status").textContent, /Hold again/);
   resolveChallenge(Response.json({ id: "challenge", options: {} }));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(prompts, 0);
   gesture();
+  assert.equal(prompts, 1);
+});
+
+test("a held ring waits for the challenge before offering release", async () => {
+  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const button = node("approve");
+  let respond, prompts = 0;
+  context.fetch = () => new Promise(resolve => { respond = resolve; });
+  context.navigator.credentials.get = () => { prompts++; return new Promise(() => {}); };
+  button.pointerdown({ type: "pointerdown", pointerId: 7, button: 0 });
+  context.window.timer.callback();
+  assert.equal(button.textContent, "Keep holding…");
+  assert.notEqual(button["data-ready"], "true");
+  respond(Response.json({ id: "challenge", options: {} }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(button["data-ready"], "true");
+  assert.equal(button.textContent, "Release to approve");
+  assert.equal(prompts, 0);
+  button.pointerup({ pointerId: 7, preventDefault() {} });
   assert.equal(prompts, 1);
 });
