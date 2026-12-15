@@ -1242,12 +1242,12 @@ handle("undo", async () => {
 
 async function withStepUp(path, body, message) {
   try {
-    await api(path, body);
+    return await api(path, body);
   } catch (error) {
     if (error.code !== "step_up_required") throw error;
     announce(message);
     await signin(Boolean(credentialId), true);
-    await api(path, body);
+    return api(path, body);
   }
 }
 
@@ -1557,14 +1557,22 @@ handle("device-form", async () => {
   const name = byId("device-name").textContent;
   const { trigger } = deviceEdit;
   closeDeviceSheet();
+  let result;
   try {
-    await withStepUp("devices/" + path, body, "Confirm with your passkey to update your devices");
+    result = await withStepUp("devices/" + path, body, "Confirm with your passkey to update your devices");
   } catch (error) {
     if (error.name !== "NotAllowedError") throw error;
     // A cancelled passkey prompt changes nothing: reopen the same sheet so a retry is one tap.
     editDevice(action, item, name, trigger);
     if (rename) byId("device-label").value = body.label;
     announce("Cancelled. Nothing changed. Try again when ready.", true);
+    return;
+  }
+  if (action === "Remove" && result?.signedOut) {
+    signedIn = false;
+    rememberCredential(undefined);
+    showAccess();
+    announce("Passkey removed. This browser is signed out. Sign in with another passkey.");
     return;
   }
   if (action === "Remove" && credentialId === item.id) {

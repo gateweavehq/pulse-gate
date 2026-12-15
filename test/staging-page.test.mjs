@@ -838,7 +838,7 @@ const actions = [
   ["shell.command", "Run a shell command", 'Run "echo <img>" in /tmp', "echo <img>"],
 ];
 
-async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {}) {
+async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {}, removal = {}) {
   const devices = {
     sessions: [
       { id: "here", label: "Safari on iPhone", current: true, lastSeenAt: Date.now() },
@@ -884,11 +884,11 @@ async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {})
           devices.companions = devices.companions.filter(item => item.agentId !== body.agentId);
           return Response.json({ ok: true });
         case "/api/devices/passkey/remove":
-          if (!calls.some(([route]) => route === "/api/session/finish")) {
+          if (!removal.recent && !calls.some(([route]) => route === "/api/session/finish")) {
             return Response.json({ error: "step_up_required" }, { status: 403 });
           }
           devices.passkeys = devices.passkeys.filter(key => key.id !== body.id);
-          return Response.json({ ok: true });
+          return Response.json({ ok: true, signedOut: removal.signedOut });
         case "/api/session": return Response.json({ signedIn: true });
         case "/api/pending": return Response.json(rows);
         case "/api/history": return Response.json(decisions);
@@ -2114,6 +2114,20 @@ test("a cancelled passkey step-up reopens the device sheet", async () => {
   assert.equal(node("device-sheet").open, false);
   assert.deepEqual(calls.at(-2), ["/api/devices/passkey/remove", { id: "a" }]);
 });
+
+for (const recent of [true, false]) {
+  test(`passkey removal shows sign-in without reloading devices (recent session: ${recent})`, async () => {
+    const { node, calls } = await mobilePage("#settings", undefined, {}, { recent, signedOut: true });
+    const flatten = item => [item, ...item.children.flatMap(flatten)];
+    assert.equal(node("welcome").hidden, true);
+    flatten(node("device-list")).find(item => item.textContent === "Remove").click();
+    await node("device-form").submit(clickEvent);
+    assert.equal(node("welcome").hidden, false);
+    assert.equal(node("tabs").hidden, true);
+    assert.equal(calls.at(-1)[0], "/api/devices/passkey/remove");
+    assert.match(node("status").textContent, /This browser is signed out/);
+  });
+}
 
 test("Settings renders device labels literally, signs out other browsers and protects the last passkey", async () => {
   const { node, calls } = await mobilePage("#settings");

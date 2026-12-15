@@ -154,8 +154,8 @@ export function seedSql(data, now) {
   const browser = data.sessions[1], spare = data.passkeys[1], companion = data.companions[0];
   const tokenHash = keyHash(browser.id);
   statements.push(`DELETE FROM staging_sessions WHERE token_hash = ${value(tokenHash)}`);
-  insert("staging_sessions", "token_hash,approver_id,created_at,expires_at,last_seen_at,user_agent_label",
-    tokenHash, owner, browser.createdAt, browser.expiresAt, browser.lastSeenAt, browser.label);
+  insert("staging_sessions", "token_hash,approver_id,created_at,expires_at,last_seen_at,user_agent_label,passkey_id",
+    tokenHash, owner, browser.createdAt, browser.expiresAt, browser.lastSeenAt, browser.label, spare.id);
   insert("approval_passkeys", "id,user_handle,public_key,counter,approver_id,created_at,last_used_at,label",
     spare.id, owner, "sample", 0, owner, spare.createdAt, spare.lastUsedAt, spare.label);
   statements.push(`INSERT INTO staging_agents (id,name,key_hash,created_at)
