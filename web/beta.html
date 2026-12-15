@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>PulseGate Founding Beta</title>
+  <meta name="description" content="Request a seat in the PulseGate Founding Beta. Review AI agent actions and approve them with a passkey.">
+  <link rel="canonical" href="https://pulse.gateweave.com/beta">
+  <link rel="icon" href="/logo-light.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/beta.js"></script>
+</head>
+<body class="marketing beta">
+  <header class="mast"><a class="brand" href="/"><img src="/logo-light.svg" width="32" height="32" alt="">PulseGate</a></header>
+  <main>
+    <div class="intro">
+      <div class="hero">
+        <h1>PulseGate <span>Founding Beta</span></h1>
+        <p>An AI agent asks, you approve with a passkey, and a single-use receipt lets the action run once.</p>
+        <p>We onboard the first 200 approvers by hand, in small waves, so every report gets an answer.</p>
+      </div>
+      <div class="request">
+        <h2 id="notice" tabindex="-1" hidden></h2>
+        <div id="signup">
+          <p class="caption" id="seats" role="status">Founding seats</p>
+          <form method="post" novalidate>
+            <label for="email">Email</label>
+            <input id="email" name="email" type="email" autocomplete="email" required maxlength="254" aria-describedby="error">
+            <input class="sr-only" name="pg_extra" tabindex="-1" autocomplete="off" aria-hidden="true">
+            <div id="challenge" hidden></div>
+            <div id="error" role="alert"></div>
+            <button class="primary" type="submit">Request a seat</button>
+          </form>
+          <noscript>Signing up needs JavaScript. You can also email support@gateweave.com with the subject 'PulseGate beta'.</noscript>
+          <p>Email only. No camera at signup and no biometric data. We send a confirmation email; you can leave with one click at any time.</p>
+          <a href="/privacy#beta">Beta signup privacy</a>
+        </div>
+        <div id="thanks" hidden>
+          <h2 tabindex="-1">Check your inbox and confirm your email. Your place in line appears after you confirm.</h2>
+          <a href="/#request-title">Try the example on this site</a>
+        </div>
+      </div>
+    </div>
+    <section class="section split">
+      <h2>What is included</h2>
+      <ul>
+        <li>Passkey approval on your phone or computer</li>
+        <li>Rules for what runs automatically and what always asks</li>
+        <li>Single-use signed receipts</li>
+        <li>History to review past decisions</li>
+        <li>An optional on-device demo of the live presence signal</li>
+      </ul>
+    </section>
+    <section class="section split">
+      <h2>Pricing</h2>
+      <p>Pricing will be announced before the beta opens. Nothing is charged during the beta.</p>
+    </section>
+  </main>
+  <footer>PulseGate <a href="/privacy">Privacy and camera use (draft)</a></footer>
+</body>
+</html>

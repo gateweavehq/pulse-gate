@@ -114,7 +114,7 @@ test("marketing build includes privacy routing and crawl files", () => {
   assert.ok(!readdirSync(site).includes("_redirects"));
   assert.match(read("robots.txt"), /^Sitemap: https:\/\/pulse\.gateweave\.com\/sitemap\.xml$/m);
   const urls = [...read("sitemap.xml").matchAll(/<loc>(.*?)<\/loc>/g)].map(match => match[1]);
-  assert.deepEqual(urls.sort(), ["https://pulse.gateweave.com/", "https://pulse.gateweave.com/privacy"]);
+  assert.deepEqual(urls.sort(), ["https://pulse.gateweave.com/", "https://pulse.gateweave.com/beta", "https://pulse.gateweave.com/privacy"]);
 });
 
 test("marketing pages describe and identify the application without commercial claims", () => {

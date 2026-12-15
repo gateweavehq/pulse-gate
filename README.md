@@ -225,3 +225,27 @@ The passkey binds the result to the approver account and action. A modified
 client or virtual camera can mislead the check. The approval service receives
 no frames or raw readings. Optional developer recording saves video, stills
 and check logs locally. See PRIVACY.md.
+
+## Founding Beta signup
+
+`/beta` uses a separate public D1 database. After confirming, each person sees their rank among active confirmations in signup order. The first `BETA_SEATS` people hold seats. When someone leaves, their address is deleted and the queue moves up. Unconfirmed signups expire 48 hours after the last confirmation mail, or after signup if no mail was sent. Cleanup runs hourly and on signup.
+
+The Worker sends transactional confirmation mail from PulseGate <beta@gateweave.com> to the trimmed address as entered. It keeps the first spelling on the signup row. Duplicate detection and the limit of three confirmations in seven days use a keyed hash of the lowercase address without the local part’s `+tag`. Gmail and Googlemail addresses also ignore dots in the local part and share the domain `gmail.com`.
+
+### Security notes
+
+- Rolling mail limits default to 100 per hour across all recipients (`BETA_MAIL_HOURLY`), 500 per day (`BETA_MAIL_DAILY`) and 10 per hour per recipient domain (`BETA_MAIL_DOMAIN_HOURLY`). Set positive integers to override them. The consumer providers in `exemptDomains` in `worker/public.mts` are exempt only from the domain limit.
+- The Worker uses keyed hashes to limit requests to five per hour per IPv4 address or IPv6 /64 and twenty per hour per IPv6 /48.
+- Response timing can reveal whether a request sent mail. An attacker can use all three sends for someone else's address and lock them out for up to seven days. Email support@gateweave.com for help.
+
+### Deployment
+
+Keep the real configuration outside the repo or in the ignored `wrangler.public.jsonc`. The commands below assume a copy of `wrangler.public.example.jsonc` at that ignored path in the repo root.
+
+1. Run `npm run build:site`. Wrangler serves the built `site/` directory directly.
+2. Create D1 with `npx wrangler d1 create pulse-gate-beta` and put the database ID in the real config.
+3. Apply `migrations-public/` with `npx wrangler d1 migrations apply BETA_DB --remote --config wrangler.public.jsonc`.
+4. Set a strong random secret with `npx wrangler secret put BETA_HASH_KEY --config wrangler.public.jsonc`.
+5. Onboard and verify `gateweave.com` as a sending domain in Cloudflare Email Service for the `EMAIL` binding.
+6. **Enable Cloudflare Turnstile before public traffic (recommended).** In the Cloudflare dashboard, open Turnstile, choose Add widget, add `pulse.gateweave.com` as the hostname, choose Managed and create the widget. Copy its public sitekey into `vars.TURNSTILE_SITEKEY` in the real config. Run `npx wrangler secret put TURNSTILE_SECRET --config wrangler.public.jsonc` and paste the widget secret at the prompt. The check stays off unless both values are set.
+7. Deploy with `npx wrangler deploy --config wrangler.public.jsonc`.

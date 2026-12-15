@@ -10,3 +10,4 @@ dist/
 /.local-demo/
 /.wrangler/
 ui-shots/
+/wrangler.public.jsonc
