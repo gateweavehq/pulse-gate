@@ -1,0 +1,22 @@
+{
+  "name": "pulse-gate-demo",
+  "main": "worker/public.mts",
+  "compatibility_date": "2026-12-12",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "pulse.gateweave.com", "custom_domain": true }],
+  "assets": {
+    "directory": "./site",
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/api/beta/*"]
+  },
+  "d1_databases": [{
+    "binding": "BETA_DB",
+    "database_name": "pulse-gate-beta",
+    "database_id": "<set at deploy>",
+    "migrations_dir": "migrations-public"
+  }],
+  "send_email": [{ "name": "EMAIL", "remote": true, "allowed_sender_addresses": ["beta@gateweave.com"] }],
+  "triggers": { "crons": ["17 * * * *"] },
+  "vars": { "BETA_SEATS": 200, "BETA_RESERVES": 50, "BETA_DOMAIN_DAILY": 30, "BETA_MAIL_HOURLY": 100, "BETA_MAIL_DAILY": 500, "BETA_MAIL_DOMAIN_HOURLY": 10 }
+}

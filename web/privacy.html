@@ -12,6 +12,8 @@
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary">
   <link rel="icon" href="/logo-light.svg">
+  <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/plus-jakarta-sans-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
   <script type="application/ld+json">
   {
@@ -78,9 +80,18 @@
       <p><strong>Alerts.</strong> We delete your subscription when you unsubscribe. Signing out also tries to unsubscribe you. We remove missing or expired endpoints when delivery returns 404 or 410. Before sending, we clear subscriptions without an account. On registration we remove subscriptions for revoked accounts and keep only the ten newest subscriptions across the service. Otherwise we keep your subscription until you ask us to delete it.</p>
       <p><strong>Security.</strong> Sign-up and sign-in share a limit of 20 requests per IP address per 60 seconds at each Cloudflare location. This window does not set a deletion time for logs. Our code sets no retention period for provider logs, traces or other provider copies.</p>
     </section>
+    <section class="section" id="beta">
+      <h2>Founding Beta signup</h2>
+      <p>For seats and reserves we store a random ID, your email address, a keyed hash of your address, the source tag from your signup link, your queue position and the times you sign up, confirm and leave. We also store keyed hashes of the confirmation and leave tokens, the times of the last mail attempt and last successful send, and any mail error time.</p>
+      <p>We use your email only to confirm your signup and, later, to invite you to the beta. We never sell your address or use or share it for marketing. Cloudflare Email Service delivers the confirmation email from beta@gateweave.com. Unconfirmed signups expire 48 hours after the last confirmation email or, if none was sent, after signup. We delete expired signups in batches hourly and as new signups arrive.</p>
+      <p>When seats and reserves are full, we save only your email address, its keyed hash, the source tag, the signup time and the status "interest". We send no confirmation email. If we add seats, we contact you in signup order. We delete interest entries after 90 days.</p>
+      <p>Signup and confirmation mail are steps you request before joining (Art. 6(1)(b)). We limit abuse to protect the service and your inbox. This is our legitimate interest (Art. 6(1)(f)).</p>
+      <p>When enabled, Cloudflare Turnstile checks your signup using a verification token and your IP address. To limit signups, we separately store the request time and a keyed hash of your IPv4 address or IPv6 network prefix. Each hour and on each signup, we clear entries older than one hour. To limit confirmation mail, we keep a separate per-address mail log with a keyed hash of your address and send times for 8 days. For domains subject to hourly and daily mail limits, this log also includes a keyed hash of the registrable domain.</p>
+      <p>Choose Leave in a beta email to delete your email address. We keep a pseudonymous record with the keyed hash of your address, queue position and signup, confirmation and leave times. To leave the interest list or request deletion, email <a href="mailto:privacy@gateweave.com">privacy@gateweave.com</a>.</p>
+    </section>
     <section class="section">
       <h2>Who else processes data</h2>
-      <p><strong>Cloudflare</strong> hosts PulseGate. Workers handle requests, D1 stores records and Durable Objects manage live queues and status updates.</p>
+      <p><strong>Cloudflare</strong> hosts PulseGate. Workers handle requests, D1 stores records and Durable Objects manage live queues and status updates. Cloudflare Email Service sends beta confirmation mail. Cloudflare Turnstile checks beta signups when enabled.</p>
       <p><strong>Presage</strong> validates the SmartSpectra SDK key as described above.</p>
       <p><strong>Browser push services</strong> such as Google, Mozilla, Apple and Microsoft deliver alerts. We store the subscription endpoint and any encryption keys. With keys, the encrypted notice contains the request ID. Otherwise it has no content. We ask the service to try delivery for up to five minutes.</p>
       <p><strong>Sentry</strong> receives performance traces and error reports when enabled. These can include model and tool names, timings and token counts. We disable recording of model and tool inputs and outputs.</p>
