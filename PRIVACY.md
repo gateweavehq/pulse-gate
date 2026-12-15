@@ -45,7 +45,6 @@ For seats and reserves we store a random ID, email, keyed hashes of the address 
 ## Other providers
 
 - Cloudflare Email Service sends beta confirmation mail. Cloudflare Turnstile checks beta signups when enabled.
-
 - Google, Mozilla, Apple or Microsoft deliver browser alerts. We store endpoints and any encryption keys. With keys we encrypt the request ID. Otherwise the notice is empty. Delivery time is capped at five minutes.
 - Unsubscribing deletes the subscription. Sign-out tries to unsubscribe. Delivery removes missing or expired endpoints (404 or 410) and clears unlinked subscriptions before sending. Registration clears revoked accounts’ subscriptions and keeps the ten newest across the service. Otherwise we keep the subscription until you ask us to delete it.
 - Sentry traces and error reports can contain model and tool names, timings and token counts. Recording of model and tool inputs and outputs is disabled.

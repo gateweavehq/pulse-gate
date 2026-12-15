@@ -1426,7 +1426,7 @@ a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px
 #receipt dt { color: var(--muted); }
 #receipt dd { margin: 0; }
 code { font-size: .95rem; }
-#countdown { font-variant-numeric: tabular-nums; }
+#countdown, #seats { font-variant-numeric: tabular-nums; }
 #redeem { margin-top: 12px; width: 100%; }
 .steps { counter-reset: step; }
 .steps li { counter-increment: step; display: block; }
