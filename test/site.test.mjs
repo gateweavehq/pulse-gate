@@ -33,7 +33,7 @@ for (const [host, output, required] of [
         assert.equal(script[2].trim(), "");
       }
       for (const [, asset] of html.matchAll(/(?:href|src)="\/([^"]+)"/g)) {
-        assert.ok(files.includes(host === "marketing" && asset === "privacy" ? "privacy.html" : asset), asset);
+        assert.ok(files.includes(host === "marketing" && (asset === "privacy" || asset === "beta") ? asset + ".html" : asset), asset);
       }
     }
   });
@@ -97,15 +97,15 @@ test("marketing status lists features without dates, test counts, release or pri
   assert.doesNotMatch(html, /available now|launched|general availability|pricing|\$|€\/month/i);
 });
 
-test("design partner links appear once in the hero and once at the end", () => {
+test("the hero leads to the beta and design partner links appear in the hero and at the end", () => {
   const html = read("index.html");
   const hero = html.match(/<div class="hero">([\s\S]*?)<\/div>/)[1];
   const closing = html.match(/<div class="closing">([\s\S]*?)<\/div>\s*<\/main>/)[1];
   const url = "https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&labels=design-partner";
   assert.equal(html.match(/class="[^"]*\bprimary\b[^"]*"/g).length, 2);
-  for (const section of [hero, closing]) {
-    assert.ok(section.replaceAll("&amp;", "&").includes('<a class="primary" href="' + url + '">Become a design partner <span'));
-  }
+  assert.ok(hero.includes('<a class="primary" href="/beta">Join the Founding Beta<small>'));
+  assert.ok(hero.replaceAll("&amp;", "&").includes('<a href="' + url + '">Become a design partner <span'));
+  assert.ok(closing.replaceAll("&amp;", "&").includes('<a class="primary" href="' + url + '">Become a design partner <span'));
 });
 
 test("marketing build includes privacy routing and crawl files", () => {
