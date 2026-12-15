@@ -1,3 +1,4 @@
+import { GlassesWindow } from "../glasses";
 import { Tone } from "./tone";
 import type { GateState, RealSignal, SignalSample, StagingProposal } from "../types";
 import { ClosureTracker, EyeStep, eyeRatios, faceHeight, STEP_MS, COUNTDOWN_MS, TurnStep, pickPlan, type Action } from "../liveness";
@@ -38,11 +39,16 @@ type Failure = keyof typeof failures;
 
 const turnsKey = "pulsegate.turnsOnly";
 function savedTurnsOnly() {
-  try { return globalThis.localStorage?.getItem(turnsKey) === "1"; } catch { return false; }
+  try {
+    const value = globalThis.localStorage?.getItem(turnsKey);
+    if (value === "1" || value === "0") return value === "1";
+  } catch { /* session only */ }
+  return undefined;
 }
 
-const initial = (turnsOnly = savedTurnsOnly()) => ({
+const initial = (turnsOnly = false) => ({
   turnsOnly, offerTurns: false,
+  glassesHint: false,
   stableAt: null as number | null,
   attention: "ok" as "ok" | "low", retryAt: 0,
   phase: "idle" as GateState, real: false, available: false, unavailable: true,
@@ -70,7 +76,8 @@ export class Controller {
   private tone = new Tone();
   private retries = 0;
   private faceRestarted = false;
-  private state = initial();
+  private state: Snapshot;
+  private turnsChoiceMade: boolean;
   private listeners = new Set<() => void>();
   private active?: RealSignal;
   private session?: symbol;
@@ -115,10 +122,16 @@ export class Controller {
   private deadline?: ReturnType<typeof setTimeout>;
   private clock?: ReturnType<typeof setInterval>;
   private lastNote?: string;
+  private preview?: HTMLVideoElement;
+  private glasses?: GlassesWindow;
   private detachPreview?: () => void;
   private recording?: Recording;
 
-  constructor(private sources: Sources) {}
+  constructor(private sources: Sources) {
+    const preference = savedTurnsOnly();
+    this.state = initial(preference);
+    this.turnsChoiceMade = preference !== undefined;
+  }
   snapshot = () => this.state;
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -158,6 +171,7 @@ export class Controller {
     }, 250);
   }
   setTurnsOnly(turnsOnly: boolean) {
+    this.turnsChoiceMade = true;
     try { globalThis.localStorage?.setItem(turnsKey, turnsOnly ? "1" : "0"); } catch { /* session only */ }
     this.update({ turnsOnly, offerTurns: false });
   }
@@ -177,6 +191,7 @@ export class Controller {
   attachPreview(video: HTMLVideoElement, stream: MediaStream) {
     if (stream !== this.state.stream) return;
     this.detachPreview?.();
+    this.preview = video;
     video.srcObject = stream;
     void video.play().catch(() => {});
     let frame: number | undefined;
@@ -206,6 +221,7 @@ export class Controller {
       if (this.detachPreview !== detach) return;
       this.detachPreview = undefined;
       if (frame !== undefined) video.cancelVideoFrameCallback(frame);
+      this.preview = undefined;
       video.srcObject = null;
     };
     this.detachPreview = detach;
@@ -299,7 +315,13 @@ export class Controller {
       this.beginCountdown();
     } catch { this.presenceFailed(session); }
   }
+  chooseTurnsOnly = (value: boolean) => {
+    if (!this.state.glassesHint) return;
+    this.setTurnsOnly(value);
+    this.update({ glassesHint: false });
+  };
   private beginCountdown() {
+    this.glasses = this.state.real && !this.state.turnsOnly && !this.turnsChoiceMade ? new GlassesWindow() : undefined;
     this.firstGood = Date.now();
     this.setWindow(measurementDeadline(this.state.real ? this.sdkStarted : this.started, this.firstGood));
     this.countdown();
@@ -384,6 +406,7 @@ export class Controller {
     if (Date.now() >= this.capAt) return this.failCheck(tooLong);
     if (restart) this.retries++;
     const step = this.state.completed.length;
+    this.glasses = undefined;
     this.plan ??= pickPlan(this.sources.rng, this.state.turnsOnly);
     this.invalidSince = undefined;
     this.eyeDue = undefined;
@@ -588,6 +611,14 @@ export class Controller {
       // Only the newest capture in a packet can coincide with an audible cue.
       const play = (ms: number) => this.tone.play(ms, arrival, this.debug);
       const pair = code === 0 ? eyeRatios(s) : undefined;
+      if (pair && this.glasses && this.state.countdown) {
+        // Only the latest mesh in a batch corresponds to the current preview.
+        this.glasses.observe(pair, packetEnd && this.preview ? this.glasses.previewEdge(this.preview, s) : undefined);
+        if (this.glasses.scores().likelyGlasses) {
+          this.glasses = undefined;
+          this.update({ glassesHint: true });
+        }
+      }
       if (eyeStep) {
         if (!pair) {
           this.eyes.gap();
@@ -598,7 +629,7 @@ export class Controller {
         this.invalidSince = undefined;
         this.eyes.observe(pair, stamp / 1000, faceHeight(s), packetEnd, play);
         if (this.eyes.failure) return this.timingMiss(this.eyes.failure);
-        if (this.eyes.closing && !this.state.closing) this.update({ closing: true });
+        if (this.eyes.closing && !this.state.closing) this.update({ glassesHint: false, closing: true });
         if (this.eyes.ready && !this.state.openEyes) {
           this.eyeDue = undefined;
           clearTimeout(this.eyeTimer);
@@ -621,7 +652,7 @@ export class Controller {
           case "anticipated_turn": case "too_slow": case "wrong_side": case "early_return":
             return this.timingMiss(result);
           case "cue":
-            this.update({ challenge: detector.action, turnNow: true, reason: null });
+            this.update({ glassesHint: false, challenge: detector.action, turnNow: true, reason: null });
             break;
           case "return": this.update({ returning: true }); break;
           case "done": return this.completeStep(detector.reactionMs!);
@@ -708,6 +739,7 @@ export class Controller {
   private finish(reason: string, preview: "off" | "still" | "live" = "off") {
     if (!this.session) return;
     this.session = undefined;
+    this.glasses = undefined;
     this.tone.close();
     clearTimeout(this.cap);
     this.cap = undefined;
@@ -740,7 +772,7 @@ export class Controller {
     } else this.active?.stop();
     this.active = undefined;
     this.sources.mock.stop();
-    this.update({ starting: false, elapsed: Date.now() - this.started });
+    this.update({ glassesHint: false, starting: false, elapsed: Date.now() - this.started });
   }
   answer = (response: ApprovalResponse) => {
     if (this.state.phase === "verified" && Date.now() >= this.endsAt) this.expireDecision();

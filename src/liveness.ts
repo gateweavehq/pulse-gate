@@ -159,7 +159,7 @@ export function faceHeight(s: Partial<SignalSample>) {
   return Math.abs(dx * (points[152][1] - y) * aspect - dy * (points[152][0] - x)) / (dx * dx + dy * dy);
 }
 
-function median(values: number[]) {
+export function median(values: number[]) {
   values.sort((a, b) => a - b);
   const middle = Math.floor(values.length / 2);
   return (values[middle] + values[(values.length - 1) >> 1]) / 2;

@@ -13,6 +13,24 @@ import { instructions } from "../liveness";
 import { Camera } from "./Camera";
 import { type Controller, request, running, type Snapshot } from "./controller";
 
+export function GlassesHint({ visible, choose, issued, compact }: {
+  visible: boolean;
+  choose: (value: boolean) => void;
+  issued: boolean;
+  compact?: boolean;
+}) {
+  return <div className={compact ? "flex flex-wrap items-center justify-center gap-x-2 text-center text-xs" : "text-center text-sm"}>
+    <p aria-live="polite">{visible && "Looks like you're wearing glasses. Head turns work better."}</p>
+    {visible && <>
+      {(issued || compact) && <p>This choice applies from your next check.</p>}
+      <div className={compact ? "flex gap-2" : "mt-2 flex flex-wrap justify-center gap-2"}>
+        <Button size={compact ? "xs" : "default"} onClick={() => choose(true)}>Use head turns</Button>
+        <Button size={compact ? "xs" : "default"} variant="outline" onClick={() => choose(false)}>Keep eye step</Button>
+      </div>
+    </>}
+  </div>;
+}
+
 function CheckDetails({ state: s }: { state: Snapshot }) {
   const rows = [
     ["Elapsed time", `${(s.elapsed / 1000).toFixed(1)} s`], ["Camera resolution", s.resolution],
@@ -58,6 +76,7 @@ export function App({ controller, staging = false }: { controller: Controller; s
     </header>
     {staging ? <StagingConfirmation {...queue} approverName={s.approverName} paused={paused} verified={verified && s.remaining > 0} /> : <Confirmation part={request} phase={s.phase} simulated={!s.wasReal} answer={controller.answer} />}
     <section className="presence" aria-labelledby="presence-title">
+      {active && <GlassesHint visible={s.glassesHint} compact={!s.countdown} choose={controller.chooseTurnsOnly} issued={!!queue.proposal?.requirePresence} />}
       <div className="section-head"><h2 id="presence-title">Live check</h2>
         {s.previewOnly && <Button variant="outline" onClick={controller.close}>Cancel</Button>}
         {active || busy ? <Button variant="outline" onClick={controller.close}>Cancel</Button>
