@@ -25,8 +25,17 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
   let inFlight = false;
   const message = document.getElementById("hold-message");
 
+  const recipient = document.getElementById("recognise-recipient");
+  const check = document.getElementById("recipient-check");
+  const missingRecipient = () => !check.hidden && !recipient.checked;
+
+  function requireRecipient(required) {
+    recipient.checked = false;
+    check.hidden = document.getElementById("recipient-help").hidden = !required;
+  }
+
   async function submitOnce(event, typed = false) {
-    if (inFlight || button.disabled || button.hidden || document.hidden) return;
+    if (inFlight || missingRecipient() || button.disabled || button.hidden || document.hidden) return;
     inFlight = true;
     reset();
     try {
@@ -68,7 +77,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
 
   function start(event) {
     if (active && event.type !== "keydown") return secondContact(event);
-    if (inFlight || !required || button.hidden || button.disabled) return;
+    if (inFlight || !required || missingRecipient() || button.hidden || button.disabled) return;
     if (event.type === "keydown") {
       if (event.key !== " " && event.key !== "Enter") return;
       event.preventDefault();
@@ -236,9 +245,23 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
   let prepared = false;
   let revision = 0;
 
+  function syncControls(disabled = false, description) {
+    const blocked = missingRecipient();
+    button.disabled = disabled || blocked;
+    button.setAttribute("aria-disabled", String(button.disabled));
+    toggle.disabled = blocked;
+    toggle.setAttribute("aria-disabled", String(blocked));
+    if (blocked) toggle.setAttribute("aria-describedby", "recipient-help");
+    else toggle.removeAttribute("aria-describedby");
+    const reasons = [description, blocked && "recipient-help"].filter(Boolean);
+    if (reasons.length) button.setAttribute("aria-describedby", reasons.join(" "));
+    else button.removeAttribute("aria-describedby");
+    sync();
+  }
+
   function sync() {
     toggle.hidden = !required || button.hidden;
-    if (toggle.hidden) {
+    if (toggle.hidden || missingRecipient()) {
       reset();
       panel.hidden = true;
       toggle.setAttribute("aria-expanded", "false");
@@ -269,7 +292,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
   }
 
   function expand() {
-    if (toggle.hidden) return;
+    if (toggle.hidden || missingRecipient()) return;
     reset();
     panel.hidden = false;
     toggle.setAttribute("aria-expanded", "true");
@@ -323,5 +346,5 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     sync();
     toggle.focus();
   }
-  return { configure, sync, validate, collapse };
+  return { configure, syncControls, validate, collapse, requireRecipient, missingRecipient };
 };

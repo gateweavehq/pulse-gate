@@ -35,11 +35,18 @@ const approval = window.approvalGesture(approve, () => {
   timer = setInterval(tick, 1000);
 });
 
+document.getElementById("recognise-recipient").addEventListener("change", () => approval.syncControls());
+document.getElementById("wrong-recipient").addEventListener("click", () => {
+  if (!review.hidden) decide("Rejected. Wrong recipient. The agent receives no receipt.");
+});
+
 start.addEventListener("click", () => {
   if (decided) return;
   start.hidden = true;
   review.hidden = approve.hidden = false;
+  approval.requireRecipient(true);
   approval.configure(true, 490000);
+  approval.syncControls();
   document.getElementById("request-title").focus();
 });
 
@@ -48,6 +55,7 @@ reset.addEventListener("click", () => {
   clearInterval(timer);
   expires = undefined;
   decided = false;
+  approval.requireRecipient(false);
   reset.hidden = receipt.hidden = true;
   start.hidden = reject.hidden = false;
   reuse.textContent = countdown.textContent = "";

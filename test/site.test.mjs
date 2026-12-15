@@ -159,6 +159,7 @@ function example() {
     nodes.set(id, {
       hidden: /\shidden\b/.test(tag), focus() {},
       setAttribute(name, value) { this[name] = value; },
+      removeAttribute(name) { delete this[name]; },
       addEventListener(type, handler) { this[type] = handler; },
     });
   }
@@ -177,6 +178,104 @@ function example() {
   return { node, clock };
 }
 
+function recognise(node, checked) {
+  node("recognise-recipient").checked = checked;
+  node("recognise-recipient").change();
+}
+
+test("both reviews label the first-payment choice and explain disabled approval", () => {
+  for (const output of [site, staging]) {
+    const html = read("index.html", output);
+    assert.match(read("styles.css", output), /#review:has\(#recognise-recipient:checked\) #recipient-help \{ visibility: hidden;/);
+    assert.match(html, /id="first-payment"[^>]*>[^<]+<\/strong>\s*(?:<div id="review" hidden>\s*)?<div id="recipient-check" hidden>/);
+    assert.match(html, /<label for="recognise-recipient"><input id="recognise-recipient" type="checkbox"[^>]*>I recognise this recipient and expected this payment<\/label>\s*<button id="wrong-recipient"[^>]*>I don't recognise them</);
+    assert.match(html, /id="recipient-help" hidden>Confirm you recognise the recipient to approve\.</);
+  }
+});
+
+test("homepage places the warning immediately after the payment recipient", () => {
+  assert.match(read("index.html"), /id="request-title"[^>]*>[^<]*<span>to vendor@gateweave\.com<\/span><\/h2>\s*<strong id="first-payment"/);
+});
+
+for (const key of ["Enter", " "]) {
+  test(`homepage ignores ${key.trim() || "Space"} holds without recipient recognition`, () => {
+    const { node, clock } = example();
+    node("review-payment").click();
+    const button = node("approve");
+    button.disabled = false; // Exercise the gesture guard even if key events reach the button.
+    button.keydown({ type: "keydown", key, preventDefault() {} });
+    assert.equal(clock.delay, undefined);
+    button.keyup({ key });
+    assert.equal(node("receipt").hidden, true);
+  });
+}
+
+test("homepage requires recognition for both paths and cancels a hold or typed approval on uncheck", () => {
+  const { node, clock } = example();
+  const button = node("approve"), toggle = node("type-instead");
+  const check = blocked => {
+    for (const control of [button, toggle]) {
+      assert.equal(control.disabled, blocked);
+      assert.equal(control["aria-disabled"], String(blocked));
+      assert.equal(control["aria-describedby"], blocked ? "recipient-help" : undefined);
+    }
+  };
+  node("review-payment").click();
+  assert.equal(node("recipient-check").hidden, false);
+  assert.equal(node("recognise-recipient").checked, false);
+  assert.equal(node("recipient-help").hidden, false);
+  check(true);
+  button.disabled = false; // Exercise the hold guard independently of native disabled handling.
+  button.pointerdown({ button: 0 });
+  assert.equal(clock.delay, undefined);
+  node("approval-value").focus = test.mock.fn();
+  toggle.click({ preventDefault() {} });
+  assert.equal(node("typed-confirm").hidden, true);
+  assert.equal(node("approval-value").focus.mock.callCount(), 0);
+  recognise(node, true);
+  check(false);
+  button.pointerdown({ button: 0 });
+  assert.equal(button["data-holding"], "true");
+  recognise(node, false);
+  check(true);
+  assert.equal(button["data-holding"], "false");
+  recognise(node, true);
+  clock.complete();
+  button.pointerup({});
+  assert.equal(node("receipt").hidden, true);
+  toggle.click({ preventDefault() {} });
+  node("approval-value").value = "4900";
+  node("approval-value").input();
+  assert.equal(node("typed-approve").disabled, false);
+  recognise(node, false);
+  assert.equal(node("typed-confirm").hidden, true);
+  assert.equal(node("typed-approve").disabled, true);
+  node("typed-approve").click();
+  assert.equal(node("receipt").hidden, true);
+});
+
+test("homepage wrong recipient rejection is terminal and reset clears recognition", () => {
+  const { node } = example();
+  node("review-payment").click();
+  node("wrong-recipient").click();
+  const result = "Rejected. Wrong recipient. The agent receives no receipt.";
+  assert.equal(node("state").textContent, result);
+  node("review-payment").click();
+  node("reject").click();
+  assert.equal(node("state").textContent, result);
+  assert.equal(node("receipt").hidden, true);
+  assert.equal(node("review").hidden, true);
+  assert.equal(node("reset").hidden, false);
+  node("reset").click();
+  node("review-payment").click();
+  recognise(node, true);
+  node("reject").click();
+  node("reset").click();
+  assert.equal(node("recognise-recipient").checked, false);
+  node("review-payment").click();
+  assert.equal(node("approve").disabled, true);
+});
+
 test("homepage shows the first-recipient warning and requires review and a 1.5 second hold", () => {
   const html = read("index.html");
   assert.match(html, /Send €4,900.00 .*to vendor@gateweave.com/);
@@ -189,6 +288,7 @@ test("homepage shows the first-recipient warning and requires review and a 1.5 s
   approve.pointerdown({ button: 0 });
   assert.equal(clock.delay, undefined);
   node("review-payment").click();
+  recognise(node, true);
   assert.equal(node("review").hidden, false);
   assert.equal(approve.hidden, false);
   approve.click({ preventDefault() {} });
@@ -209,6 +309,7 @@ test("homepage locks both decisions until Reset example", () => {
   assert.match(read("index.html"), /id="reset"[^>]*>Reset example/);
   const { node, clock } = example();
   node("review-payment").click();
+  recognise(node, true);
   node("approve").pointerdown({ button: 0 });
   clock.complete();
   node("approve").pointerup({});
@@ -239,6 +340,7 @@ test("homepage example shows a simulated receipt and refuses reuse", () => {
   assert.match(html, /id="state" role="status"/);
   const { node, clock } = example();
   node("review-payment").click();
+  recognise(node, true);
   // A release arriving before the overdue timer runs must still expire.
   node("approve").pointerdown({ button: 0 });
   clock.complete();
@@ -361,6 +463,7 @@ test("both builds label typed confirmation and announce cancellations politely",
 test("homepage accepts only the displayed payment digits for a simulated receipt", () => {
   const { node } = example();
   node("review-payment").click();
+  recognise(node, true);
   assert.equal(node("type-instead").textContent, "Can't hold? Type the amount instead");
   node("type-instead").click({ preventDefault() {} });
   for (const value of ["49", "490000", "4900"]) {
