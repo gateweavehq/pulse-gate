@@ -1,18 +1,35 @@
 // Shared by the public example and the approval page. Keep passkey activation
 // on the matching release, even when the hold timer has already elapsed.
 window.approvalGesture = function approvalGesture(button, submit, prepare, releasedWhileWaiting) {
+  function paymentForms(amountMinor, currency = "EUR") {
+    const places = { EUR: 2 }[currency];
+    const digits = String(amountMinor).padStart(places + 1, "0");
+    const whole = digits.slice(0, digits.length - places);
+    const fraction = digits.slice(whole.length);
+    const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    const expected = Number(fraction) ? `${whole}.${fraction}` : whole;
+    const forms = new Set([expected]);
+    if (expected === whole) forms.add(grouped);
+    if (places) {
+      forms.add(`${whole}.${fraction}`);
+      forms.add(`${grouped}.${fraction}`);
+      forms.add(`${whole},${fraction}`);
+    }
+    return { expected, forms };
+  }
+
   const readyMs = 4000;
   let required = false;
   let active;
   let inFlight = false;
   const message = document.getElementById("hold-message");
 
-  async function submitOnce(event) {
+  async function submitOnce(event, typed = false) {
     if (inFlight || button.disabled || button.hidden || document.hidden) return;
     inFlight = true;
     reset();
     try {
-      return await submit(event);
+      return await submit(event, typed);
     } finally {
       inFlight = false;
     }
@@ -58,7 +75,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     } else if (event.button !== 0 || event.isPrimary === false) return;
     if (active) return;
     message.textContent = "";
-    const hold = { key: event.key, pointerId: event.pointerId };
+    const hold = { started: event.timeStamp, key: event.key, pointerId: event.pointerId };
     const pending = prepare?.();
     hold.prepared = !pending;
     pending?.then(ok => {
@@ -137,30 +154,42 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
   document.addEventListener("touchstart", event => {
     if (event.touches.length > 1) cancel("a second finger touched the screen");
   }, { capture: true, passive: true });
-  document.addEventListener("scroll", () => cancel("the page scrolled"), true);
+  // Track each scroller separately so momentum predating a hold can finish.
+  const scrolling = new WeakMap();
+  document.addEventListener("scrollend", event => scrolling.delete(event.target), true);
+  document.addEventListener("scroll", event => {
+    const target = event.target ?? document;
+    const last = scrolling.get(target);
+    const now = Date.now();
+    scrolling.set(target, now);
+    // Older browsers lack scrollend. Treat a pause as the end of a scroll.
+    if (last !== undefined && ("onscrollend" in target || now - last < 150)) return;
+    if (!active || event.timeStamp <= active.started) return;
+    cancel("the page scrolled");
+  }, true);
   window.addEventListener("blur", blur);
   window.addEventListener("pagehide", blur);
   document.addEventListener("visibilitychange", blur);
 
-  const link = document.getElementById("type-instead");
+  const toggle = document.getElementById("type-instead");
   const panel = document.getElementById("typed-confirm");
   const input = document.getElementById("approval-value");
   const label = document.getElementById("approval-label");
   const hint = document.getElementById("approval-hint");
   const approve = document.getElementById("typed-approve");
-  let expected;
+  let matches;
   let field = input;
   let prepared = false;
   let revision = 0;
 
   function sync() {
-    link.hidden = !required || button.hidden;
-    if (link.hidden) {
+    toggle.hidden = !required || button.hidden;
+    if (toggle.hidden) {
       reset();
       panel.hidden = true;
-      link.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-expanded", "false");
     }
-    approve.disabled = panel.hidden || button.disabled || !prepared || field.value !== expected;
+    approve.disabled = panel.hidden || button.disabled || !prepared || !matches(field.value.trim());
   }
 
   function validate() {
@@ -168,7 +197,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     prepared = false;
     sync();
     if (panel.hidden) return;
-    if (field.value !== expected) {
+    if (!matches(field.value.trim())) {
       hint.textContent = field.value ? `That doesn't match. ${label.textContent}` : "";
       return;
     }
@@ -185,12 +214,12 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     });
   }
 
-  link.addEventListener("click", event => {
+  toggle.addEventListener("click", event => {
     event.preventDefault();
-    if (link.hidden) return;
+    if (toggle.hidden) return;
     reset();
     panel.hidden = false;
-    link.setAttribute("aria-expanded", "true");
+    toggle.setAttribute("aria-expanded", "true");
     message.textContent = "";
     field.focus();
     validate();
@@ -201,12 +230,12 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     if (approve.disabled || inFlight) return;
     prepared = false;
     sync();
-    return submitOnce(event).finally(() => {
-      if (!panel.hidden && field.value === expected) hint.textContent = "Enter the value again to retry.";
+    return submitOnce(event, true).finally(() => {
+      if (!panel.hidden) validate();
     });
   });
 
-  function configure(guarded, amountMinor, resource) {
+  function configure(guarded, amountMinor, resource, currency) {
     reset();
     revision++;
     message.textContent = hint.textContent = input.value = "";
@@ -215,18 +244,17 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     button.setAttribute("aria-label", required ? instructions : "Approve");
     panel.hidden = true;
     prepared = false;
-    link.setAttribute("aria-expanded", "false");
-    // Whole euros omit .00. Otherwise keep both cent digits, including trailing zeros.
-    const payment = Number.isInteger(amountMinor);
-    expected = resource ?? "APPROVE";
-    if (payment) {
-      expected = amountMinor % 100 === 0 ? String(amountMinor / 100) : String(amountMinor).padStart(3, "0");
-    }
+    toggle.setAttribute("aria-expanded", "false");
+    const payment = Number.isInteger(amountMinor) ? paymentForms(amountMinor, currency) : undefined;
+    const expected = resource ?? payment?.expected ?? "APPROVE";
+    if (resource) matches = value => value === resource;
+    else if (payment) matches = value => payment.forms.has(value);
+    else matches = value => value.toUpperCase() === expected;
     field = resource ? document.getElementById("delete-target") : input;
     input.hidden = label.hidden = Boolean(resource);
-    input.inputMode = payment ? "numeric" : "text";
+    input.inputMode = payment ? "decimal" : "text";
     const subject = resource ? "the resource name" : payment ? "the amount" : "APPROVE";
-    link.textContent = `Can't hold? Type ${subject} instead`;
+    toggle.textContent = `Can't hold? Type ${subject} instead`;
     label.textContent = `Type ${expected} to confirm${payment ? " the amount" : ""}`;
     sync();
   }

@@ -1241,7 +1241,7 @@ async function guardedPage(index = 0, args = { amountMinor: 490000 }) {
   const page = await mobilePage(`#approve=request_${index}`, policyGuide(), { requirePresence: true, args });
   const { context, node } = page;
   const button = node("approve");
-  const pointer = { type: "pointerdown", pointerId: 7, button: 0, ...clickEvent };
+  const pointer = { type: "pointerdown", pointerId: 7, timeStamp: 100, button: 0, ...clickEvent };
   const get = test.mock.fn(() => new Promise(() => {}));
   context.navigator.credentials.get = get;
   context.fetch = async path => {
@@ -1286,6 +1286,7 @@ for (const [type, reason] of [
     };
     await page.press();
     cancel();
+    if (type === "scroll") context.document.scrollend?.({ target: context.document });
     assert.ok(!node("hold-message").textContent);
     await page.press();
     context.window.timer.callback();
@@ -1397,7 +1398,7 @@ test("typed deletion reuses the resource field and still requires a passkey", as
   field.value = "Orders";
   field.input();
   assert.equal(node("typed-approve").disabled, true);
-  field.value = "orders";
+  field.value = " orders ";
   field.input();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(prompts(), 0);
@@ -1405,7 +1406,7 @@ test("typed deletion reuses the resource field and still requires a passkey", as
   assert.equal(prompts(), 1);
 });
 
-for (const [index, amountMinor, expected] of [[0, 490000, "4900"], [1, 1234, "1234"], [0, 5, "005"], [2, undefined, "APPROVE"]]) {
+for (const [index, amountMinor, expected] of [[0, 490000, "4900"], [1, 1234, "12.34"], [0, 5, "0.05"], [2, undefined, "APPROVE"]]) {
   test(`typed ${expected} starts one synchronous passkey request`, async () => {
     const page = await guardedPage(index, { amountMinor });
     const { node } = page;
@@ -1414,7 +1415,7 @@ for (const [index, amountMinor, expected] of [[0, 490000, "4900"], [1, 1234, "12
     assert.equal(node("type-instead").hidden, false);
     node("type-instead").click(clickEvent);
     assert.equal(node("typed-confirm").hidden, false);
-    field.value = `${expected}0`;
+    field.value = `9${expected}`;
     field.input();
     assert.equal(submit.disabled, true);
     assert.match(node("approval-hint").textContent, /match/i);
@@ -1433,3 +1434,97 @@ for (const [index, amountMinor, expected] of [[0, 490000, "4900"], [1, 1234, "12
     assert.equal(page.prompts(), 1);
   });
 }
+
+async function typeConfirmation(page, value) {
+  const { node } = page;
+  node("type-instead").click(clickEvent);
+  const input = node("approval-value");
+  input.value = value;
+  input.input();
+  await new Promise(resolve => setImmediate(resolve));
+  return node("typed-approve");
+}
+
+for (const [amountMinor, label, values] of [
+  [490000, "4900", ["4900", "4,900", "4900.00", "4,900.00"]],
+  [1234, "12.34", ["12.34", "12,34"]],
+]) {
+  test(`typed payment accepts displayed forms of ${label}`, async () => {
+    const page = await guardedPage(0, { amountMinor, currency: "EUR" });
+    for (const value of values) {
+      assert.equal((await typeConfirmation(page, value)).disabled, false, value);
+    }
+    assert.ok(page.node("approval-label").textContent.startsWith(`Type ${label} `));
+    assert.equal(page.node("approval-value").inputMode, "decimal");
+  });
+}
+
+test("typed 1234 cannot approve €12.34", async () => {
+  const page = await guardedPage(0, { amountMinor: 1234, currency: "EUR" });
+  const submit = await typeConfirmation(page, "1234");
+  submit.click(clickEvent);
+  assert.equal(page.prompts(), 0);
+  assert.equal(submit.disabled, true);
+});
+
+test("typed APPROVE ignores case and surrounding spaces", async () => {
+  const page = await guardedPage(2, {});
+  const submit = await typeConfirmation(page, "  ApproVe ");
+  submit.click(clickEvent);
+  assert.equal(page.prompts(), 1);
+});
+
+for (const name of ["NotAllowedError", "NetworkError"]) {
+  test(`typed approval retries after ${name} without editing`, async () => {
+    const page = await guardedPage();
+    const { context } = page;
+    const fetch = context.fetch;
+    context.fetch = path => path === "/api/approval/abandon" ? Response.json({}) : fetch(path);
+    context.navigator.credentials.get.mock.mockImplementationOnce(async () => {
+      throw new DOMException("Failed", name);
+    });
+    const submit = await typeConfirmation(page, "4900");
+    await submit.click(clickEvent);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(page.prompts(), 1);
+    assert.equal(submit.disabled, false);
+    submit.click(clickEvent);
+    assert.equal(page.prompts(), 2);
+  });
+}
+
+test("expired typed challenge asks for another click without hold instructions", async () => {
+  const page = await guardedPage();
+  const submit = await typeConfirmation(page, "4900");
+  page.context.Date = { now: () => Date.now() + 121000 };
+  await submit.click(clickEvent);
+  assert.equal(page.prompts(), 0);
+  const message = page.node("status").textContent;
+  assert.doesNotMatch(message, /hold again/i);
+  assert.match(message, /approve/i);
+});
+
+test("scroll momentum from before a hold is ignored until scrollend", async () => {
+  const page = await guardedPage();
+  const { document } = page.context;
+  const event = { target: document, timeStamp: 90 };
+  document.scroll(event);
+  await page.press();
+  page.context.window.timer.callback();
+  document.scroll({ ...event, timeStamp: 110 });
+  assert.equal(page.button["data-ready"], "true");
+  document.scrollend(event);
+  document.scroll({ ...event, timeStamp: 120 });
+  page.release();
+  assert.equal(page.prompts(), 0);
+  assert.match(page.node("hold-message").textContent, /scrolled/);
+});
+
+test("a queued scroll from before pointerdown cannot cancel a hold", async () => {
+  const page = await guardedPage();
+  await page.press();
+  page.context.document.scroll({ target: page.context.document, timeStamp: 90 });
+  page.context.window.timer.callback();
+  page.release();
+  assert.equal(page.prompts(), 1);
+});

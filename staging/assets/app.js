@@ -313,7 +313,7 @@ byId("copy-approval-link")?.addEventListener("click", async () => {
 });
 
 function handle(id, callback, eventName = "click") {
-  const run = async event => {
+  const run = async (event, typed) => {
     if ((id === "approve" || id === "reject") && (byId(id).hidden || byId(id).disabled)) return;
     event.preventDefault();
     if (busy || offline || leaving) return;
@@ -322,7 +322,7 @@ function handle(id, callback, eventName = "click") {
     busy = true;
     updateControls();
     try {
-      await callback();
+      await callback(typed);
     } catch (error) {
       if (passkeyControl && (typeof error.code !== "string" ||
           error.code === "passkey_refused" || error.code === "passkey_or_approval_refused")) {
@@ -1111,7 +1111,7 @@ function reviewAction(item) {
   byId("delete-target").value = "";
   byId("delete-label").textContent = deletion ? "Type " + item.args?.resource + " to confirm deletion" : "";
   byId("approve").className = deletion ? "approve destructive" : "approve";
-  approval.configure(needsHold(item), amount, deletion ? item.args?.resource : undefined);
+  approval.configure(needsHold(item), amount, deletion ? item.args?.resource : undefined, item.args?.currency);
 }
 
 byId("delete-target").addEventListener("input", () => {
@@ -1225,11 +1225,14 @@ handle("access", async () => {
 }, "submit");
 handle("practice", begin);
 handle("again", begin);
-const approval = handle("approve", async () => {
+const approval = handle("approve", async typed => {
   requirePasskey("get");
   if (proposalId) {
     if (needsHold(reviewed)) {
       if (!proposal || proposal.expiresAt <= Date.now()) {
+        if (typed) {
+          return announce("The passkey request expired. Select Approve again when ready.", true);
+        }
         return holdAgain();
       }
     } else await startLinked();

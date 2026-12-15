@@ -244,11 +244,29 @@ test("external destinations, staging footer and accessible hold feedback ship in
   }
 });
 
+test("both builds offer typed confirmation with a non-submitting button", () => {
+  for (const output of [site, staging]) {
+    const toggle = read("index.html", output).match(/<[^>]+id="type-instead"[^>]*>/)[0];
+    assert.match(toggle, /^<button /);
+    assert.match(toggle, /type="button"/);
+    assert.match(toggle, /aria-controls="typed-confirm"/);
+  }
+});
+
+test("both builds turn off typing assistance for approval", () => {
+  for (const output of [site, staging]) {
+    const input = read("index.html", output).match(/<input [^>]*id="approval-value"[^>]*>/)[0];
+    assert.match(input, /autocapitalize="off"/);
+    assert.match(input, /autocomplete="off"/);
+    assert.match(input, /spellcheck="false"/);
+  }
+});
+
 test("both builds label typed confirmation and announce cancellations politely", () => {
   for (const output of [site, staging]) {
     const html = read("index.html", output);
     assert.match(html, /id="hold-message"[^>]*aria-live="polite"/);
-    assert.match(html, /<a [^>]*id="type-instead"[^>]*aria-controls="typed-confirm"/);
+
     assert.match(html, /<label [^>]*for="approval-value"/);
     assert.match(html, /<input [^>]*id="approval-value"[^>]*aria-describedby="approval-hint"/);
     assert.match(html, /<button [^>]*id="typed-approve"[^>]*disabled>Approve<\/button>/);
