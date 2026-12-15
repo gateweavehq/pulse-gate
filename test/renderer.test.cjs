@@ -83,7 +83,7 @@ test("spoken guide respects persistent mute and skips unavailable speech", t => 
   globalThis.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
   globalThis.speechSynthesis = { cancel() {}, speak(message) { spoken.push(message.text); } };
   function sequence() {
-    for (const state of [{ challenge: "close-eyes" }, { challenge: "close-eyes", openEyes: true }, { challenge: "turn-left" }, { challenge: "turn-left", turnNow: true },
+    for (const state of [{ challenge: "close-eyes", closing: true }, { challenge: "close-eyes", openEyes: true }, { challenge: "turn-left" }, { challenge: "turn-left", turnNow: true },
       { challenge: "turn-left", returning: true }, { challenge: "turn-right", turnNow: true }, { completed: [{}, {}, {}] }]) {
       speak(guidePrompt({ phase: "waiting", completed: [], ...state }), voiceMuted());
     }
@@ -95,12 +95,12 @@ test("spoken guide respects persistent mute and skips unavailable speech", t => 
   assert.deepEqual(spoken, []);
   saveVoiceMuted(false);
   sequence();
-  assert.deepEqual(spoken, ["Close your eyes. Open them when you hear the tone.", "Open your eyes", "Face forward", "Turn left now", "Face forward", "Turn right now", "Done"]);
+  assert.deepEqual(spoken, ["Close your eyes. Open them at the tone.", "Open your eyes", "Turn left at the tone", "Now", "Face forward", "Now", "Done"]);
 });
 
 test("reduced motion keeps static cues, sound waves and mute control", t => {
   const controller = new Controller({ mock: {} });
-  const state = { ...controller.snapshot(), phase: "waiting", challenge: "close-eyes" };
+  const state = { ...controller.snapshot(), phase: "waiting", challenge: "close-eyes", closing: true };
   controller.snapshot = () => state;
   assert.match(render(controller), /animate-guide/);
   globalThis.matchMedia = () => ({ matches: true });
@@ -109,7 +109,7 @@ test("reduced motion keeps static cues, sound waves and mute control", t => {
   assert.doesNotMatch(html, /animate-guide|presence-motion/);
   assert.match(html, /lucide-eye-closed/);
   assert.match(html, /lucide-audio-lines/);
-  assert.match(html, /Close your eyes. Open them when you hear the tone./);
+  assert.match(html, /Close your eyes. Open them at the tone./);
   assert.match(html, /Mute voice/);
   assert.equal(html.split("<details")[0].match(/Close your eyes/g).length, 1);
   state.challenge = null;
@@ -117,7 +117,8 @@ test("reduced motion keeps static cues, sound waves and mute control", t => {
   assert.match(render(controller), /<b aria-hidden="true">3<\/b>/);
   state.countdown = 0;
   state.challenge = "turn-right";
-  assert.match(render(controller), /Face forward/);
+  assert.match(render(controller), /Turn right at the tone/);
+  assert.match(render(controller), /lucide-arrow-left/);
   state.turnNow = true;
   assert.match(render(controller), /aria-live="assertive">Now<.*data-cue="true"/);
   assert.match(render(controller), /data-right="true"/);

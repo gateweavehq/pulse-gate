@@ -1,10 +1,10 @@
-import { timing, type Action } from "./presencePlan";
+import { secondaryWindow, timing, type Action } from "./presencePlan";
 import type { SignalSample } from "./types";
 
 export const instructions = {
-  "close-eyes": "Close your eyes. Open them when you hear the tone.",
-  "turn-left": "Turn your head slightly to your left, then face forward",
-  "turn-right": "Turn your head slightly to your right, then face forward",
+  "close-eyes": "Close your eyes. Open them at the tone.",
+  "turn-left": "Turn left at the tone",
+  "turn-right": "Turn right at the tone",
 };
 export { pickPlan, type Action } from "./presencePlan";
 export const STEP_MS = 12_000;
@@ -17,54 +17,96 @@ function centre(s: Partial<SignalSample>) {
   if (width && width > 0) return 1 - points.reduce((sum, [x]) => sum + x, 0) / points.length / width;
 }
 
+// The controller plays immediately on the last capture of a packet and
+// returns the output start on the SDK clock. Simulators can use zero latency.
+type Play = (ms: number) => number;
+const immediate: Play = ms => ms;
+
 export class TurnStep {
   private baseline?: number;
   private start?: number;
   private cue?: number;
+  private history: { ms: number; x: number }[] = [];
+  private driftSince?: number;
+  private driftDeadline?: number;
+  private dipSince?: number;
+  private reached?: number;
+  private peak = 0;
+  private returnCue?: number;
+  private movingBack = false;
   reactionMs?: number;
-  returning = false;
+  get holding() { return this.driftSince !== undefined; }
 
   constructor(private action: Exclude<Action, "close-eyes">, private delay: number,
-    initial: Partial<SignalSample>, start?: number, private nextIsTurn = false) {
+    initial: Partial<SignalSample>, start: number | undefined, private nextIsTurn: boolean,
+    private returnDelay: number) {
     this.baseline = centre(initial);
     this.start = start;
   }
 
-  observe(sample: Partial<SignalSample>, ms: number, packetEnd: boolean) {
+  observe(sample: Partial<SignalSample>, ms: number, packetEnd: boolean, play = immediate) {
     const x = centre(sample);
     if (x === undefined) return;
     this.baseline ??= x;
     this.start ??= ms;
     const delta = (x - this.baseline) * (this.action === "turn-left" ? -1 : 1);
-    // For consecutive turns, settle inside the onset band before taking
-    // the next baseline. Otherwise the tail of the return looks like anticipation.
-    if (this.returning) {
-      const tolerance = this.nextIsTurn ? .012 : .03;
-      return Math.abs(delta) <= tolerance + Number.EPSILON ? "done" : undefined;
-    }
-    // Detect onset separately from reaching the full turn threshold.
-    const moving = Math.abs(delta) >= .015;
     if (this.cue === undefined) {
-      if (moving) return "invalid";
+      if (delta >= .03 - Number.EPSILON) return "anticipated_turn";
+      this.history.push({ ms, x });
+      while (this.history[0].ms < ms - 500) this.history.shift();
+      if ((Math.abs(delta) > .02 + Number.EPSILON || this.holding) && ms < (this.driftDeadline ?? Infinity)) {
+        this.driftSince ??= ms;
+        this.driftDeadline ??= ms + 3000;
+        const positions = this.history.map(point => point.x);
+        const settled = ms - this.driftSince >= 500 && Math.max(...positions) - Math.min(...positions) <= .02;
+        if (!settled) return;
+      }
+      this.driftSince = undefined;
+      this.baseline = median(this.history.map(point => point.x));
       if (packetEnd && ms - this.start >= this.delay) {
-        this.cue = ms;
+        this.cue = play(ms);
         return "cue";
       }
       return;
     }
+    if (this.reached !== undefined) {
+      this.peak = Math.max(this.peak, delta);
+      const back = this.peak - delta >= .015;
+      if (this.returnCue === undefined) {
+        if (back) return "early_return";
+        if (packetEnd && ms - this.reached >= this.returnDelay) {
+          this.returnCue = play(ms);
+          return "return";
+        }
+        return;
+      }
+      if (!this.movingBack) {
+        const elapsed = ms - this.returnCue;
+        if (elapsed > secondaryWindow.maxReaction) return "too_slow";
+        if (!back) return;
+        if (elapsed < secondaryWindow.minReaction) return "early_return";
+        this.movingBack = true;
+      }
+      if (Math.abs(delta) <= (this.nextIsTurn ? .012 : .03) + Number.EPSILON) return "done";
+      return;
+    }
+    if (delta < -.06 - Number.EPSILON) return "wrong_side";
     const reaction = ms - this.cue;
     const { minReaction, maxReaction } = timing(this.action);
     if (this.reactionMs === undefined) {
-      if (reaction > maxReaction) return "invalid";
-      if (!moving) return;
-      if (reaction < minReaction || delta < 0) return "invalid";
+      if (reaction > maxReaction) return "too_slow";
+      if (delta < .015 - Number.EPSILON) return;
+      if (reaction < minReaction) return "anticipated_turn";
       this.reactionMs = Math.floor(reaction);
     }
+    if (this.dipSince !== undefined && ms - this.dipSince > 300) return "too_slow";
+    if (delta < .015) this.dipSince ??= ms;
+    else this.dipSince = undefined;
     if (delta >= .06 - Number.EPSILON) {
-      this.returning = true;
-      return "return";
+      this.reached = ms;
+      this.peak = delta;
+      return "hold";
     }
-    if (!moving || delta < 0) return "invalid";
   }
 }
 
@@ -125,8 +167,11 @@ export class EyeStep {
   private delay = 0;
   private cue?: number;
   reactionMs?: number;
-  early = false;
-  invalid = false;
+  failure?: "reopened_early" | "reopened_late" | "too_slow" | "closed_early";
+  private start?: number;
+  private closeDelay = 0;
+  private closeCue?: number;
+  get closing() { return this.closeCue !== undefined; }
   get cued() { return this.cue !== undefined; }
   reopened = false;
 
@@ -139,7 +184,14 @@ export class EyeStep {
     }
   }
 
-  begin(delay: number) {
+  begin(delay: number, closeDelay: number) {
+    this.gap();
+    this.start = this.closeCue = this.cue = this.last = undefined;
+    this.failure = undefined;
+    this.reopened = false;
+    this.longestMs = 0;
+    this.reactionMs = undefined;
+    this.closeDelay = closeDelay;
     this.delay = delay;
     if (!this.ready && this.frames.length >= 10) {
       this.baseline = [median(this.frames.map(p => p[0])), median(this.frames.map(p => p[1]))];
@@ -154,14 +206,27 @@ export class EyeStep {
     this.jitter = false;
   }
 
-  observe(pair: Pair, ms: number, height: number, packetEnd = true) {
+  observe(pair: Pair, ms: number, height: number, packetEnd = true, play = immediate) {
     if (!this.baseline || !Number.isFinite(height) || height < .85 * this.height) return this.gap();
     const l = pair[0] / this.baseline[0], r = pair[1] / this.baseline[1];
+    this.start ??= ms;
+    if (this.closeCue === undefined) {
+      if (packetEnd && ms - this.start >= this.closeDelay) {
+        if (l < .55 && r < .55) this.failure = "closed_early";
+        else this.closeCue = play(ms);
+      }
+      return;
+    }
+    if (this.failure) return;
     if (this.cue !== undefined) {
       const reaction = ms - this.cue;
       const { minReaction, maxReaction } = timing("close-eyes");
-      if (reaction > maxReaction || (reaction < minReaction && l > .8 && r > .8)) this.invalid = true;
-      if (!this.invalid && l > .8 && r > .8) {
+      if (reaction > maxReaction) this.failure = "reopened_late";
+      else if (l > .8 && r > .8) {
+        if (reaction < minReaction) {
+          this.failure = "reopened_early";
+          return;
+        }
         this.reopened = true;
         this.reactionMs = Math.floor(reaction);
       }
@@ -171,16 +236,24 @@ export class EyeStep {
     // crossing the higher threshold with both eyes can finish the step.
     if (this.last !== undefined && ms - this.last > 350) this.gap();
     this.last = ms;
+    if (this.since === undefined && ms - this.closeCue > secondaryWindow.maxReaction) {
+      this.failure = "too_slow";
+      return;
+    }
     if (l < .55 && r < .55) {
+      if (this.since === undefined && ms - this.closeCue < secondaryWindow.minReaction) {
+        this.failure = "closed_early";
+        return;
+      }
       this.since ??= ms;
       const duration = ms - this.since;
       this.longestMs = Math.max(this.longestMs, duration);
-      if (packetEnd && duration >= this.delay) this.cue = ms;
+      if (packetEnd && duration >= this.delay) this.cue = play(ms);
     } else if (this.since !== undefined && !this.jitter && l <= .8 && r <= .8) {
       // Allow one marginal frame per run, never repeated oscillation.
       this.jitter = true;
     } else {
-      if (this.since !== undefined && (l > .8 || r > .8)) this.early = true;
+      if (this.since !== undefined && (l > .8 || r > .8)) this.failure = "reopened_early";
       this.gap();
     }
   }

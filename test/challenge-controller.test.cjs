@@ -4,7 +4,8 @@ const { Controller } = require("../dist/ui/controller");
 
 const { mesh, countdown } = require("./eye-frames.cjs");
 
-function hold(frame, ms = 1200, options = {}) {
+function hold(frame, ms = 1400, options = {}) {
+  frame(1, options); frame(1000, options); frame(200, options);
   for (let i = 0; i < ms / 100 * 3; i++) frame(i % 3 === 2 ? 34 : 33, { detected: true, ...options });
   frame(33, { bpm: options.bpm });
 }
@@ -34,9 +35,10 @@ async function setup(t, calibrate = true, choice = .5) {
 }
 
 function turn(frame, x, options = {}) {
-  frame(600, options);
+  frame(1000, options);
   frame(200, { ...options, x });
-  frame(100, options);
+  frame(500, { ...options, x });
+  frame(250, options);
 }
 
 test("turn starting before the cue cannot count even if it finishes afterward", async t => {
@@ -53,7 +55,7 @@ test("pulse alone cannot verify while challenges are pending", async t => {
   const { ui, frame } = await setup(t);
   frame(0); frame(1000); frame(1000);
   assert.equal(ui.snapshot().phase, "waiting");
-  frame(10, { x: .57 }); frame(10);
+  frame(10, { x: .57 }); frame(500, { x: .57 }); frame(250);
   hold(frame);
   turn(frame, .42);
   assert.equal(ui.snapshot().phase, "verified");
@@ -63,7 +65,7 @@ test("completed challenges wait for two seconds of fresh pulse", async t => {
   const { ui, frame } = await setup(t);
   const empty = { bpm: null };
   frame(0, empty); turn(frame, .57, empty);
-  hold(frame, 1200, empty);
+  hold(frame, 1400, empty);
   turn(frame, .42, empty);
   assert.equal(ui.snapshot().completed.length, 3);
   assert.equal(ui.snapshot().phase, "waiting");
@@ -86,8 +88,8 @@ for (const [code, gap, preserved] of [[3, 500, true], [17, 1500, true], [3, 1501
     const { ui, frame } = await setup(t);
     frame(0); turn(frame, .58);
     hold(frame);
-    frame(600); frame(0, { code });
-    frame(gap, { x: .42 }); frame(100);
+    frame(1000); frame(250, { x: .42 }); frame(0, { code, x: .42 });
+    frame(gap, { x: .42 }); frame(200);
     assert.equal(ui.snapshot().completed.length, 3);
     assert.equal(ui.snapshot().phase, preserved ? "verified" : "waiting");
   });
@@ -112,16 +114,12 @@ test("fewer than ten frames after three seconds replaces only the missing step",
   assert.equal(ui.snapshot().completed.length, 0);
 });
 
-test("one blink times out only after the countdown and twelve full seconds", async t => {
+test("early reopening explains when to open both eyes", async t => {
   const { ui, frame } = await setup(t, true, 0);
   assert.equal(ui.snapshot().promptedAt, 3000);
   hold(frame, 400);
-  assert.equal(require("../dist/ui/Guide").guidePrompt(ui.snapshot()), "Keep them closed until the tone");
-  t.mock.timers.tick(11999 - 433);
-  assert.equal(ui.snapshot().phase, "waiting");
-  assert.equal(ui.snapshot().challenge, "close-eyes");
-  t.mock.timers.tick(1);
-  assert.equal(ui.snapshot().notice, "We couldn't see your eyes close. Close them fully for a moment.");
+  assert.equal(ui.snapshot().reason, "reopened_early");
+  assert.match(ui.snapshot().notice, /second tone/);
   assert.equal(ui.snapshot().phase, "idle");
   assert.equal(ui.snapshot().attention, "ok");
   const html = require("react-dom/server").renderToStaticMarkup(require("react").createElement(
@@ -131,8 +129,8 @@ test("one blink times out only after the countdown and twelve full seconds", asy
 
 test("ten ordinary blinks stay ok, even with many adjacent positive samples", async t => {
   const { ui, frame } = await setup(t);
-  for (let i = 0; i < 100; i++) frame(25, { detected: i % 10 < 7 });
-  frame(50, { x: .58 }); frame(50);
+  for (let i = 0; i < 100; i++) frame(20, { detected: i % 10 < 7 });
+  frame(50, { x: .58 }); frame(500, { x: .58 }); frame(250);
   hold(frame);
   turn(frame, .42);
   assert.equal(ui.snapshot().attention, "ok");
@@ -227,17 +225,17 @@ test("real check waits for acceptance and sends only completed steps and presenc
   emit({ fps: 30, validationCode: 0, landmarks: mesh() });
   await Promise.resolve();
   countdown(t, emit, { validationCode: 0, pulseBpm: null });
-  for (let i = 0; i < 13; i++) {
+  for (let i = 0; i <= 26; i++) {
     if (i) t.mock.timers.tick(300);
     emit({ fps: 30, frameWidth: 640, pulseBpm: 72, freshPulse: true, breathRate: null, waveform: .3, validationCode: 0,
-      landmarkTimestamp: Date.now() * 1000, landmarks: mesh(i < 4 ? .2 : 1, undefined, i === 7 ? .4 : i === 11 ? .6 : .5) });
+      landmarkTimestamp: Date.now() * 1000, landmarks: mesh(i >= 5 && i < 10 ? .2 : 1, undefined, i >= 15 && i < 18 ? .4 : i >= 23 && i < 26 ? .6 : .5) });
   }
   assert.equal(ui.snapshot().phase, "submitting");
-  assert.deepEqual(sent, { id, nonce, result: { method: "smartspectra", attention: "ok", completedAt: 19600,
+  assert.deepEqual(sent, { id, nonce, result: { method: "smartspectra", attention: "ok", completedAt: 23800,
     liveSignal: true, challenge: [
-      { action: "close-eyes", side: null, cueDelayMs: 800, reactionMs: 300 },
-      { action: "turn-right", side: "right", cueDelayMs: 600, reactionMs: 300 },
-      { action: "turn-left", side: "left", cueDelayMs: 600, reactionMs: 300 },
+      { action: "close-eyes", side: null, cueDelayMs: 1000, reactionMs: 300 },
+      { action: "turn-right", side: "right", cueDelayMs: 1000, reactionMs: 300 },
+      { action: "turn-left", side: "left", cueDelayMs: 1000, reactionMs: 300 },
     ] } });
   resolve({ expiresAt: Date.now() + 45000 });
   await Promise.resolve();
@@ -358,10 +356,12 @@ test("missing second-step eye points preserves the first turn and prompts the op
   assert.equal(ui.snapshot().challenge, "turn-right");
   assert.deepEqual(ui.snapshot().completed, completed);
   const { guidePrompt } = require("../dist/ui/Guide");
-  assert.equal(guidePrompt(ui.snapshot()), "Face forward");
-  frame(600);
-  assert.equal(guidePrompt(ui.snapshot()), "Turn right now");
+  assert.equal(guidePrompt(ui.snapshot()), "Turn right at the tone");
+  frame(1000);
+  assert.equal(guidePrompt(ui.snapshot()), "Now");
   frame(200, { x: .42 });
+  assert.equal(guidePrompt(ui.snapshot()), "Hold until the next tone");
+  frame(500, { x: .42 });
   assert.equal(guidePrompt(ui.snapshot()), "Face forward");
   frame(200);
   assert.deepEqual(ui.snapshot().completed.map(step => step.action), ["turn-left", "turn-right"]);
@@ -379,12 +379,10 @@ for (const debug of [false, true]) {
   });
 }
 
-test("closure cues tone and voice at 800 ms and passes only on reopening", async t => {
-  const { ui, frame } = await setup(t, true, 0);
+test("closure cues tone and voice at 1000 ms and passes only on reopening", async t => {
   const { Guide } = require("../dist/ui/Guide");
   const React = require("react");
   const events = [];
-  const start = Date.now();
   // Run the guide's effects at the transition using browser audio stand-ins.
   t.mock.method(React, "useEffect", effect => effect());
   t.mock.method(React, "useState", () => [false, () => {}]);
@@ -403,14 +401,18 @@ test("closure cues tone and voice at 800 ms and passes only on reopening", async
     delete globalThis.SpeechSynthesisUtterance;
     delete globalThis.speechSynthesis;
   });
+  const { ui, frame } = await setup(t, true, 0);
+  const start = Date.now();
+  t.mock.method(performance, "now", () => 100);
   let opening = false;
   ui.subscribe(() => {
     const state = ui.snapshot();
     if (state.openEyes && !opening) Guide({ state, reduced: false });
     opening = state.openEyes;
   });
-  for (let i = 0; i < 27; i++) frame(i === 0 ? 0 : i % 3 === 0 ? 34 : 33, { detected: true });
-  assert.deepEqual(events, [["tone", 800], ["Open your eyes", 800]]);
+  frame(0); frame(1000); frame(299);
+  for (let i = 0; i < 33; i++) frame(i === 0 ? 1 : i % 3 === 0 ? 34 : 33, { detected: true });
+  assert.deepEqual(events, [["tone", 1000], ["tone", 2300], ["Open your eyes", 2300]]);
   assert.equal(ui.snapshot().completed.length, 0);
   frame(234);
   assert.equal(ui.snapshot().completed[0].reactionMs, 300);
@@ -426,6 +428,7 @@ test("one-eye wink cannot pass", async t => {
 
 test("jitter across the closed threshold cannot earn a cue", async t => {
   const { ui, frame } = await setup(t, true, 0);
+  frame(0); frame(1000); frame(299);
   for (let i = 0; i < 45; i++) frame(33, { left: i % 2 ? .54 : .56 });
   frame(33);
   assert.equal(ui.snapshot().completed.length, 0);
@@ -434,11 +437,12 @@ test("jitter across the closed threshold cannot earn a cue", async t => {
 
 test("no reopening fails three seconds after the cue even when frames stop", async t => {
   const { ui, frame } = await setup(t, true, 0);
-  for (let i = 0; i <= 27; i++) frame(i === 0 ? 0 : i % 3 === 0 ? 34 : 33, { detected: true });
+  frame(0); frame(1000); frame(299);
+  for (let i = 0; i <= 33; i++) frame(i === 0 ? 1 : i % 3 === 0 ? 34 : 33, { detected: true });
   t.mock.timers.tick(2899);
   assert.equal(ui.snapshot().challenge, "close-eyes");
   t.mock.timers.tick(1);
-  assert.equal(ui.snapshot().notice, "Open your eyes when you hear the tone.");
+  assert.equal(ui.snapshot().notice, "Open your eyes as soon as you hear the second tone.");
   assert.equal(ui.snapshot().completed.length, 0);
   assert.equal(ui.snapshot().attention, "ok");
 });
@@ -545,7 +549,7 @@ test("nonce limit explains how long to wait", async t => {
 
 test("low light pauses a turn and excludes the pause from its duration", async t => {
   const { ui, frame } = await setup(t);
-  frame(11000, { code: 11 });
+  frame(9500, { code: 5 });
   assert.equal(require("../dist/ui/Guide").guidePrompt(ui.snapshot()), "Too dark. Turn on a light facing you.");
   frame(4800);
   turn(frame, .58);
@@ -555,8 +559,8 @@ test("low light pauses a turn and excludes the pause from its duration", async t
 
 test("low light for five seconds fails with the spoken reason even during an eye step", async t => {
   const { ui, frame } = await setup(t, true, 0);
-  frame(33, { code: 11 });
-  frame(4999, { code: 11 });
+  frame(33, { code: 5 });
+  frame(4999, { code: 5 });
   assert.equal(ui.snapshot().challenge, "close-eyes");
   t.mock.timers.tick(1);
   assert.equal(ui.snapshot().phase, "idle");
@@ -574,7 +578,7 @@ test("tilted photo cannot cue or pass the eye step", async t => {
 
 test("post-turn noise and one bad mesh do not replace a genuine closure", async t => {
   const { ui, frame } = await setup(t);
-  frame(0); frame(600); frame(200, { x: .58 });
+  frame(0); turn(frame, .58);
   frame(100, { landmarks: [[.5,.4]] });
   for (let i = 0; i < 7; i++) frame(100, { code: 17 });
   frame(33, { landmarks: [] });
@@ -583,21 +587,25 @@ test("post-turn noise and one bad mesh do not replace a genuine closure", async 
   assert.equal(ui.snapshot().completed[1].action, "close-eyes");
 });
 
-test("missing face still pauses the eye step", async t => {
+test("missing face restarts the eye step once before the first cue", async t => {
   const { ui, frame } = await setup(t, true, 0);
   frame(33, { code: 1 });
   t.mock.timers.tick(1001);
-  assert.equal(ui.snapshot().phase, "paused");
+  assert.equal(ui.snapshot().phase, "waiting");
+  assert.equal(ui.snapshot().reason, "face_lost");
+  t.mock.timers.tick(1001);
+  assert.equal(ui.snapshot().phase, "idle");
 });
 
 test("one marginal frame is tolerated but an invalid mesh breaks the closed run", async t => {
   const { ui, frame } = await setup(t, true, 0);
+  frame(0); frame(1000); frame(100);
   for (let i = 0; i < 5; i++) frame(100, { left: .3 });
   frame(33, { landmarks: [[.5,.4]] });
   for (let i = 0; i < 4; i++) frame(100, { left: .3 });
   assert.equal(ui.snapshot().openEyes, false);
   frame(100, { left: .56 });
-  for (let i = 0; i < 4; i++) frame(100, { left: .3 });
+  for (let i = 0; i < 7; i++) frame(100, { left: .3 });
   assert.equal(ui.snapshot().openEyes, true);
 });
 
@@ -605,15 +613,15 @@ test("one fixed replay passes fewer than 2 percent of 200 random plans", async t
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 10000 });
   // One synthetic recording at 25 fps, with a continuous fresh signal.
   // No frame, direction or timestamp is chosen in response to a prompt.
-  const recording = Array.from({ length: 151 }, (_, i) => {
+  const recording = Array.from({ length: 201 }, (_, i) => {
     const ms = i * 40;
-    const closed = ms >= 400 && ms < 1840;
-    const x = ms >= 3120 && ms < 3520 ? .58 : ms >= 4840 && ms < 5240 ? .42 : .5;
+    const closed = ms >= 1320 && ms < 2640;
+    const x = ms >= 3960 && ms < 4800 ? .58 : ms >= 6120 && ms < 6960 ? .42 : .5;
     return { fps: 25, frameWidth: 640, landmarks: mesh(closed ? .2 : 1, undefined, x),
       landmarkTimestamp: (ms + 3000) * 1000, validationCode: 0, freshPulse: true, pulseBpm: 72 };
   });
   async function replay(...draws) {
-    const rng = () => draws.shift();
+    const rng = () => draws.shift() ?? 0;
     let emit;
     const ui = new Controller({ mock: { stop() {} }, rng,
       real: () => ({ start(fn) { emit = fn; }, stop() {} }) });
@@ -632,11 +640,14 @@ test("one fixed replay passes fewer than 2 percent of 200 random plans", async t
   }
   assert.equal(await replay(0, 0, 0, 0), true, "aligned control must verify");
   assert.equal(await replay(0, .99, 0, 0), false, "same plan with late tone");
-  assert.equal(await replay(0, 0, 0, .99), false, "same plan with late final turn cue");
+  assert.equal(await replay(0, 0, 0, 0, 0, .99), false, "same plan with late final turn cue");
   let seed = 12345;
-  const rng = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 2 ** 32);
+  const rng = () => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
   let passes = 0;
-  for (let i = 0; i < 200; i++) if (await replay(rng(), rng(), rng(), rng())) passes++;
+  for (let i = 0; i < 200; i++) if (await replay(...Array.from({ length: 7 }, rng))) passes++;
   t.diagnostic(`${passes}/200 fixed replays passed`);
   assert.ok(passes / 200 < .02);
 });
@@ -746,4 +757,72 @@ test("ordinary throttling gives a short retry message", async t => {
   sample(30);
   await Promise.resolve();
   assert.equal(ui.snapshot().notice, "PulseGate is busy. Try again in a moment.");
+});
+
+test("Web Audio output time maps onto the newest SDK capture before turn onset", async t => {
+  const starts = [];
+  globalThis.AudioContext = class {
+    currentTime = 2;
+    getOutputTimestamp() { return { contextTime: 1.875, performanceTime: 1000 }; }
+    createOscillator() {
+      return { frequency: {}, connect: node => node, start: ms => starts.push(ms), stop() {} };
+    }
+    createGain() {
+      return { connect() {}, gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} } };
+    }
+  };
+  t.after(() => { delete globalThis.AudioContext; });
+  t.mock.method(performance, "now", () => 1000);
+  const { ui, frame } = await setup(t);
+  frame(0);
+  frame(1000);
+  assert.deepEqual(starts, [2]);
+  frame(425, { x: .58 });
+  frame(500, { x: .58 });
+  frame(425);
+  assert.equal(ui.snapshot().completed[0].reactionMs, 300);
+});
+
+test("a pre-cue face loss restarts locally with the same nonce and completed steps", async t => {
+  const { ui, startPresence, sample, emit } = await preflight(t, async () =>
+    ({ nonce: crypto.randomUUID(), plan: ["turn-left", "turn-right", "close-eyes"] }));
+  const finish = t.mock.method(ui.sources.presence, "finishPresence");
+  sample(30);
+  await Promise.resolve();
+  countdown(t, emit, { validationCode: 0, pulseBpm: null });
+  sample(30, 1);
+  t.mock.timers.tick(1001);
+  assert.equal(ui.snapshot().reason, "face_lost");
+  sample(30);
+  assert.equal(ui.snapshot().challenge, "turn-left");
+  assert.equal(ui.snapshot().reason, null);
+  assert.equal(startPresence.mock.callCount(), 1);
+  assert.equal(finish.mock.callCount(), 0);
+  sample(30, 1);
+  t.mock.timers.tick(1001);
+  assert.equal(ui.snapshot().reason, "face_lost");
+  assert.equal(finish.mock.callCount(), 1);
+});
+
+test("drift and movement away hold the cue at most three seconds", async t => {
+  const { ui, frame } = await setup(t);
+  frame(0);
+  for (let i = 0; i < 30; i++) {
+    frame(100, { x: i % 2 ? .46 : .42 });
+    assert.equal(require("../dist/ui/Guide").guidePrompt(ui.snapshot()), "Hold still");
+  }
+  frame(100, { x: .44 });
+  assert.equal(ui.snapshot().turnNow, true);
+  assert.equal(ui.snapshot().reason, null);
+});
+
+test("mid-step low fps shows neutral guidance and its own failure code", async t => {
+  const { ui, frame } = await setup(t);
+  frame(33, { code: 11 });
+  const prompt = require("../dist/ui/Guide").guidePrompt(ui.snapshot());
+  assert.match(prompt, /too few frames/);
+  assert.doesNotMatch(prompt, /dark/i);
+  t.mock.timers.tick(5000);
+  assert.equal(ui.snapshot().notice, prompt);
+  assert.equal(ui.snapshot().reason, "low_fps");
 });

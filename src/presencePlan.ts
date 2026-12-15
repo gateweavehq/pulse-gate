@@ -20,10 +20,17 @@ export function pickPlan(rng = random): Plan {
 
 export const sideOf = (action: Action) => action === E ? null : action === L ? "left" : "right";
 export const timing = (action: Action) => action === E
-  ? { minDelay: 800, maxDelay: 2000, minReaction: 300, maxReaction: 2500 }
-  : { minDelay: 600, maxDelay: 1800, minReaction: 150, maxReaction: 2000 };
+  ? { minDelay: 1000, maxDelay: 4000, minReaction: 250, maxReaction: 1300 }
+  : { minDelay: 1000, maxDelay: 5000, minReaction: 200, maxReaction: 1300 };
 
 export function cueDelay(action: Action, rng = random) {
   const { minDelay, maxDelay } = timing(action);
   return minDelay + Math.floor(rng() * (maxDelay - minDelay + 1));
+}
+
+// Independent timing for closing the eyes or starting the return to center.
+// This local check adds no new biometric or timing fields to the receipt.
+export const secondaryWindow = { minReaction: 150, maxReaction: 750 };
+export function secondaryDelay(action: Action, rng = random) {
+  return (action === E ? 1000 : 500) + Math.floor(rng() * 5001);
 }

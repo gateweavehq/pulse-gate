@@ -430,7 +430,7 @@ test("allowlist validates exact payment arguments and constructs the summary", a
   const [pending] = await ok(await agent("pending"));
   assert.deepEqual(pending, { ...payment, ...result, ...paymentView, expiresAt: pending.expiresAt });
   assert.deepEqual(await ok(await request("proposal", { body: { id: result.id } })),
-    { ...payment, ...paymentView, summary: result.summary, expiresAt: pending.expiresAt, status: "pending" });
+    { ...payment, ...paymentView, maxPayment: 10000, summary: result.summary, expiresAt: pending.expiresAt, status: "pending" });
 });
 
 test("pending cap excludes expired proposals and lists newest first", async t => {
@@ -1983,9 +1983,12 @@ test("finish rejects plan mismatch, wrong side and out-of-window timing", async 
     const eye = step.action === "close-eyes";
     const change = fields => attempt(result.challenge.map(s => s === step ? { ...s, ...fields } : s));
     await change({ side: step.side === "left" ? "right" : "left" });
-    for (const reactionMs of eye ? [299, 2501] : [149, 2001]) await change({ reactionMs });
-    for (const cueDelayMs of eye ? [799, 2001] : [599, 1801]) await change({ cueDelayMs });
+    for (const reactionMs of eye ? [229, 1321] : [179, 1321]) await change({ reactionMs });
+    for (const cueDelayMs of eye ? [999, 4001] : [999, 5001]) await change({ cueDelayMs });
   }
+  a.reactionMs = 230;
+  b.reactionMs = 180;
+  c.reactionMs = 1320;
   await ok(await submit());
 });
 
@@ -2270,7 +2273,7 @@ test("browser misses return an HTML 404 while API misses stay JSON", async t => 
   assert.match((await get("/api/missing")).headers.get("content-type"), /json/);
 });
 
-test("first payment is scoped to the receipt owner and exact recipient", async t => {
+test("first payment is scoped to the receipt owner and case-insensitive recipient", async t => {
   const { policy, propose, request, cookie, sql } = await policyAccount(t);
   const view = async (action, session = cookie) => {
     const { id } = await propose({ ...action, requireHuman: true });
@@ -2279,7 +2282,10 @@ test("first payment is scoped to the receipt owner and exact recipient", async t
   assert.equal((await view(payment)).firstPayment, true);
   await ok(await policy(limits));
   assert.equal((await propose()).status, "approved");
-  assert.equal((await view(payment)).firstPayment, false);
+  const repeat = await view(payment);
+  assert.equal(repeat.firstPayment, false);
+  assert.equal(repeat.automaticLimit, limits.maxAmountMinor);
+  assert.equal((await view({ ...payment, args: { ...payment.args, recipient: payment.args.recipient.toUpperCase() } })).firstPayment, false);
   sql.exec("INSERT INTO staging_approvers VALUES ('other', 'Other', 1, NULL)");
   const other = randomBytes(32).toString("base64url");
   sql.prepare("INSERT INTO staging_sessions VALUES (?, 'other', ?, ?, NULL)").run(hash(other), Date.now(), Date.now() + 60000);

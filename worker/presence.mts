@@ -8,6 +8,7 @@ import { pickPlan, sideOf, timing } from "../src/presencePlan.js";
 // from the stored nonce without trusting a client-supplied plan.
 const issuedPlan = (nonce: string) => pickPlan(() => Number.parseInt(nonce.slice(0, 8), 16) / 2 ** 32);
 
+const REACTION_TOLERANCE_MS = 20;
 const step = z.strictObject({
   action: z.enum(["close-eyes", "turn-left", "turn-right"]),
   side: z.enum(["left", "right"]).nullable(),
@@ -16,7 +17,7 @@ const step = z.strictObject({
 }).refine(({ action, side, cueDelayMs, reactionMs }) => {
   const { minDelay, maxDelay, minReaction, maxReaction } = timing(action);
   return side === sideOf(action) && cueDelayMs >= minDelay && cueDelayMs <= maxDelay &&
-    reactionMs >= minReaction && reactionMs <= maxReaction;
+    reactionMs >= minReaction - REACTION_TOLERANCE_MS && reactionMs <= maxReaction + REACTION_TOLERANCE_MS;
 });
 const pass = z.strictObject({
   method: z.literal("smartspectra"), liveSignal: z.literal(true),

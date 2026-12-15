@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, Eye, EyeClosed, AudioLines, Smile, Volume2, VolumeX } from "lucide-react";
 import { instructions } from "../liveness";
-import { dimHint, type Snapshot } from "./controller";
+import { cameraHint, type Snapshot } from "./controller";
 
 const preference = "pulsegate.voiceMuted";
 export function voiceMuted() {
@@ -20,33 +20,21 @@ export function speak(prompt: string, muted: boolean) {
   speechSynthesis.speak(message);
 }
 
-function chime() {
-  if (typeof AudioContext === "undefined") return;
-  const audio = new AudioContext();
-  const note = audio.createOscillator();
-  const gain = audio.createGain();
-  note.frequency.value = 740;
-  gain.gain.setValueAtTime(0, audio.currentTime);
-  gain.gain.linearRampToValueAtTime(.09, audio.currentTime + .01);
-  gain.gain.exponentialRampToValueAtTime(.001, audio.currentTime + .18);
-  note.connect(gain).connect(audio.destination);
-  note.onended = () => void audio.close();
-  note.start();
-  note.stop(audio.currentTime + .2);
-}
-
 export function guidePrompt(s: Snapshot) {
   if (s.phase === "idle" && s.timedOut) return s.notice;
   if (s.phase !== "waiting" && s.phase !== "submitting" && s.phase !== "verified") return "";
-  if (s.dim) return dimHint;
+  if (s.dim) return cameraHint(s.code);
   if (s.completed.length === 3) return "Done";
   if (!s.challenge || s.phase !== "waiting") return "";
+  if (s.reason === "face_lost") return "Center your face in the frame";
+  if (s.holding) return "Hold still";
   if (s.challenge === "close-eyes") {
     if (s.openEyes) return "Open your eyes";
-    return s.early ? "Keep them closed until the tone" : instructions["close-eyes"];
+    return s.closing ? instructions["close-eyes"] : "Close your eyes at the first tone";
   }
-  if (s.returning || !s.turnNow) return "Face forward";
-  return s.challenge === "turn-left" ? "Turn left now" : "Turn right now";
+  if (s.returning) return "Face forward";
+  if (s.turned) return "Hold until the next tone";
+  return s.turnNow ? "Now" : instructions[s.challenge];
 }
 
 export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean }) {
@@ -54,12 +42,8 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
   const [flash, setFlash] = useState(false);
   const prompt = guidePrompt(s);
   const opening = s.phase === "waiting" && s.challenge === "close-eyes" && s.openEyes;
-  const now = s.phase === "waiting" && !!s.challenge && (opening || (s.turnNow && !s.returning));
-  useEffect(() => {
-    if (now) {
-      try { chime(); } catch { /* Speech and text remain available. */ }
-    }
-  }, [now]);
+  const now = s.phase === "waiting" && !s.dim && !!s.challenge &&
+    (s.challenge === "close-eyes" ? s.closing || opening : s.turnNow && (!s.turned || s.returning));
   const last = s.completed.at(-1);
   useEffect(() => {
     speak(prompt, muted);
@@ -74,7 +58,7 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
 
   const active = s.phase === "waiting";
   const success = flash && (active || s.phase === "verified" || s.phase === "submitting");
-  const closing = s.challenge === "close-eyes" && !opening;
+  const closing = s.challenge === "close-eyes" && s.closing && !opening;
   const showCue = active && !s.dim && s.challenge;
   return <>
     {(active || s.phase === "consent") && <div className="guide">
@@ -89,7 +73,7 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
         {showCue && <div aria-hidden="true" key={s.challenge} className={reduced || (!closing && !s.turnNow) ? "cue" : "cue animate-guide"}>
           {closing ? <div className="eye-cue">
             {!reduced && <Eye />}<EyeClosed /><AudioLines />
-          </div> : opening ? <Eye /> : !s.turnNow ? <Smile /> : <div className="turn" data-right={(s.challenge === "turn-right") !== s.returning}>
+          </div> : s.challenge === "close-eyes" ? <Eye /> : <div className="turn" data-right={(s.challenge === "turn-right") !== s.returning}>
             <ArrowLeft /><Smile />
           </div>}
         </div>}

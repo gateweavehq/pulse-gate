@@ -1,6 +1,6 @@
-// Shared by the public example and the approval page. Only the timer can
-// submit a guarded action. Native clicks (including keyboard repeats) cannot.
-window.approvalGesture = function approvalGesture(button, submit) {
+// Shared by the public example and the approval page. Keep passkey activation
+// on the matching release, even when the hold timer has already elapsed.
+window.approvalGesture = function approvalGesture(button, submit, prepare) {
   let required = false;
   let active;
 
@@ -10,6 +10,7 @@ window.approvalGesture = function approvalGesture(button, submit) {
     if (active.countdown !== undefined) window.clearInterval(active.countdown);
     active = undefined;
     button.textContent = "Hold to approve";
+    button.setAttribute("aria-label", instructions);
     button.setAttribute("data-holding", "false");
   }
 
@@ -21,7 +22,8 @@ window.approvalGesture = function approvalGesture(button, submit) {
       if (event.repeat) return;
     } else if (event.button !== 0 || event.isPrimary === false) return;
     if (active) return;
-    const hold = {};
+    const hold = { key: event.key, pointerId: event.pointerId };
+    prepare?.();
     active = hold;
     button.setAttribute("data-holding", "true");
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
@@ -32,18 +34,30 @@ window.approvalGesture = function approvalGesture(button, submit) {
     }
     hold.timer = window.setTimeout(() => {
       if (active !== hold) return;
-      reset();
-      if (!button.hidden && !button.disabled && !document.hidden) return submit(event);
+      if (button.hidden || button.disabled || document.hidden) return reset();
+      hold.ready = true;
+      window.clearInterval(hold.countdown);
+      button.textContent = "Release to approve";
+      button.setAttribute("aria-label", button.textContent);
     }, 1500);
   }
 
+  const instructions = "Approve. Hold for 1.5 seconds with your finger, mouse, Space or Enter. Release to approve.";
+  function release(event) {
+    if (!active || event.key !== active.key || event.pointerId !== active.pointerId) return;
+    const ready = active.ready;
+    reset();
+    if (ready && required && !button.hidden && !button.disabled && !document.hidden) return submit(event);
+  }
+  button.addEventListener("keyup", release);
+  button.addEventListener("pointerup", release);
   button.addEventListener("click", event => {
     if (!required) return submit(event);
     event.preventDefault();
   });
   button.addEventListener("keydown", start);
   button.addEventListener("pointerdown", start);
-  for (const type of ["keyup", "blur", "pointerup", "pointerleave", "pointercancel", "lostpointercapture"]) {
+  for (const type of ["blur", "pointerleave", "pointercancel", "lostpointercapture"]) {
     button.addEventListener(type, reset);
   }
   window.addEventListener("blur", reset);
@@ -54,6 +68,6 @@ window.approvalGesture = function approvalGesture(button, submit) {
     required = guarded;
     button.textContent = required ? "Hold to approve" : "Approve";
     button.setAttribute("aria-label", required
-      ? "Approve. Hold for 1.5 seconds with your finger, mouse, Space or Enter." : "Approve");
+      ? instructions : "Approve");
   };
 };

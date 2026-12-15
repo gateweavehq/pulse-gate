@@ -45,19 +45,39 @@ without storing another field. A plan has at most one eye closure and no
 identical consecutive turns. The companion checks the selected camera label
 before requesting a nonce. Device labels are a heuristic and can be changed.
 
-The companion draws a fresh delay with Web Crypto for each step. It measures
-responses on the SDK capture clock. Only the last frame of a packet can
-trigger a cue. For eye closure it uses the median aspect ratio of at least
-ten frames per eye. Both eyes must stay below 55% for 800–2000 ms, then
-reopen above 80% at 300–2500 ms after the tone. An early reopening before
-the tone resets the hold. A required check stops if the eye mesh is unusable.
-Turns start facing forward. After 600–1800 ms the companion cues the side.
-Motion must start 150–2000 ms later, reach 6% of frame width and return
-to center. The three-second countdown and three 12-second steps take up
-to 39 seconds. The 45-second SDK cap also covers setup and any pauses.
+Each step has two independent Web Crypto draws. Only the newest capture
+in an SDK packet can start a tone. The controller pairs that capture time
+(in ms) with performance.now() on arrival. It starts the oscillator at Web
+Audio time S and uses getOutputTimestamp() to estimate when playback
+reaches the device, P = performanceTime + 1000 × (S − contextTime).
+The cue on the capture clock is captureMs + max(0, P − arrivalMs).
+Reactions use later SDK capture times minus that cue. Where output timestamps
+are unavailable, the companion estimates P from the start call and reported
+output latency. With no audio it uses the visual cue dispatch. This mapping
+cannot measure transport jitter or when sound actually reaches the ear.
 
-The Worker checks the ordered actions, sides, cue delays and reaction times.
-The device computes this metadata. After a nonce is issued, a pause or interruption sends a low result.
+* **Turn.** The arrow and voice announce the side immediately. The first tone
+  follows after 1000–5000 ms. A rolling 500 ms median tracks the resting
+  position. Drift over 2% can hold the cue up to three seconds. A 3% move
+  toward the target anticipates it. After the tone, onset at 1.5% must occur
+  within 200–1300 ms. Dips up to 300 ms are allowed on the way to 6%.
+  A move over 6% the other way fails. Once turned, wait 500–5500 ms
+  for the second tone, start returning within 150–750 ms (1.5% from peak)
+  and face forward.
+* **Eyes.** The companion calibrates each eye from at least ten open frames.
+  After 1000–6000 ms the first tone asks for closure within 150–750 ms.
+  Hold both eyes below 55% of the calibrated median for 1000–4000 ms
+  and reopen above 80% within 250–1300 ms of the second tone. A required
+  check cannot substitute a turn for missing eye evidence.
+
+The Worker verifies the ordered actions, sides and primary delays (turn or
+eye hold) and accepts a 20 ms tolerance on the reported primary reactions.
+The close and return checks stay local. No extra timing fields are sent.
+The three-second countdown and three nominal 12-second steps share a
+39-second window. Long pairs of delays can borrow unused time within that
+window. Camera pauses and setup still count toward the 45-second SDK cap.
+Before a cue, a drift timeout or face loss can restart that step once on
+the same nonce. A terminal failure or interruption sends a low result.
 Only the latest attempt for each device and proposal counts, even if the
 interruption report fails to arrive. Both ceremony checks and the receipt
 trigger require an active companion key still linked to the same account. Re-check after ten seconds or defer without deciding.
@@ -76,7 +96,28 @@ this action, but it is not remote proof against a modified client.
 
 ## Honest limits
 
-A video injected below the camera can carry a live signal. Random, timed cues make a prerecorded replay fail; a modified client or a real-time deepfake is out of scope for this layer, which is why the passkey stays required.
+A prerecorded clip can carry a live signal. Independent cues reject most
+fixed recordings, including clips timed for the published delay ranges.
+One draw alone would leave about 1100/4000 = 27.5% of turn delays and
+1050/3000 = 35% of eye holds open to well-timed clips. The second response
+adds roughly a 600/5000 = 12% factor for a single fixed movement. That
+suggests about 3.3% per turn and 4.2% per eye step, or about 0.0046% for
+two turns and an eye step given the correct plan. These are estimates for
+independent draws and fixed transitions. Frame sampling, jitter and movement
+shape affect the actual rates. A lucky recording can still pass.
+
+A single guessed plan matches with probability 1/10 per nonce. Five nonces
+per device and proposal in two minutes give about 1 − 0.9⁵ = 41% chance
+of at least one match. The plan is visible to the client, so a clip selector
+can avoid guessing. The timing checks do not stop a live operator, real-time
+synthesis or a modified client reporting invented results. Passkey user
+verification remains required.
+
+For guarded approvals the browser fetches the challenge when the hold begins.
+The 1.5-second timer only arms the button. A matching pointerup or keyup
+starts WebAuthn synchronously. If the challenge is still loading, the user
+must hold again. Releasing early cancels the gesture and an unused challenge
+can be reused on the same page until expiry.
 
 ## Passkey assertion verification
 

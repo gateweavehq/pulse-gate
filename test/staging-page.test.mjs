@@ -56,7 +56,12 @@ function runPage(context) {
 function holdApprove(context, node) {
   node("approve").keydown({ type: "keydown", key: " ", preventDefault() {} });
   assert.equal(context.window.timer.delay, 1500);
-  return context.window.timer.callback();
+  const release = () => {
+    context.window.timer.callback();
+    assert.equal(node("approve").textContent, "Release to approve");
+    return node("approve").keyup({ key: " ", preventDefault() {} });
+  };
+  return context.location?.hash?.startsWith("#approve=") ? new Promise(resolve => setImmediate(() => resolve(release()))) : release();
 }
 
 function domElement() {
@@ -313,7 +318,7 @@ test("a registered tester can turn approval alerts on and off", async () => {
   const calls = [];
   const endpoint = "https://web.push.apple.com/example";
   const subscription = { endpoint, keys: { private: true }, async unsubscribe() { calls.push("unsubscribe locally"); return true; } };
-  const Notification = { permission: "default", async requestPermission() { calls.push("permission"); return this.permission = "granted"; } };
+  const Notification = { permission: "default", async requestPermission() { calls.push("permission"); this.permission = "granted"; return this.permission; } };
   const pushManager = {
     async getSubscription() { return null; },
     async subscribe(options) {
@@ -831,7 +836,7 @@ async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {})
         case "/api/session": return Response.json({ signedIn: true });
         case "/api/pending": return Response.json(rows);
         case "/api/history": return Response.json(decisions);
-        case "/api/proposal": return Response.json({ ...rows.find(row => row.id === body.id), ...extra, facts: [], status: "pending" });
+        case "/api/proposal": return Response.json({ ...rows.find(row => row.id === body.id), maxPayment: guide?.maxPayment, ...extra, facts: [], status: "pending" });
         case "/api/session/start": return Response.json({ id: "step", options: {} });
         case "/api/session/finish": return Response.json({ credentialId: "registered" });
         case "/api/policy?overview=1":
@@ -947,7 +952,7 @@ test("signed-in Settings switch registers routed keys and unsubscribes", async (
   const keys = { p256dh: "public-fixture", auth: "fixture" };
   const sub = { endpoint, toJSON: () => ({ keys }), unsubscribe: () => writes.push("local unsubscribe") };
   const pushManager = { getSubscription: async () => null, subscribe: async () => sub };
-  const Notification = { permission: "default", requestPermission() { return this.permission = "granted"; } };
+  const Notification = { permission: "default", requestPermission() { this.permission = "granted"; return this.permission; } };
   runPage({
     window: { ...domElement(), Notification, PushManager: {} }, location: { hash: "#settings" },
     navigator: { serviceWorker: { ready: Promise.resolve({ pushManager }) } },
@@ -1056,7 +1061,7 @@ test("one review orders payment, words, recipient, agent, reason, rule and conse
   assert.equal(node("first-payment").hidden, false);
   assert.equal(node("requester").textContent, "Agent: <img>");
   assert.equal(node("reason").textContent, "Reason: Boarding fee");
-  assert.equal(node("why").textContent, "Over your €100 automatic limit");
+  assert.equal(node("why").textContent, "Over €100: PulseGate asks for a live check");
   const repeat = await mobilePage("#approve=request_0", policyGuide(), { firstPayment: false, args: { amountMinor: 101 } });
   assert.equal(repeat.node("amount-words").textContent, "one euro and one cent");
   assert.equal(repeat.node("first-payment").hidden, true);
@@ -1075,33 +1080,39 @@ test("deletion needs an exact target and a continuous hold, with a reduced-motio
   for (const value of ["Orders", "orders ", "orders"]) {
     node("delete-target").value = value;
     node("delete-target").input();
-    assert.equal(button.disabled, value !== "orders");
+    assert.equal(button.disabled, value.trim() !== "orders");
   }
-  const count = calls.length;
+  let prompts = 0;
+  context.navigator.credentials.get = () => { prompts++; return new Promise(() => {}); };
+  context.fetch = async path => {
+    calls.push([path]);
+    return Response.json({ id: "challenge", options: {} });
+  };
   button.click(clickEvent);
   button.pointerdown({ type: "pointerdown", button: 0 });
   assert.equal(button["data-holding"], "true");
   assert.equal(context.window.timer.delay, 1500);
-  button.pointerup();
+  button.pointerup({});
   context.window.timer.callback();
-  assert.equal(calls.length, count);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prompts, 0);
   context.window.matchMedia = () => ({ matches: true });
   context.window.setInterval = fn => { context.tick = fn; };
   button.keydown({ type: "keydown", key: "Enter", preventDefault() {} });
   assert.equal(button.textContent, "Hold 1.5 s");
   context.tick();
   assert.equal(button.textContent, "Hold 1.0 s");
-  button.keyup();
+  button.keyup({ key: "Enter" });
   context.window.timer.callback();
-  assert.equal(calls.length, count);
-  context.fetch = async path => {
-    calls.push([path]);
-    return Response.json({ error: "presence_required" }, { status: 409 });
-  };
-  button.pointerdown({ type: "pointerdown", button: 0, preventDefault() {} });
-  await context.window.timer.callback();
-  assert.equal(calls.at(-1)[0], "/api/approval/start");
-  assert.equal(calls.length, count + 1);
+  assert.equal(prompts, 0);
+  button.pointerdown({ type: "pointerdown", button: 0, pointerId: 7 });
+  context.window.timer.callback();
+  assert.equal(button.textContent, "Release to approve");
+  button.pointerup({ pointerId: 8 });
+  assert.equal(prompts, 0);
+  button.pointerup({ pointerId: 7, preventDefault() {} });
+  assert.equal(prompts, 1);
+  assert.equal(calls.filter(([path]) => path === "/api/approval/start").length, 1);
 });
 
 test("invite form supports Enter, visibility, edit recovery and a clear request path", async () => {
@@ -1122,4 +1133,55 @@ test("invite form supports Enter, visibility, edit recovery and a clear request 
   input.value = "new";
   input.input();
   assert.equal(node("status").textContent, "");
+});
+
+test("guarded WebAuthn runs synchronously only on the matching release", async () => {
+  for (const keyboard of [true, false]) {
+    const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+    const button = node("approve");
+    let calls = 0;
+    context.fetch = async () => Response.json({ id: "challenge", options: {} });
+    context.navigator.credentials.get = context.navigator.credentials.create = () => {
+      calls++;
+      return new Promise(() => {});
+    };
+    const event = keyboard ? { type: "keydown", key: "Enter" } : { type: "pointerdown", pointerId: 2, button: 0 };
+    event.preventDefault = () => {};
+    button[event.type](event);
+    await new Promise(resolve => setImmediate(resolve));
+    context.window.timer.callback();
+    await Promise.resolve();
+    assert.equal(calls, 0);
+    button[keyboard ? "keyup" : "pointerup"](event);
+    assert.equal(calls, 1);
+  }
+});
+
+test("payment review distinguishes the live threshold from a personal rule", async () => {
+  const guide = { ...policyGuide(), maxPayment: 7500 };
+  for (const [amountMinor, why] of [[7500, "At €75: PulseGate asks for a live check"], [3000, "Over your €20 automatic limit"]]) {
+    const { node } = await mobilePage("#approve=request_0", guide, { automaticLimit: 2000, args: { amountMinor } });
+    assert.equal(node("why").textContent, why);
+  }
+});
+
+test("a late challenge never prompts after release without another hold", async () => {
+  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const button = node("approve");
+  let resolveChallenge, prompts = 0;
+  context.fetch = () => new Promise(resolve => { resolveChallenge = resolve; });
+  context.navigator.credentials.get = () => { prompts++; return new Promise(() => {}); };
+  const gesture = () => {
+    button.pointerdown({ type: "pointerdown", pointerId: 7, button: 0 });
+    context.window.timer.callback();
+    return button.pointerup({ type: "pointerup", pointerId: 7, preventDefault() {} });
+  };
+  await gesture();
+  assert.equal(prompts, 0);
+  assert.match(node("status").textContent, /Hold again/);
+  resolveChallenge(Response.json({ id: "challenge", options: {} }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prompts, 0);
+  gesture();
+  assert.equal(prompts, 1);
 });

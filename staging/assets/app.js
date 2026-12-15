@@ -28,6 +28,7 @@ let waiting = [];
 let credentialId = readCredential();
 let proposal;
 let linkedChallengePending = false;
+let preparing, preparationError;
 let token;
 let countdown;
 let busy = false;
@@ -246,7 +247,7 @@ function updateControls() {
     byId(id).disabled = busy || offline || leaving || !credentialId || !pending;
   }
   if (proposalId && reviewed?.tool === "data.delete" &&
-      (!reviewed.args?.resource || byId("delete-target").value !== reviewed.args.resource)) {
+      (!reviewed.args?.resource || byId("delete-target").value.trim() !== reviewed.args.resource)) {
     byId("approve").disabled = true;
   }
   byId("redeem").hidden = Boolean(proposalId) || !token;
@@ -335,7 +336,7 @@ function handle(id, callback, eventName = "click") {
       if (reloadPending) reloadWhenIdle();
     }
   };
-  if (id === "approve") return window.approvalGesture(byId(id), run);
+  if (id === "approve") return window.approvalGesture(byId(id), run, prepareApproval);
   byId(id).addEventListener(eventName, run);
 }
 
@@ -874,6 +875,7 @@ async function route() {
   if (countdown) clearInterval(countdown);
   reviewed = proposal = token = undefined;
   linkedChallengePending = false;
+  preparing = preparationError = undefined;
   proposalId = id;
   updateControls();
   window.scrollTo(0, 0);
@@ -1069,17 +1071,19 @@ function amountWords(minor) {
 }
 
 const irreversible = new Set(["data.delete", "email.send", "payments.refund"]);
-const livePaymentThreshold = 10_000;
 
 function needsHold(item) {
   return irreversible.has(item.tool) || item.risk === "critical" || item.requirePresence ||
-    item.args?.amountMinor >= livePaymentThreshold;
+    item.args?.amountMinor >= item.maxPayment;
 }
 
-function reviewReason({ tool, args, requirePresence }) {
+function reviewReason({ tool, args, requirePresence, maxPayment, automaticLimit }) {
   if (tool === "data.delete") return "Deleting data always asks you";
-  if (args?.amountMinor >= livePaymentThreshold) {
-    return (args.amountMinor === livePaymentThreshold ? "At" : "Over") + " your €100 automatic limit";
+  if (args?.amountMinor >= maxPayment) {
+    return (args.amountMinor === maxPayment ? "At" : "Over") + " €" + maxPayment / 100 + ": PulseGate asks for a live check";
+  }
+  if (args?.amountMinor > automaticLimit) {
+    return "Over your €" + automaticLimit / 100 + " automatic limit";
   }
   if (tool === "deploy.production") return "Production deployments always ask you";
   if (tool === "access.grant") return "Granting access always asks you";
@@ -1201,7 +1205,12 @@ handle("again", begin);
 const configureApproval = handle("approve", async () => {
   requirePasskey("get");
   if (proposalId) {
-    await startLinked();
+    if (needsHold(reviewed)) {
+      if (preparationError) throw preparationError;
+      if (!proposal || proposal.expiresAt <= Date.now()) {
+        return announce("The passkey request isn’t ready yet. Hold again to approve.", true);
+      }
+    } else await startLinked();
     linkedChallengePending = true;
   }
   let passkey;
@@ -1260,10 +1269,27 @@ async function loadSession() {
 if (!offline) loadSession().catch(() => announce("Could not load staging access. Reload to try again.", true));
 updateConnection();
 
+// Fetch only the challenge during a hold. Never resume WebAuthn from a promise.
+function prepareApproval() {
+  if (!proposalId) return;
+  const version = navigation;
+  preparationError = undefined;
+  startLinked().catch(error => {
+    if (version === navigation) preparationError = error;
+  });
+}
+
 async function startLinked() {
-  if (!proposal || proposal.expiresAt <= Date.now()) {
-    const started = Date.now();
-    proposal = await api("approval/start", { credentialId, proposalId });
-    proposal.expiresAt = Math.min(proposal.expiresAt ?? started + 120000, reviewed.expiresAt);
-  }
+  if (proposal && proposal.expiresAt > Date.now()) return;
+  if (preparing) return preparing;
+  const version = navigation;
+  const started = Date.now();
+  preparing = api("approval/start", { credentialId, proposalId }).then(result => {
+    if (version !== navigation || reviewed?.status !== "pending") return;
+    proposal = result;
+    proposal.expiresAt = Math.min(result.expiresAt ?? started + 120000, reviewed.expiresAt);
+  }).finally(() => {
+    if (version === navigation) preparing = undefined;
+  });
+  return preparing;
 }

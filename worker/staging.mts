@@ -412,15 +412,26 @@ async function history(db: Env["DB"]) {
 }
 
 async function paymentReview(db: Env["DB"], p: Proposal, owner?: string) {
-  if (!owner || p.status !== "pending" || p.tool !== "payments.send") return {};
+  if (p.tool !== "payments.send" && p.tool !== "payments.refund") return {};
+  if (!owner || p.status !== "pending") return { maxPayment };
+  // Both global and agent-specific rules can approve. Only report an exceeded
+  // personal limit if the amount exceeds every applicable valid rule.
+  const rule = await db.prepare(`SELECT max(r.max_amount_minor) AS ceiling FROM staging_policy_rules r
+    WHERE r.approver_id = ? AND r.action = ? AND r.revoked_at IS NULL AND ${newest}
+      AND (r.agent_id IS NULL OR r.agent_id = (SELECT agent_id FROM staging_proposals WHERE id = ?))
+      AND r.max_amount_minor BETWEEN 1 AND ${maxPayment}
+      AND r.daily_limit_minor BETWEEN r.max_amount_minor AND ${maxDaily}`)
+    .bind(owner, p.tool, p.id).first<{ ceiling: number | null }>();
+  const limits = { maxPayment, automaticLimit: rule?.ceiling ?? undefined };
+  if (p.tool !== "payments.send") return limits;
   const { recipient } = JSON.parse(p.args_json);
   // Receipt ownership includes both passkey and policy approvals, even after expiry.
   const paid = await db.prepare(`SELECT 1 FROM approval_receipts r
     JOIN staging_proposals p ON p.challenge_id = r.challenge_id
     WHERE r.approver_id = ? AND p.tool = 'payments.send'
-      AND p.status IN ('approved', 'redeemed') AND json_extract(p.args_json, '$.recipient') = ?
+      AND p.status IN ('approved', 'redeemed') AND json_extract(p.args_json, '$.recipient') = ? COLLATE NOCASE
     LIMIT 1`).bind(owner, recipient).first();
-  return { firstPayment: !paid };
+  return { ...limits, firstPayment: !paid };
 }
 
 async function waitingFor(db: Env["DB"], p: Proposal, owner?: string) {

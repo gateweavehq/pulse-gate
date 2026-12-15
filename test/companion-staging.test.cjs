@@ -185,7 +185,7 @@ test("linked companion sends only the presence allowlist over the authenticated 
   assert.equal((await client.startPresence(id)).nonce, nonce);
   assert.deepEqual(await client.startPresence(id), { limited: false });
   const result = { method: "smartspectra", liveSignal: true, attention: "ok", completedAt: Date.now(),
-    challenge: ["right", "left", "right"].map(side => ({ action: "turn-" + side, side, cueDelayMs: 900, reactionMs: 420 })) };
+    challenge: ["right", "left", "right"].map(side => ({ action: "turn-" + side, side, cueDelayMs: 1900, reactionMs: 420 })) };
   await client.finishPresence({ id, nonce, result: { ...result, pulseBpm: 72, trace: [1, 2],
     challenge: result.challenge.map(step => ({ ...step, landmarks: [[.4, .5]] })) } });
   assert.deepEqual(await client.startPresence(id), { limited: true });

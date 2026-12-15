@@ -56,7 +56,8 @@ test("each matching path serves a single copy of each expected header", () => {
           delete headers[directive.slice(2).toLowerCase()];
         } else {
           const [key, value] = directive.split(/: (.*)/);
-          (headers[key.toLowerCase()] ??= []).push(value);
+          headers[key.toLowerCase()] ??= [];
+          headers[key.toLowerCase()].push(value);
         }
       }
     }
@@ -153,6 +154,7 @@ test("homepage example shows a simulated receipt, refuses reuse and supports rej
   });
   nodes.get("approve").pointerdown({ button: 0 });
   complete();
+  nodes.get("approve").pointerup({});
   assert.equal(nodes.get("receipt").hidden, false);
   assert.match(nodes.get("state").textContent, /^Approved/);
   assert.match(nodes.get("countdown").textContent, /expires in 120 s/);
@@ -176,6 +178,7 @@ test("homepage example shows a simulated receipt, refuses reuse and supports rej
   nodes.get("reject").click();
   nodes.get("approve").pointerdown({ button: 0 });
   complete();
+  nodes.get("approve").pointerup({});
   assert.equal(nodes.get("state").textContent, "Rejected. The agent receives no receipt.");
   assert.equal(nodes.get("receipt").hidden, true);
   assert.equal(tick, undefined);

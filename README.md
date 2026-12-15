@@ -61,13 +61,16 @@ the claim before single-use redemption.
    request pending. Only after Continue does the companion open the camera. It waits up to
    six seconds for a forward-facing view at 24 fps or more before requesting
    a single-use nonce for a required live check. It checks for a live presence signal and prompts
-   you through three timed steps. Face forward until prompted to turn, then
-   look back. If asked to close both eyes, keep them closed until the tone.
+   you through three timed steps. For a turn, follow the arrow at the first
+   tone and face forward again at the second. For an eye step, close both
+   eyes at the first tone and open them at the second.
    The companion sends step names, sides, cue delays and reaction times as
    step metadata. Low attention pauses the
    check. Re-check after ten seconds or defer and leave the proposal pending.
    An accepted check gives up to 60 seconds to open the approval page locally or scan
    the QR code on a phone signed in to the named account, review the action and approve with a passkey.
+   When asked to hold, wait for “Release to approve” and lift your finger
+   or release Space or Enter to start the passkey prompt.
 2. The action digest is the lowercase SHA-256 hex of the UTF-8 bytes of the
    RFC 8785 canonical JSON object containing the tool name and arguments
    (`tool` and `args`). The executor recomputes it from the validated
