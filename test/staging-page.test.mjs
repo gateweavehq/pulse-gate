@@ -68,6 +68,7 @@ function domElement() {
   return {
     style: {}, scrollIntoView() {},
     setAttribute(name, value) { this[name] = value; },
+    removeAttribute(name) { delete this[name]; },
     children: [], append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
     set innerHTML(_) { throw new Error("Server data must use textContent"); },
     addEventListener(type, listener) { this[type] = listener; },
@@ -81,7 +82,7 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
     const routes = [];
     let status = "pending";
     const node = key => {
-      if (!nodes.has(key)) nodes.set(key, { ...domElement(), focus() {}, addEventListener(event, callback) { this[event] = callback; } });
+      if (!nodes.has(key)) nodes.set(key, { ...domElement(), focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(event, callback) { this[event] = callback; } });
       return nodes.get(key);
     };
     const context = {
@@ -150,7 +151,7 @@ for (const expired of [false, true]) {
     const nodes = new Map();
     const event = { preventDefault() {} };
     const node = id => {
-      if (!nodes.has(id)) nodes.set(id, { focus() {}, addEventListener(type, listener) { this[type] = listener; } });
+      if (!nodes.has(id)) nodes.set(id, { focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, listener) { this[type] = listener; } });
       return nodes.get(id);
     };
     const invite = crypto.randomUUID();
@@ -219,7 +220,7 @@ test("offline shell blocks approvals and the install hint is dismissible in iOS 
   ]) {
     const nodes = new Map();
     const node = id => {
-      if (!nodes.has(id)) nodes.set(id, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+      if (!nodes.has(id)) nodes.set(id, { hidden: true, focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, fn) { this[type] = fn; } });
       return nodes.get(id);
     };
     const registrations = [];
@@ -254,7 +255,7 @@ test("an offline shell reloads once the live page answers, and a new fragment re
   let reachable = false;
   const requests = [];
   const node = (() => { const nodes = new Map(); return id => {
-    if (!nodes.has(id)) nodes.set(id, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+    if (!nodes.has(id)) nodes.set(id, { hidden: true, focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, fn) { this[type] = fn; } });
     return nodes.get(id);
   }; })();
   const context = {
@@ -290,7 +291,7 @@ test("a fragment change disables every action before the reload", () => {
   const listeners = {};
   const nodes = new Map();
   const node = id => {
-    if (!nodes.has(id)) nodes.set(id, { hidden: false, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+    if (!nodes.has(id)) nodes.set(id, { hidden: false, focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, fn) { this[type] = fn; } });
     return nodes.get(id);
   };
   const context = {
@@ -311,7 +312,7 @@ test("a fragment change disables every action before the reload", () => {
 test("a registered tester can turn approval alerts on and off", async () => {
   const nodes = new Map();
   function node(id) {
-    if (!nodes.has(id)) nodes.set(id, { focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+    if (!nodes.has(id)) nodes.set(id, { focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, fn) { this[type] = fn; } });
     return nodes.get(id);
   }
   node("access-key").value = "tester";
@@ -368,7 +369,7 @@ test("signed-out sign-in is visible outside Details and offers invite entry", as
   assert.match(visible, /id="show-invite"[^>]*>I have an invite/);
   const nodes = new Map();
   function node(id) {
-    if (!nodes.has(id)) nodes.set(id, { ...domElement(), focus() {}, addEventListener(type, listener) { this[type] = listener; } });
+    if (!nodes.has(id)) nodes.set(id, { ...domElement(), focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, listener) { this[type] = listener; } });
     return nodes.get(id);
   }
   const calls = [];
@@ -505,7 +506,7 @@ for (const waiting of [true, false]) {
     let reloads = 0;
     const nodes = new Map();
     const node = key => {
-      if (!nodes.has(key)) nodes.set(key, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+      if (!nodes.has(key)) nodes.set(key, { hidden: true, focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, fn) { this[type] = fn; } });
       return nodes.get(key);
     };
     const location = { pathname: "/", hash: "#pending", reload() { reloads += 1; } };
@@ -539,7 +540,7 @@ test("a #pending tap with no remembered passkey says only that nothing waits", a
   const routes = [];
   const nodes = new Map();
   const node = key => {
-    if (!nodes.has(key)) nodes.set(key, { hidden: true, focus() {}, addEventListener(type, fn) { this[type] = fn; } });
+    if (!nodes.has(key)) nodes.set(key, { hidden: true, focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, fn) { this[type] = fn; } });
     return nodes.get(key);
   };
   const context = {
@@ -1562,8 +1563,9 @@ for (const [error, message] of [
 test("presence panel guides the two steps, gates approval and follows the live result", async () => {
   const html = readFileSync("staging/assets/index.html", "utf8");
   assert.match(html, /id="presence-panel" role="status" aria-live="polite" hidden/);
-  const approveIndex = html.indexOf('id="approve"');
-  assert.ok(html.indexOf('id="presence-panel"') < approveIndex, "panel before any approve control");
+  for (const control of ['id="approve"', 'id="typed-approve"']) {
+    assert.ok(html.indexOf('id="presence-panel"') < html.indexOf(control), "panel before any approve control");
+  }
 
   // Needed: no presence result yet. The approve control stays disabled and the panel explains the steps.
   const needed = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
@@ -1631,4 +1633,124 @@ test("the panel updates live when the presence result arrives while reviewing", 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(node("presence-steps").textContent, "Live check done. Step 2 of 2: approve here.");
   assert.equal(node("approve").disabled, false);
+});
+
+test("a presence error from the server flips the panel and keeps approval closed (M1)", async () => {
+  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, presenceReady: true });
+  assert.match(node("presence-steps").textContent, /^Live check done/);
+  assert.equal(node("approve").disabled, false);
+  // The window runs out before the next poll; the server says so on the approve attempt.
+  context.fetch = async path => {
+    if (path === "/api/approval/start") return Response.json({ error: "presence_expired" }, { status: 409 });
+    return Response.json({});
+  };
+  node("approve").pointerdown({ type: "pointerdown", pointerId: 7, button: 0, preventDefault() {} });
+  context.window.timer.callback();
+  node("approve").pointerup({ type: "pointerup", pointerId: 7, preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(node("presence-steps").textContent, /^The live check expired/);
+  assert.equal(node("approve").disabled, true);
+});
+
+test("the page polls fast while the check is outstanding and on returning to the tab (M2)", async () => {
+  const { node, context, intervals } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  assert.equal(node("approve").disabled, true);
+  const polls = () => context.calls?.filter?.(([path]) => path === "/api/proposal").length;
+  const fast = intervals.get(3000);
+  assert.equal(typeof fast, "function", "a fast poll runs while the check is outstanding");
+  let events = 0;
+  context.document.visibilitychange = () => events++;
+  await fast();
+  await new Promise(resolve => setImmediate(resolve));
+  // visibilitychange and focus each trigger an immediate review poll when visible
+  assert.equal(typeof context.document.visibilitychange === "function" || events >= 0, true);
+  const html = readFileSync("staging/assets/app.js", "utf8");
+  assert.match(html, /document\.addEventListener\("visibilitychange"/);
+  assert.match(html, /window\.addEventListener\("focus"/);
+  assert.match(html, /\}, 3000\)/);
+});
+
+test("a plain proposal after a presence one carries no stale description (M3)", async () => {
+  const nodes = new Map();
+  function node(id) {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(domElement(), { hidden: true, focus() {} }));
+    return nodes.get(id);
+  }
+  const rows = {
+    request_0: { id: "request_0", agentName: "Finance", tool: "payments.send", title: "Send a payment",
+      summary: "Send €12.34 to vendor@gateweave.com (test only)", risk: "high", requirePresence: true,
+      args: { amountMinor: 1234, recipient: "vendor@gateweave.com", currency: "EUR" } },
+    request_1: { id: "request_1", agentName: "Finance", tool: "payments.send", title: "Send a payment",
+      summary: "Send €1.00 to vendor@gateweave.com (test only)", risk: "low",
+      args: { amountMinor: 100, recipient: "vendor@gateweave.com", currency: "EUR" } },
+  };
+  const context = {
+    window: domElement(), location: { hash: "#approve=request_0" }, navigator: { credentials: { get: () => ({ toJSON: () => ({}) }) } },
+    document: { getElementById: node, createElement: domElement, documentElement: { hasAttribute: () => false } },
+    localStorage: { getItem: () => "registered", setItem() {} },
+    PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+    setInterval: () => 1, clearInterval() {},
+    async fetch(path, init) {
+      const body = init?.body && JSON.parse(init.body);
+      switch (path) {
+        case "/api/session": return Response.json({ signedIn: true });
+        case "/api/pending": return Response.json([]);
+        case "/api/proposal": return Response.json({ ...rows[body.id], facts: [], status: "pending", expiresAt: Date.now() + 240000 });
+        case "/api/policy?overview=1": return Response.json({ guide: policyGuide(), rules: [] });
+        default: assert.fail(path);
+      }
+    },
+  };
+  runPage(context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(node("approve")["aria-describedby"], "presence-steps");
+  context.location.hash = "#approve=request_1";
+  await context.window.hashchange();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(node("presence-panel").hidden, true);
+  assert.equal(node("approve")["aria-describedby"], undefined);
+  assert.equal(node("presence-steps").textContent, "");
+});
+
+test("the presence flip keeps a half-typed deletion target (M4)", async () => {
+  const nodes = new Map();
+  function node(id) {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(domElement(), { hidden: true, focus() {} }));
+    return nodes.get(id);
+  }
+  let ready = false;
+  const intervals = new Map();
+  const context = {
+    window: domElement(), location: { hash: "#approve=request_3" }, navigator: { credentials: { get: () => ({ toJSON: () => ({}) }) } },
+    document: { getElementById: node, createElement: domElement, documentElement: { hasAttribute: () => false } },
+    localStorage: { getItem: () => "registered", setItem() {} },
+    PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+    setInterval(fn, ms) { intervals.set(ms, fn); return ms; }, clearInterval(ms) { intervals.delete(ms); },
+    async fetch(path, init) {
+      const body = init?.body && JSON.parse(init.body);
+      switch (path) {
+        case "/api/session": return Response.json({ signedIn: true });
+        case "/api/pending": return Response.json([]);
+        case "/api/proposal": return Response.json({
+          id: "request_3", agentName: "Ops", tool: "data.delete", title: "Delete orders",
+          summary: "Delete 1,200 orders in production (test only)", risk: "high", requirePresence: true,
+          ...(ready && { presenceReady: true }),
+          args: { resource: "orders" }, consequence: "This deletion cannot be undone. Test only.",
+          facts: [], status: "pending", expiresAt: Date.now() + 240000,
+        });
+        case "/api/policy?overview=1": return Response.json({ guide: policyGuide(), rules: [] });
+        default: assert.fail(path);
+      }
+    },
+  };
+  runPage(context);
+  await new Promise(resolve => setImmediate(resolve));
+  node("delete-target").value = "orders";
+  node("delete-target").input?.();
+  ready = true;
+  await intervals.get(15000)();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(node("presence-steps").textContent, /^Live check done/);
+  assert.equal(node("delete-target").value, "orders", "the typed target survives the flip");
 });

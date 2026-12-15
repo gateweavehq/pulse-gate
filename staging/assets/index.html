@@ -105,14 +105,14 @@
           <details id="arguments"><summary>Details</summary><p id="summary" tabindex="-1"></p><pre id="details"></pre></details>
           <div id="hold-message" role="status" aria-live="polite"></div>
           <button id="type-instead" type="button" aria-controls="typed-confirm" aria-expanded="false" hidden>Can't hold? Type the amount instead</button>
+          <div id="presence-panel" role="status" aria-live="polite" hidden>
+            <p id="presence-steps"></p>
+          </div>
           <div id="typed-confirm" hidden>
             <label id="approval-label" for="approval-value">Type the amount to confirm</label>
             <input id="approval-value" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="approval-hint">
             <div id="approval-hint" role="status"></div>
             <button id="typed-approve" class="approve" type="button" disabled>Approve</button>
-          </div>
-          <div id="presence-panel" role="status" aria-live="polite" hidden>
-            <p id="presence-steps"></p>
           </div>
         </div>
         <div class="action-bar">

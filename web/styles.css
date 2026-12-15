@@ -112,6 +112,14 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
     --tint: #324334; --border: #485148; --accent: #a3e7b9; --badge: #564529; --badge-ink: #ffe9bf; --focus: #9ac9ff;
   }
 }
+#presence-panel {
+  border: 2px solid var(--focus, currentColor);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  margin-block: 0.75rem;
+}
+#presence-steps { margin: 0; font-weight: 600; }
+
 .approve-app :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .approve-app button, .approve-app input, .approve-app summary {
   min-height: 48px; min-width: 48px; border-radius: 13px; border-color: var(--border);

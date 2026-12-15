@@ -221,6 +221,20 @@ test("presence handoff focuses the window and notifies once per proposal", () =>
   win.onfocus();
   assert.deepEqual(events.at(-1), "flash:false");
 
+  // Clicking the toast brings the companion forward again without a new notification.
+  const clicks = [];
+  events.length = 0;
+  const factory2 = init => {
+    const note = { listeners: {}, on(event, listener) { this.listeners[event] = listener; }, show() { events.push("notify"); } };
+    clicks.push(note);
+    return note;
+  };
+  const clickable = presenceHandoff(win, factory2, "win32");
+  clickable({ id: "live-9", summary: "Deploy production", requirePresence: true });
+  events.length = 0;
+  clicks[0].listeners.click();
+  assert.deepEqual(events, ["show", "focus"], "the click shows and focuses the window");
+
   // The same proposal never steals focus again, a second one does.
   events.length = 0;
   handoff({ id: "live-1", summary: "Send €120 to vendor@example.com", requirePresence: true });
@@ -234,6 +248,23 @@ test("presence handoff focuses the window and notifies once per proposal", () =>
   const mac = presenceHandoff(win, () => ({ show() { events.push("notify"); } }), "darwin");
   mac({ id: "live-3", summary: "Grant access", requirePresence: true });
   assert.equal(events.includes("flash:true"), false);
+});
+
+test("a startup batch of waiting live checks raises one handoff, not a burst", async t => {
+  t.mock.method(globalThis, "WebSocket", function () { throw Error("offline"); });
+  const origin = "https://staging.test";
+  const items = [0, 1, 2].map(index => {
+    const id = crypto.randomUUID();
+    return { id, tool: "data.delete", digest: "a".repeat(64), expiresAt: Date.now() + 300000, summary: "Delete " + index, requirePresence: true,
+      approvalUrl: origin + "/#approve=" + id };
+  });
+  t.mock.method(globalThis, "fetch", async () => Response.json(items));
+  const proposals = [];
+  const client = stagingClient(origin, "test", async () => {}, () => {}, proposal => proposals.push(proposal.id));
+  t.after(client.stop);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(proposals.length, 1, "one handoff for the whole batch");
 });
 
 test("the staging client announces each new pending proposal once", async t => {

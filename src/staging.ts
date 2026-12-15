@@ -38,9 +38,14 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
   let cached: StagingProposal[] = [];
   const announced = new Set<string>();
   function announceNew() {
+    // A cold start can surface several waiting checks at once; one handoff per sync
+    // round is enough to bring the companion forward, and the rest stay quiet.
+    let handed = false;
     for (const proposal of cached) {
       if (announced.has(proposal.id)) continue;
       announced.add(proposal.id);
+      if (handed || !proposal.requirePresence) continue;
+      handed = true;
       onProposal(proposal);
     }
   }

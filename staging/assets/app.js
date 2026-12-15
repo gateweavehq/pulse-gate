@@ -211,6 +211,12 @@ async function api(endpoint, body) {
   if (offline) throw new Error("Offline, cannot approve.");
   if (!response.ok) {
     if (["approval_unavailable", "presence_expired", "presence_required"].includes(result.error)) proposal = undefined;
+    if (["presence_expired", "presence_required"].includes(result.error) && reviewed?.status === "pending") {
+      // The server is the authority on the window: a check that ran out between two polls
+      // must flip the panel now, not whenever the next poll happens to land.
+      reviewed = { ...reviewed, presenceReady: false, presenceExpired: result.error === "presence_expired" };
+      updateControls();
+    }
     if (result.error === "receipt_refused" || result.error === "receipt_expired") token = undefined;
     if (result.error === "unauthorized") {
       signedIn = false;
@@ -249,7 +255,12 @@ function syncPresence() {
   const state = proposalId ? presenceState(reviewed) : undefined;
   const panel = byId("presence-panel");
   panel.hidden = !state;
-  if (!state) return;
+  if (!state) {
+    // A hidden element is still read as the description, so both go.
+    byId("approve").removeAttribute("aria-describedby");
+    byId("presence-steps").textContent = "";
+    return;
+  }
   const text = presenceText[state];
   if (byId("presence-steps").textContent !== text) byId("presence-steps").textContent = text;
   byId("approve").setAttribute("aria-describedby", "presence-steps");
@@ -953,11 +964,27 @@ async function openPending() {
   updateControls();
   if (polling) return;
   polling = true;
+  const reviewing = () => signedIn && !busy && !offline && !document.hidden && tab === "requests"
+    && !byId("review").hidden && proposalId && reviewed?.status === "pending";
   setInterval(() => {
     if (!signedIn || busy || offline || document.hidden || tab !== "requests") return;
     if (byId("review").hidden) return refreshPending();
-    if (proposalId && reviewed?.status === "pending") return pollReview();
+    if (reviewing()) return pollReview();
   }, 15000);
+  // The computer-to-phone handoff cannot wait a quarter minute: while the check is
+  // outstanding the page asks every few seconds, and it asks again the moment the
+  // approver comes back to the tab.
+  setInterval(() => {
+    if (!reviewing()) return;
+    const state = presenceState(reviewed);
+    if (state === "needed" || state === "expired") return pollReview();
+  }, 3000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && reviewing()) void pollReview();
+  });
+  window.addEventListener("focus", () => {
+    if (reviewing()) void pollReview();
+  });
 }
 
 // Guard native button activation even when a drag ends inside its starting target.
@@ -1123,6 +1150,12 @@ function reviewReason({ tool, args, requirePresence, maxPayment, automaticLimit 
   return requirePresence ? "This action requires a live check" : "No automatic approval applied to this request";
 }
 
+function consequenceText(item) {
+  return (irreversible.has(item.tool) ? "This cannot be undone. " : "") +
+    (item.consequence || "").replace("This deletion cannot be undone. ", "") +
+    (item.waitingFor ? " " + accountHint : item.requirePresence && !item.presenceReady ? " A live check on your computer comes first." : "");
+}
+
 function reviewAction(item) {
   const amount = item.args?.amountMinor;
   const deletion = item.tool === "data.delete";
@@ -1133,9 +1166,7 @@ function reviewAction(item) {
   byId("reason").hidden = false;
   byId("reason").textContent = item.reason ? "Reason: " + item.reason : "The agent gave no reason.";
   byId("why").textContent = reviewReason(item);
-  byId("consequences").textContent = (irreversible.has(item.tool) ? "This cannot be undone. " : "") +
-    (item.consequence || "").replace("This deletion cannot be undone. ", "") +
-    (item.waitingFor ? " " + accountHint : item.requirePresence && !item.presenceReady ? " A live check on your computer comes first." : "");
+  byId("consequences").textContent = consequenceText(item);
   byId("delete-confirm").hidden = !deletion;
   byId("delete-target").value = "";
   byId("delete-label").textContent = deletion ? "Type " + item.args?.resource + " to confirm deletion" : "";
@@ -1191,7 +1222,9 @@ async function pollReview() {
   if (result.status === "pending") {
     if (result.presenceReady !== current.presenceReady || result.presenceExpired !== current.presenceExpired || Boolean(result.waitingFor) !== Boolean(current.waitingFor)) {
       reviewed = { ...current, presenceReady: result.presenceReady, presenceExpired: result.presenceExpired, waitingFor: result.waitingFor };
-      reviewAction(reviewed);
+      // Only the guidance line and the controls follow the flip: re-rendering the review
+      // would wipe a half-typed deletion target or an armed hold.
+      byId("consequences").textContent = consequenceText(reviewed);
       updateControls();
     }
     return;
