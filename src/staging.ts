@@ -44,7 +44,10 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       method: "POST", redirect: "error", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(8000)]),
       headers: { authorization: "Bearer " + key, "content-type": "application/json" }, body: JSON.stringify(body),
     });
-    if (route === "presence/start" && response.status === 429) return { limited: true };
+    if (route === "presence/start" && response.status === 429) {
+      const body = await response.json().catch(() => null);
+      return { limited: body?.error === "nonce_limit" };
+    }
     if (!response.ok) throw new Error("Staging request unavailable");
     return response.json();
   }

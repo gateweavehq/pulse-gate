@@ -27,5 +27,8 @@ fs.cpSync(path.join(root, "staging/assets"), staging, { recursive: true });
 
 // Bundle the same consent copy into the existing offline shell script.
 const { consentText } = require("../shared/consent.cjs");
+const gesture = fs.readFileSync(path.join(root, "shared/hold.js"), "utf8");
+const example = path.join(site, "example.js");
+fs.writeFileSync(example, gesture + fs.readFileSync(example, "utf8"));
 const app = path.join(staging, "app.js");
-fs.writeFileSync(app, `const consentText = ${JSON.stringify(consentText)};\n` + fs.readFileSync(app, "utf8"));
+fs.writeFileSync(app, `const consentText = ${JSON.stringify(consentText)};\n` + gesture + fs.readFileSync(app, "utf8"));

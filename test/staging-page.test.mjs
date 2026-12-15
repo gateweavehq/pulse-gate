@@ -42,8 +42,21 @@ function runPage(context) {
   node("sheet").showModal = function() { this.open = true; };
   node("sheet").close = function() { this.open = false; };
   node("skeleton").hidden = false;
+  document.addEventListener ??= () => {};
+  document.createElement ??= domElement;
+  window.clearInterval = () => {};
+  for (const id of ["approve", "status", "invite-visibility", "sheet-status"]) {
+    node(id).setAttribute ??= domElement().setAttribute;
+  }
   context.consentText = consentText;
+  vm.runInNewContext(readFileSync("shared/hold.js", "utf8"), context);
   vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
+}
+
+function holdApprove(context, node) {
+  node("approve").keydown({ type: "keydown", key: " ", preventDefault() {} });
+  assert.equal(context.window.timer.delay, 1500);
+  return context.window.timer.callback();
 }
 
 function domElement() {
@@ -114,7 +127,8 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
     assert.equal(node("reason").textContent, "Reason: Pay invoice 34");
     assert.match(node("expiry").textContent, /Expires in/);
     assert.equal(node("redeem").hidden, true);
-    await node(decision).click(event);
+    if (requirePresence) await holdApprove(context, node);
+    else await node(decision).click(event);
     assert.deepEqual(routes, ["pending", "proposal", "approval/start", "approval/" + (decision === "approve" ? "finish" : "reject"), "pending"]);
     assert.equal(context.location.hash, "#requests");
     assert.equal(node("review").hidden, true);
@@ -164,7 +178,7 @@ for (const expired of [false, true]) {
         if (route === "approval/finish") return Response.json({ token: "example-receipt" });
         assert.equal(route, "redeem");
         assert.deepEqual(body, { token: "example-receipt" });
-        return expired ? Response.json({ error: "receipt_refused" }, { status: 409 }) : Response.json({ simulated: true });
+        return expired ? Response.json({ error: "receipt_expired" }, { status: 409 }) : Response.json({ simulated: true });
       },
     };
     runPage(context);
@@ -173,15 +187,19 @@ for (const expired of [false, true]) {
     assert.equal(node("access").hidden, true);
     assert.equal(node("account").hidden, false);
     assert.equal(node("enrollment").hidden, false);
-    await node("enroll").click(event);
+    await node("enrollment").submit(event);
     assert.deepEqual(routes, ["enroll/start", "enroll/finish", "pending"]);
     await node("practice").click(event);
     assert.equal(node("review").hidden, false);
     assert.equal(node("requester").textContent, "Practice request (not from an agent)");
-    await node("approve").click(event);
+    await holdApprove(context, node);
     assert.equal(node("redeem").hidden, false);
+    assert.equal(node("approve").hidden, true);
+    assert.equal(node("reject").hidden, true);
+    await node("reject").click(event);
     await node("redeem").click(event);
-    assert.match(node("status").textContent, expired ? /expired/ : /ran in simulation/);
+    assert.match(node("status").textContent, expired ? /^This receipt expired$/ : /ran in simulation/);
+    assert.equal(node("status").role, expired ? "alert" : "status");
     assert.equal(node("redeem").hidden, true);
     assert.equal(node("again").hidden, false);
     assert.deepEqual(stored, [["pulsegate.staging.credential", "credential"]]);
@@ -450,6 +468,8 @@ for (const mode of ["unavailable", "refused", "clipboard-blocked", "legacy", "ex
     const canonical = "https://pulse.example.test/#approve=" + id;
     assert.equal(node("approval-recovery-url").value, canonical);
     assert.equal(node("approve").disabled, mode === "expired-session");
+    assert.equal(node("retry-passkey").hidden, false);
+    assert.equal(node("status").role, "alert");
     const expected = mode === "legacy" ? ["session", "proposal"] : ["session", "pending", "proposal"];
     if (mode !== "unavailable") expected.push("approval/start");
     if (mode !== "unavailable" && mode !== "legacy") expected.push("approval/abandon");
@@ -603,7 +623,7 @@ async function installedPage({ count = 0, waiting = true, badges = true } = {}) 
   };
   runPage(context);
   await new Promise(resolve => setImmediate(resolve));
-  return { node, routes, badgeCalls, worker, registration, messages, serviceWorker, location, prompt };
+  return { node, routes, badgeCalls, worker, registration, messages, serviceWorker, location, prompt, window: context.window };
 }
 
 const clickEvent = { preventDefault() {} };
@@ -643,9 +663,9 @@ test("Reload asks an already waiting or newly installed worker to activate", asy
 });
 
 test("controllerchange defers reload until approval finishes", async () => {
-  const { node, serviceWorker, prompt, location, routes } = await installedPage();
+  const { node, serviceWorker, prompt, location, routes, window } = await installedPage();
   await node("practice").click(clickEvent);
-  const approval = node("approve").click(clickEvent);
+  const approval = holdApprove({ window }, node);
   serviceWorker.controllerchange();
   assert.equal(location.reloads, 0);
   prompt.resolve({ toJSON: () => ({}) });
@@ -841,7 +861,7 @@ async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {})
 test("hash tabs, direct approval and browser back to Requests", async () => {
   const { node, context } = await mobilePage("#approve=request_3");
   assert.equal(node("review").hidden, false);
-  assert.equal(node("title").textContent, "Delete data");
+  assert.equal(node("title").textContent, "Delete 1,200 orders in production");
   await context.history.back();
   assert.equal(context.location.hash, "#requests");
   assert.equal(node("review").hidden, true);
@@ -1010,11 +1030,96 @@ test("Rules usage meters show daily values and turn amber only above 80%", async
   assert.equal(rows[1].children[1].textContent, "Off: asks you every time");
 });
 
-test("live check guidance names only the waiting account on a mismatch", async () => {
+test("live check guidance never names another account on a mismatch", async () => {
   for (const waitingFor of [undefined, "Alex <img>"]) {
-    const { node } = await mobilePage("#approve=request_3", policyGuide(), { requirePresence: true, waitingFor, consequence: "Review." });
+    const { node } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true, waitingFor, consequence: "Review." });
     assert.equal(node("consequences").textContent, waitingFor
-      ? "Review. This approval is waiting for Alex <img>. Sign in as that account, or complete the live check on a computer linked to your account."
+      ? "Review. This approval is waiting for the account linked to the companion computer."
       : "Review. Complete a live check in your linked companion before approving.");
   }
+});
+
+test("one review orders payment, words, recipient, agent, reason, rule and consequence", async () => {
+  const html = readFileSync("staging/assets/index.html", "utf8").split('id="review"')[1].split("</section>")[0];
+  let last = -1;
+  for (const id of ["title", "amount-words", "facts", "first-payment", "requester", "reason", "why", "consequences", "approve"]) {
+    const index = html.indexOf('id="' + id + '"');
+    assert.ok(index > last, id);
+    last = index;
+  }
+  const { node } = await mobilePage("#approve=request_0", policyGuide(), {
+    summary: "Send €4,900.00 to bookings@cathotel.example (test only)", firstPayment: true,
+    args: { amountMinor: 490000, recipient: "bookings@cathotel.example" }, reason: "Boarding fee",
+  });
+  assert.equal(node("title").textContent, "Send €4,900.00 to bookings@cathotel.example");
+  assert.equal(node("amount-words").textContent, "four thousand nine hundred euros");
+  assert.equal(node("first-payment").hidden, false);
+  assert.equal(node("requester").textContent, "Agent: <img>");
+  assert.equal(node("reason").textContent, "Reason: Boarding fee");
+  assert.equal(node("why").textContent, "Over your €100 automatic limit");
+  const repeat = await mobilePage("#approve=request_0", policyGuide(), { firstPayment: false, args: { amountMinor: 101 } });
+  assert.equal(repeat.node("amount-words").textContent, "one euro and one cent");
+  assert.equal(repeat.node("first-payment").hidden, true);
+});
+
+test("deletion needs an exact target and a continuous hold, with a reduced-motion countdown", async () => {
+  const { node, context, calls } = await mobilePage("#approve=request_3", policyGuide(), {
+    args: { resource: "orders" }, consequence: "This deletion cannot be undone. Test only.",
+  });
+  const button = node("approve");
+  assert.match(button.className, /destructive/);
+  assert.match(button["aria-label"], /1.5 seconds.*Space or Enter/);
+  assert.equal(node("why").textContent, "Deleting data always asks you");
+  assert.equal(node("consequences").textContent, "This cannot be undone. Test only.");
+  assert.equal(button.disabled, true);
+  for (const value of ["Orders", "orders ", "orders"]) {
+    node("delete-target").value = value;
+    node("delete-target").input();
+    assert.equal(button.disabled, value !== "orders");
+  }
+  const count = calls.length;
+  button.click(clickEvent);
+  button.pointerdown({ type: "pointerdown", button: 0 });
+  assert.equal(button["data-holding"], "true");
+  assert.equal(context.window.timer.delay, 1500);
+  button.pointerup();
+  context.window.timer.callback();
+  assert.equal(calls.length, count);
+  context.window.matchMedia = () => ({ matches: true });
+  context.window.setInterval = fn => { context.tick = fn; };
+  button.keydown({ type: "keydown", key: "Enter", preventDefault() {} });
+  assert.equal(button.textContent, "Hold 1.5 s");
+  context.tick();
+  assert.equal(button.textContent, "Hold 1.0 s");
+  button.keyup();
+  context.window.timer.callback();
+  assert.equal(calls.length, count);
+  context.fetch = async path => {
+    calls.push([path]);
+    return Response.json({ error: "presence_required" }, { status: 409 });
+  };
+  button.pointerdown({ type: "pointerdown", button: 0, preventDefault() {} });
+  await context.window.timer.callback();
+  assert.equal(calls.at(-1)[0], "/api/approval/start");
+  assert.equal(calls.length, count + 1);
+});
+
+test("invite form supports Enter, visibility, edit recovery and a clear request path", async () => {
+  const html = readFileSync("staging/assets/index.html", "utf8");
+  assert.match(html, /<form id="enrollment".*id="invite" type="password".*id="enroll" type="submit".*<\/form>/s);
+  assert.match(html, /Request an invite.*staging administrator.*Join with invite/s);
+  const { node } = await mobilePage();
+  const input = node("invite");
+  input.type = "password";
+  for (const type of ["text", "password"]) {
+    node("invite-visibility").click();
+    assert.equal(input.type, type);
+  }
+  input.value = "";
+  await node("enrollment").submit(clickEvent);
+  assert.equal(node("status").role, "alert");
+  assert.match(node("status").textContent, /Enter an invite/);
+  input.value = "new";
+  input.input();
+  assert.equal(node("status").textContent, "");
 });

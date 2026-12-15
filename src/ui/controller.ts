@@ -66,6 +66,9 @@ export class Controller {
   private capAt = Infinity;
   private sdkStarted = 0;
   private preflight = false;
+  private previewTimer?: ReturnType<typeof setTimeout>;
+  private captures: number[] = [];
+  private forwardAfter = -Infinity;
   private previewSource?: RealSignal;
   private debug = false;
   private eyeTimer?: ReturnType<typeof setTimeout>;
@@ -149,7 +152,7 @@ export class Controller {
         frames = 0;
       } else frames++;
       const elapsed = metadata && mediaStart !== undefined ? (metadata.mediaTime - mediaStart) * 1000 : now - since;
-      if (elapsed >= 1000) {
+      if (elapsed >= 1000 && !this.captures.length) {
         this.update({ fps: Math.round(100_000 * frames / elapsed) / 100 });
         this.checkPreflight();
         if (this.state.dim && this.session) this.pauseForLight(this.state.code, Date.now());
@@ -171,6 +174,12 @@ export class Controller {
   }
   private failCheck(notice: string, previewOnly = false) {
     this.finish(notice, previewOnly ? "live" : "off");
+    if (previewOnly) {
+      this.previewTimer = setTimeout(() => {
+        this.releasePreview();
+        this.update({ previewOnly: false, notice: "Camera turned off. Press Start check to try again." });
+      }, 45_000);
+    }
     this.update({ phase: "idle", challenge: null, remaining: 0, dim: false, notice, previewOnly, error: true, timedOut: true });
   }
   private beginPreflight() {
@@ -189,7 +198,7 @@ export class Controller {
     this.update({ budget: remaining, remaining });
   }
   private checkPreflight() {
-    if (!this.preflight || this.state.code !== 0 || this.state.landmarks?.length === 0 || (this.state.fps ?? 0) < 24) return;
+    if (!this.preflight || this.state.code !== 0 || !this.state.landmarks?.length || (this.state.fps ?? 0) < 24) return;
     if (Date.now() >= this.endsAt) return this.expireMeasurement();
     this.preflight = false;
     if (!this.proposal?.requirePresence) return this.beginCountdown();
@@ -200,7 +209,10 @@ export class Controller {
     try {
       const result = await this.sources.presence!.startPresence(id);
       if ("limited" in result) {
-        if (this.session === session) this.failCheck("Too many live checks. Wait two minutes, then try again.");
+        if (this.session === session) {
+          this.failCheck(result.limited ? "Too many live checks. Wait two minutes, then try again."
+            : "PulseGate is busy. Try again in a moment.");
+        }
         return;
       }
       if (this.session !== session) return this.abandon(id, result.nonce, []);
@@ -220,8 +232,13 @@ export class Controller {
   private expireMeasurement = () => {
     if (Date.now() >= this.capAt) return this.failCheck(tooLong);
     if (this.preflight) {
-      const low = this.state.code === 11 || (this.state.fps ?? 0) < 24;
-      return this.failCheck(low ? dark : "Center your face in the frame.", low && !!this.state.stream);
+      const { code, fps, stream, landmarks } = this.state;
+      if (!landmarks?.length || code === 1) return this.failCheck("Can't see a face. Center your face in the frame.");
+      if (code === 5) return this.failCheck(dark, !!stream);
+      if (code === 11 || (fps ?? 0) < 24) {
+        return this.failCheck(`The camera is sending too few frames (${Math.round(fps ?? 0)} fps). Turn on a light facing you, or close other apps that use the camera.`, !!stream);
+      }
+      return this.failCheck("Center your face in the frame.");
     }
     if (this.state.dim) return this.failCheck(dimHint);
     if (this.state.challenge) return this.timeoutStep();
@@ -239,6 +256,7 @@ export class Controller {
       notice: "Live check expired. Start a new check." });
   };
   releasePreview = () => {
+    clearTimeout(this.previewTimer);
     this.previewSource?.stop();
     this.previewSource = undefined;
     this.detachPreview?.();
@@ -418,7 +436,18 @@ export class Controller {
     if (code !== null && code !== this.state.code) this.log(`${s.validation}: ${HINTS[code] ?? code}`);
     this.recording?.sample(s);
     const stableAt = s.freshPulse ? (s.pulseStable === false ? null : now - this.started) : this.state.stableAt;
-    this.update({ stableAt, code, fps: s.fps ?? this.state.fps,
+    const stamp = s.landmarkTimestamp;
+    let fps = s.fps ?? this.state.fps;
+    // SDK capture times are microseconds. Count distinct frames, even in a batched packet.
+    if (s.fps === undefined && stamp !== undefined && Number.isSafeInteger(stamp) &&
+        stamp > (this.captures.at(-1) ?? -Infinity)) {
+      this.captures.push(stamp);
+      while (this.captures.length > 2 && stamp - this.captures[1] >= 1_000_000) this.captures.shift();
+      const span = stamp - this.captures[0];
+      fps = span >= 1_000_000 ? Math.round(100_000_000 * (this.captures.length - 1) / span) / 100 : null;
+    }
+    if (code === 17) this.forwardAfter = now + 500;
+    this.update({ stableAt, code, fps,
       status: s.status ?? this.state.status, landmarks: s.landmarks, lastData: now - this.started });
     if (this.state.real && this.firstGood === undefined) {
       if (code !== null) this.beginPreflight();
@@ -448,7 +477,6 @@ export class Controller {
       if (now - this.pulseSince >= 2000) this.pulseReady = true;
     }
     if (this.state.challenge && now - this.started - this.state.promptedAt >= STEP_MS) return this.timeoutStep();
-    const stamp = s.landmarkTimestamp;
     if (eyeStep && code !== 0) this.eyes.gap();
     if (this.state.real && s.landmarks && stamp !== undefined && Number.isSafeInteger(stamp) && stamp > this.lastMesh) {
       this.lastMesh = stamp;
@@ -478,7 +506,7 @@ export class Controller {
           }
         }
         if (this.eyes.reopened) return this.completeStep(this.eyes.reactionMs!);
-      } else if ((this.state.countdown || turn) && pair) this.eyes.calibrate(pair, faceHeight(s));
+      } else if ((this.state.countdown || turn) && pair && now >= this.forwardAfter) this.eyes.calibrate(pair, faceHeight(s));
       if (detector && (code === 0 || turnGrace)) {
         switch (detector.observe(s, stamp / 1000, packetEnd)) {
           case "invalid": return this.failCheck("Wait for the tone, then turn when prompted. Start a new check.");
@@ -506,6 +534,8 @@ export class Controller {
     this.closure = new ClosureTracker();
     this.eyes = new EyeStep();
     this.lastMesh = -Infinity;
+    this.captures = [];
+    this.forwardAfter = -Infinity;
     this.latestFrame = {};
     this.capAt = Infinity;
     this.dimSince = undefined;
@@ -529,7 +559,7 @@ export class Controller {
       if (this.session !== session) return;
       if (detail === "virtual-camera") return this.failCheck("This camera looks like a virtual camera. Use your computer's built-in or USB camera.");
       if (this.state.dim) return this.failCheck(dimHint);
-      if (this.preflight && (this.state.code === 11 || (this.state.fps ?? 24) < 24)) return this.expireMeasurement();
+      if (this.preflight && (this.state.code === 5 || this.state.code === 11 || (this.state.fps ?? 24) < 24)) return this.expireMeasurement();
       this.finish("Measurement unavailable");
       this.update({ phase: "idle", real: false, unavailable: true, error: true,
         notice: this.proposal?.requirePresence ? "Camera unavailable. Try again or dismiss this request."

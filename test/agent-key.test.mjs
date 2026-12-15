@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { linkCompanion } from "../scripts/link-companion.mjs";
+import { execute, linkCompanion } from "../scripts/link-companion.mjs";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
 
 test("key parser validates base32 ids and canonical 32-byte secrets", () => {
@@ -114,4 +114,17 @@ test("link companion verifies remote upsert and refuses ambiguous approver names
   assert.throws(() => link("companion", "Lee"), /agent, found 2/);
   assert.throws(() => link("unknown", "Lee"), /agent, found 0/);
   assert.equal(db.prepare("SELECT approver_id FROM staging_companions").get().approver_id, "second");
+});
+
+test("Windows Wrangler preserves SQL and config boundaries", () => {
+  const args = ["--config", "C:\\My Path\\config.toml", "--command", "SELECT\n  CAST(X'27' AS TEXT)"];
+  execute(args, "win32", (command, argv, options) => {
+    assert.equal(command, "wrangler");
+    assert.equal(options.shell, true);
+    assert.deepEqual(argv, ['"--config"', '"C:\\My Path\\config.toml"', '"--command"', '"SELECT CAST(X\'27\' AS TEXT)"']);
+    return '[{"success":true,"results":[]}]';
+  });
+  for (const path of ['x"&echo bad', "%PATH%", "bad\npath"]) {
+    assert.throws(() => execute(["--config", path, "--command", "SELECT 1"], "win32"), /Unsafe/);
+  }
 });

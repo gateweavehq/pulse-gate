@@ -1,3 +1,4 @@
+import { notFound } from "./not-found.js";
 import { withSentry } from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
@@ -265,8 +266,11 @@ async function redeem(env: Env, token: string, digest: string, tier: "practice" 
   const { kty, crv, x } = JSON.parse(env.STAGING_SIGNING_JWK) as JWK;
   const publicKey = await importJWK({ kty, crv, x } as JWK, "Ed25519");
   if (publicKey instanceof Uint8Array || publicKey.type !== "public") return json({ error: "staging_unavailable" }, 503);
+  let expired = false;
   const used = await redeemSignedApproval(env.DB, token, { audience, actionHash: digest,
-    practice: tier === "practice", requirePresence: tier === "presence" }, { issuer: env.STAGING_ORIGIN, keyId: signingKeyId, publicKey });
+    practice: tier === "practice", requirePresence: tier === "presence" }, { issuer: env.STAGING_ORIGIN, keyId: signingKeyId, publicKey },
+    Date.now, () => { expired = true; });
+  if (expired) return json({ error: "receipt_expired" }, 409);
   return used ? json({ simulated: true }) : json({ error: "receipt_refused" }, 409);
 }
 
@@ -407,15 +411,27 @@ async function history(db: Env["DB"]) {
   }));
 }
 
+async function paymentReview(db: Env["DB"], p: Proposal, owner?: string) {
+  if (!owner || p.status !== "pending" || p.tool !== "payments.send") return {};
+  const { recipient } = JSON.parse(p.args_json);
+  // Receipt ownership includes both passkey and policy approvals, even after expiry.
+  const paid = await db.prepare(`SELECT 1 FROM approval_receipts r
+    JOIN staging_proposals p ON p.challenge_id = r.challenge_id
+    WHERE r.approver_id = ? AND p.tool = 'payments.send'
+      AND p.status IN ('approved', 'redeemed') AND json_extract(p.args_json, '$.recipient') = ?
+    LIMIT 1`).bind(owner, recipient).first();
+  return { firstPayment: !paid };
+}
+
 async function waitingFor(db: Env["DB"], p: Proposal, owner?: string) {
   if (!owner || !p.require_presence || p.status !== "pending") return {};
-  const row = await db.prepare(`SELECT a.name, r.approver_id = ? AS mine FROM current_presence r
+  const row = await db.prepare(`SELECT r.approver_id = ? AS mine FROM current_presence r
     JOIN staging_approvers a ON a.id = r.approver_id AND a.revoked_at IS NULL
     WHERE r.proposal_id = ? AND r.action_hash = ? AND r.expires_at > ?
       AND r.used_at IS NOT NULL AND r.result_hash IS NOT NULL
     ORDER BY mine DESC, r.used_at DESC, r.id DESC LIMIT 1`)
-    .bind(owner, p.id, p.action_hash, Date.now()).first<{ name: string; mine: number }>();
-  return row && !row.mine ? { waitingFor: row.name } : {};
+    .bind(owner, p.id, p.action_hash, Date.now()).first<{ mine: number }>();
+  return row && !row.mine ? { waitingFor: true } : {};
 }
 
 async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdentity, route: string, body: Record<string, unknown>, pagePath: string, storedAction = false) {
@@ -548,7 +564,7 @@ const handler = {
         }
         return await serveMcp(request, agent.id, (route, body) => agentOperation(env, ctx, agent, route, body, pagePath, true), !!env.SENTRY_DSN?.trim());
       }
-      if (!url.pathname.startsWith("/api/")) return json({ error: "not_found" }, 404);
+      if (!url.pathname.startsWith("/api/")) return notFound(request);
       if (request.method === "GET" && url.pathname === "/api/push/key" && url.origin === env.STAGING_ORIGIN) {
         try {
           return json({ publicKey: await publicKey(JSON.parse(env.STAGING_VAPID_PRIVATE_JWK ?? "")) });
@@ -632,7 +648,8 @@ const handler = {
           await expireProposal(env, p);
           const view = presentation(p);
           if (!view) return unavailable();
-          return json({ status: p.status, expiresAt: p.expires_at, ...view, ...await waitingFor(db, p, session?.id), tool: p.tool, args: JSON.parse(p.args_json),
+          return json({ status: p.status, expiresAt: p.expires_at, ...view, ...await paymentReview(db, p, session?.id),
+            ...await waitingFor(db, p, session?.id), tool: p.tool, args: JSON.parse(p.args_json),
             ...(p.status === "approved" && { receiptExpiresAt: p.receiptExpiresAt }) });
         }
         case "/api/pending": {

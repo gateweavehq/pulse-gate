@@ -362,6 +362,7 @@ test("verified destroys the SDK and stops its input track before preview detach"
   const video = { play: async () => {} };
   preview(ui, 30, video);
   events.emit("validationStatus", 0);
+  sdkPreflight(t, events);
   continuousPulse(t, s => events.emit("metrics", metrics(s)));
   assert.equal(ui.snapshot().phase, "verified");
   assert.equal(track.stop.mock.callCount(), 1);
@@ -491,6 +492,14 @@ test("recording appends chunks in order and continues after a rejected chunk", a
   await flush();
 });
 
+// Provide one second of distinct SDK captures before countdown calibration.
+function sdkPreflight(t, events) {
+  t.mock.timers.tick(1000);
+  events.emit("metrics", { face: { landmarks: Array.from({ length: 26 }, (_, i) => ({
+    timestamp: i * 40000, value: [{ x: 1, y: 1 }],
+  })) } });
+}
+
 function metrics(s) {
   return { cardio: { pulseRate: s.pulseBpm ? [{ value: s.pulseBpm, timestamp: s.ts * 1000 }] : [] },
     face: { blinking: s.blinking, landmarks: [{ timestamp: Date.now() * 1000, value: s.landmarks.map(([x, y]) => ({ x, y })) }] } };
@@ -534,6 +543,7 @@ test("one pulse followed by validation and status for three seconds cannot verif
   const s = cameraSession(t);
   await s.open();
   s.code(0);
+  sdkPreflight(t, s.events);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
   assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse();
@@ -551,6 +561,7 @@ test("the same pulse measurement repeated in later packets cannot verify", async
   const s = cameraSession(t);
   await s.open();
   s.code(0);
+  sdkPreflight(t, s.events);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
   assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse(1_000_000);
@@ -563,6 +574,7 @@ test("a pulse measurement without a timestamp is not counted as fresh", async t 
   const s = cameraSession(t);
   await s.open();
   s.code(0);
+  sdkPreflight(t, s.events);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
   assert.equal(s.ui.snapshot().completed.length, 3);
   for (let i = 0; i < 10; i++) { s.events.emit("metrics", { cardio: { pulseRate: [{ value: 72 }] } }); t.mock.timers.tick(300); s.code(0); }
@@ -574,6 +586,7 @@ test("losing the face restarts the two seconds of fresh pulse", async t => {
   const s = cameraSession(t);
   await s.open();
   s.code(0);
+  sdkPreflight(t, s.events);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
   assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse();
@@ -595,6 +608,7 @@ test("two seconds without pulse resets the lock despite good validation", async 
   const s = cameraSession(t);
   await s.open();
   s.code(0);
+  sdkPreflight(t, s.events);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
   assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse();
@@ -702,9 +716,10 @@ test("SDK packets with a held closure and reopening pass with attention ok", asy
   await s.open();
   t.after(s.ui.close);
   s.code(0);
+  sdkPreflight(t, s.events);
   const batch = metrics({ ...sample(null), landmarks: mesh() });
   const points = batch.face.landmarks[0].value;
-  batch.face.landmarks = Array.from({ length: 10 }, (_, i) => ({ timestamp: 1000 + i * 33000, value: points }));
+  batch.face.landmarks = Array.from({ length: 10 }, (_, i) => ({ timestamp: 1001000 + i * 33000, value: points }));
   s.events.emit("metrics", batch);
   for (const n of [3, 2, 1]) {
     assert.equal(s.ui.snapshot().countdown, n);
@@ -716,7 +731,7 @@ test("SDK packets with a held closure and reopening pass with attention ok", asy
     const packet = metrics({ ...sample(72), landmarks: mesh(ms >= 550 && ms < 1700 ? .2 : 1, undefined, ms === 2550 ? .6 : ms === 3450 ? .4 : .5),
       blinking: [{ timestamp: { toString: () => String(Date.now() * 1000) }, stable: true,
         detected: ms >= 550 && ms < 1700 }] });
-    packet.face.landmarks[0].timestamp = (ms + 400) * 1000;
+    packet.face.landmarks[0].timestamp = (ms + 1400) * 1000;
     s.events.emit("metrics", packet);
     if (ms === 1350) assert.equal(s.ui.snapshot().openEyes, true);
     if (ms === 1700) assert.equal(s.ui.snapshot().challenge, "turn-left");
@@ -731,6 +746,7 @@ test("repeated SDK landmarks and status events cannot form a baseline", async t 
   await s.open();
   t.after(s.ui.close);
   s.code(0);
+  sdkPreflight(t, s.events);
   const packet = metrics({ ...sample(null), landmarks: mesh() });
   for (let i = 0; i < 30; i++) {
     s.events.emit("metrics", packet);
@@ -756,7 +772,8 @@ test("batched captures can earn a cue but cannot reopen before it sounds", async
     }));
     s.events.emit("metrics", { face: { landmarks } });
   }
-  batch(12, 0, () => 1);
+  sdkPreflight(t, s.events);
+  batch(12, 1100, () => 1);
   t.mock.timers.tick(3000);
   batch(20, 3000, i => i < 18 ? .3 : 1);
   assert.equal(s.ui.snapshot().openEyes, false);

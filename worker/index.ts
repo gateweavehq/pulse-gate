@@ -1,3 +1,4 @@
+import { notFound } from "./not-found.js";
 const draftRoutes = new Set([
   "/challenge",
   "/verify",
@@ -11,6 +12,6 @@ export default {
     if (draftRoutes.has(pathname)) {
       return Response.json({ error: "approval_unavailable" }, { status: 503 });
     }
-    return Response.json({ error: "not_found" }, { status: 404 });
+    return notFound(request);
   },
 };

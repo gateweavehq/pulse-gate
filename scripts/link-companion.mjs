@@ -2,8 +2,16 @@ import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 
-function execute(args) {
-  const output = execFileSync("wrangler", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+export function execute(args, platform = process.platform, run = execFileSync) {
+  const shell = platform === "win32";
+  // Node joins shell arguments without quoting. Keep SQL and paths single
+  // arguments and reject cmd expansion, control characters and embedded quotes.
+  if (shell) args = args.map((arg, index) => {
+    const value = index === args.length - 1 ? arg.replace(/\s+/g, " ") : arg;
+    if (/["%!&|<>^\r\n]/.test(value)) throw Error("Unsafe Windows argument");
+    return '"' + value + '"';
+  });
+  const output = run("wrangler", args, { shell, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const [statement] = JSON.parse(output);
   if (!statement?.success || !Array.isArray(statement.results)) throw Error();
   return statement.results;

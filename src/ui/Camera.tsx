@@ -54,7 +54,7 @@ export function Camera({ state, controller }: { state: Snapshot; controller: Con
           <ellipse cx="200" cy="120" rx="62" ry="80" />
           <path d="M90 262 Q200 218 310 262" strokeDasharray="6 5" />
         </svg>
-        {wasReal && !(state.challenge && code === 0) && <span className="frame-label">{state.previewOnly ? "Turn on a light facing you." : code === null ? "Waiting for a clear view…" : HINTS[code] ?? `Validation code ${code}`}</span>}
+        {wasReal && !(state.challenge && code === 0) && <span className="frame-label">{state.previewOnly ? "Preview only" : code === null ? "Waiting for a clear view…" : HINTS[code] ?? `Validation code ${code}`}</span>}
       </div>
     </div></div>}
   </figure>;

@@ -368,6 +368,10 @@ test("a verified fixture approval issues one token and redeems once", async t =>
   const [header, payload, signature] = token.split(".");
   const tampered = (signature.startsWith("A") ? "B" : "A") + signature.slice(1);
   await refused(await redeem([header, payload, tampered].join(".")), 409, "receipt_refused");
+  const clock = t.mock.method(Date, "now", () => decodeJwt(token).exp * 1000);
+  await refused(await redeem(token), 409, "receipt_expired");
+  await refused(await redeem([header, payload, tampered].join(".")), 409, "receipt_refused");
+  clock.mock.restore();
   assert.deepEqual(await ok(await redeem(token)), { simulated: true });
   await refused(await redeem(token), 409, "receipt_refused");
 });
@@ -1707,7 +1711,7 @@ async function policyAccount(t) {
     assert.equal((await ok(await ctx.agent("status", { id }))).status, "pending");
   };
   const overview = () => ctx.request("policy?overview=1", { cookie, key: null, method: "GET" });
-  return { ...ctx, policy, overview, history, propose, pending };
+  return { ...ctx, policy, overview, history, propose, pending, cookie };
 }
 
 test("policy issues a distinguishable receipt without push, redeemable once and counted for 24 hours", async t => {
@@ -2114,11 +2118,13 @@ test("a second account cannot sign the first account's accepted presence", async
   const second = randomBytes(32).toString("base64url");
   sql.prepare("INSERT INTO approval_passkeys VALUES (?, ?, ?, 0, NULL, 'second')").run(second, second, credential.publicKey);
   assert.equal((await view(session)).waitingFor, undefined);
-  assert.equal((await view(value)).waitingFor, name);
+  const mismatch = await view(value);
+  assert.equal(JSON.stringify(mismatch).includes(name), false);
+  assert.equal(mismatch.waitingFor, true);
   const denied = await request("approval/start", { cookie: "__Host-pg_session=" + value, key: null,
     body: { proposalId: id, credentialId: second } });
   assert.equal(denied.status, 409);
-  assert.deepEqual(await denied.json(), { error: "presence_required", waitingFor: name });
+  assert.deepEqual(await denied.json(), { error: "presence_required", waitingFor: true });
   await ok(await start());
 });
 
@@ -2252,4 +2258,31 @@ test("a repeated action cannot complete a live check", async t => {
   const { submit, result } = await presenceAccount(t);
   result.challenge[0] = result.challenge[1];
   await refused(await submit(), 409, "presence_refused");
+});
+
+test("browser misses return an HTML 404 while API misses stay JSON", async t => {
+  const { env } = await setup(t);
+  const get = path => staging.fetch(new Request(origin + path, { headers: { Accept: "text/html" } }), env, {});
+  const page = await get("/missing");
+  assert.equal(page.status, 404);
+  assert.match(page.headers.get("content-type"), /text\/html/);
+  assert.match(await page.text(), /Page not found/);
+  assert.match((await get("/api/missing")).headers.get("content-type"), /json/);
+});
+
+test("first payment is scoped to the receipt owner and exact recipient", async t => {
+  const { policy, propose, request, cookie, sql } = await policyAccount(t);
+  const view = async (action, session = cookie) => {
+    const { id } = await propose({ ...action, requireHuman: true });
+    return ok(await request("proposal", { cookie: session, key: null, body: { id } }));
+  };
+  assert.equal((await view(payment)).firstPayment, true);
+  await ok(await policy(limits));
+  assert.equal((await propose()).status, "approved");
+  assert.equal((await view(payment)).firstPayment, false);
+  sql.exec("INSERT INTO staging_approvers VALUES ('other', 'Other', 1, NULL)");
+  const other = randomBytes(32).toString("base64url");
+  sql.prepare("INSERT INTO staging_sessions VALUES (?, 'other', ?, ?, NULL)").run(hash(other), Date.now(), Date.now() + 60000);
+  assert.equal((await view(payment, "__Host-pg_session=" + other)).firstPayment, true);
+  assert.equal((await view({ ...payment, args: { ...payment.args, recipient: "new@example.org" } })).firstPayment, true);
 });

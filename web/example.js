@@ -2,12 +2,22 @@ const state = document.getElementById("state");
 const receipt = document.getElementById("receipt");
 const countdown = document.getElementById("countdown");
 let timer;
+let expires;
+let decided = false;
 
-document.getElementById("approve").addEventListener("click", () => {
-  clearInterval(timer);
+function decide() {
+  if (decided) return false;
+  decided = true;
+  document.getElementById("approve").hidden = true;
+  document.getElementById("reject").hidden = true;
+  return true;
+}
+
+window.approvalGesture(document.getElementById("approve"), () => {
+  if (!decide()) return;
   state.textContent = "Approved. The agent redeemed the receipt once.";
   receipt.hidden = false;
-  const expires = Date.now() + 120000;
+  expires = Date.now() + 120000;
   function tick() {
     const seconds = Math.ceil((expires - Date.now()) / 1000);
     countdown.textContent = seconds > 0 ? "Receipt expires in " + seconds + " s" : "Expired";
@@ -15,14 +25,16 @@ document.getElementById("approve").addEventListener("click", () => {
   }
   tick();
   timer = setInterval(tick, 1000);
-});
+})(true);
 
 document.getElementById("redeem").addEventListener("click", () => {
-  state.textContent = "Refused: this receipt was already used.";
+  if (!expires) return;
+  state.role = "alert";
+  state.textContent = Date.now() >= expires ? "This receipt expired" : "Refused: this receipt was already used.";
 });
 
 document.getElementById("reject").addEventListener("click", () => {
-  clearInterval(timer);
+  if (!decide()) return;
   receipt.hidden = true;
   state.textContent = "Rejected. The agent receives no receipt.";
 });

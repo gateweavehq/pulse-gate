@@ -12,7 +12,8 @@ const messages = {
   enrollment_expired: "Registration expired. Register the passkey again.",
   presence_required: "Complete a live check in your linked companion, then try again.",
   approval_unavailable: "This action is no longer available. Review a new test action.",
-  receipt_refused: "The approval expired, was already used, or could not be verified.",
+  receipt_expired: "This receipt expired",
+  receipt_refused: "This receipt was already used or could not be verified.",
   passkey_refused: "The device passkey could not be registered.",
   passkey_or_approval_refused: "The device could not verify this approval.",
 };
@@ -150,7 +151,7 @@ handle("alert-switch", async () => {
     return;
   }
   if (await Notification.requestPermission() !== "granted") {
-    announce("Approval alerts need notification permission.");
+    announce("Approval alerts need notification permission.", true);
     return;
   }
   const response = await fetch("/api/push/key");
@@ -163,8 +164,9 @@ handle("alert-switch", async () => {
   subscription = sub;
 });
 
-function announce(message) {
+function announce(message, error = false) {
   const status = byId(editing ? "sheet-status" : "status");
+  status.setAttribute("role", error ? "alert" : "status");
   status.textContent = message;
   if (!editing) status.focus();
 }
@@ -188,9 +190,7 @@ function rememberCredential(id) {
   }
 }
 
-function accountHint(name) {
-  return `This approval is waiting for ${name}. Sign in as that account, or complete the live check on a computer linked to your account.`;
-}
+const accountHint = "This approval is waiting for the account linked to the companion computer.";
 
 async function api(endpoint, body) {
   if (offline) throw new Error("Offline, cannot approve.");
@@ -209,7 +209,7 @@ async function api(endpoint, body) {
   if (offline) throw new Error("Offline, cannot approve.");
   if (!response.ok) {
     if (result.error === "approval_unavailable") proposal = undefined;
-    if (result.error === "receipt_refused") token = undefined;
+    if (result.error === "receipt_refused" || result.error === "receipt_expired") token = undefined;
     if (result.error === "unauthorized") {
       signedIn = false;
       showAccess();
@@ -223,7 +223,7 @@ async function api(endpoint, body) {
       proposal = token = undefined;
       byId("review").hidden = true;
     }
-    const message = result.error === "presence_required" && result.waitingFor ? accountHint(result.waitingFor)
+    const message = result.error === "presence_required" && result.waitingFor ? accountHint
       : result.error === "invalid_rule" && result.detail ? result.detail : messages[result.error];
     throw Object.assign(new Error(message ?? "Staging is unavailable. Try again."), { code: result.error });
   }
@@ -245,6 +245,10 @@ function updateControls() {
     byId(id).hidden = !pending || leaving;
     byId(id).disabled = busy || offline || leaving || !credentialId || !pending;
   }
+  if (proposalId && reviewed?.tool === "data.delete" &&
+      (!reviewed.args?.resource || byId("delete-target").value !== reviewed.args.resource)) {
+    byId("approve").disabled = true;
+  }
   byId("redeem").hidden = Boolean(proposalId) || !token;
   byId("again").hidden = Boolean(proposalId) || byId("review").hidden || pending || Boolean(token);
 }
@@ -265,7 +269,20 @@ function hideBrowserRecovery() {
   if (recovery) recovery.hidden = true;
 }
 
-function showBrowserRecovery() {
+let retryControl;
+byId("retry-passkey").addEventListener("click", () => {
+  if (!retryControl || busy) return;
+  const control = byId(retryControl);
+  hideBrowserRecovery();
+  if (retryControl === "approve" && (!proposalId || needsHold(reviewed))) {
+    announce("Hold the approval button to try again.");
+    control.focus();
+  } else control.click();
+});
+
+function showBrowserRecovery(control) {
+  retryControl = control;
+  byId("retry-passkey").hidden = !control;
   const recovery = byId("passkey-recovery");
   if (!recovery || (proposalId && reviewed && reviewed.status !== "pending")) return;
   const link = byId("approval-recovery-url");
@@ -273,49 +290,53 @@ function showBrowserRecovery() {
     ? "Open the original invitation from your message in that browser."
     : "If you opened this page inside another app, use its Open in browser option." +
       (linkedChallengePending ? " If the first prompt is still active, wait for it to expire. If the approval expires first, ask the agent for a new request." : "");
-  const showLink = Boolean(proposalId);
+  const showLink = Boolean(location.origin);
   byId("approval-recovery-link").hidden = !showLink;
-  if (showLink) link.value = location.origin + "/#approve=" + proposalId;
+  if (showLink) link.value = location.origin + "/" + (proposalId ? "#approve=" + proposalId : "");
   recovery.hidden = false;
 }
 
 byId("copy-approval-link")?.addEventListener("click", async () => {
-  if (!proposalId || leaving) return;
+  if (leaving) return;
   const link = byId("approval-recovery-url");
   try {
     await navigator.clipboard.writeText(link.value);
     announce("Approval link copied. Paste it into the browser with your passkey.");
   } catch {
     // Embedded browsers can block Clipboard API access. Keep the link selectable.
-    byId("status").textContent = "Select and copy the approval link, then paste it into your browser.";
+    announce("Select and copy the approval link, then paste it into your browser.", true);
     link.focus();
     link.select();
   }
 });
 
 function handle(id, callback, eventName = "click") {
-  byId(id).addEventListener(eventName, async event => {
+  const run = async event => {
+    if ((id === "approve" || id === "reject") && (byId(id).hidden || byId(id).disabled)) return;
     event.preventDefault();
     if (busy || offline || leaving) return;
-    const passkeyControl = ["signin", "remembered", "enroll", "approve"].includes(id);
+    const passkeyControl = ["signin", "remembered", "enrollment", "approve"].includes(id);
     if (passkeyControl) hideBrowserRecovery();
     busy = true;
     updateControls();
     try {
       await callback();
     } catch (error) {
-      if (passkeyControl && (error instanceof PasskeyUnavailable || error.name === "NotAllowedError")) {
-        showBrowserRecovery();
-        announce(error instanceof PasskeyUnavailable ? error.message : "The passkey request did not complete.");
+      if (passkeyControl && (typeof error.code !== "string" ||
+          error.code === "passkey_refused" || error.code === "passkey_or_approval_refused")) {
+        showBrowserRecovery(!signedIn && !credentialId && id === "approve" ? "signin" : id === "enrollment" ? "enroll" : id);
+        announce(error.name === "NotAllowedError" ? "The passkey request did not complete." : error.message, true);
       } else {
-        announce(error.message);
+        announce(error.message, true);
       }
     } finally {
       busy = false;
       updateControls();
       if (reloadPending) reloadWhenIdle();
     }
-  });
+  };
+  if (id === "approve") return window.approvalGesture(byId(id), run);
+  byId(id).addEventListener(eventName, run);
 }
 
 byId("visibility").addEventListener("click", () => {
@@ -485,6 +506,10 @@ function vibrate() {
 
 function finishDecision(approved) {
   if (leaving) return;
+  clearInterval(countdown);
+  reviewed.status = approved ? "approved" : "rejected";
+  updateControls();
+  if (!signedIn) return review();
   const fact = keyFact(reviewed);
   const action = reviewed.title === "Send a payment" ? "Send " + fact : reviewed.title;
   removeReviewed();
@@ -588,7 +613,7 @@ function ruleRow(action, rule) {
         await loadRules();
       } catch (error) {
         off.disabled = false;
-        announce(error.message);
+        announce(error.message, true);
       }
     });
     actions.append(off);
@@ -603,6 +628,7 @@ async function loadRules() {
   try {
     const { rules, guide } = await api("policy?overview=1");
     if (version !== navigation || !signedIn) return;
+    list.setAttribute("role", "list");
     renderGuide(guide);
     const count = rules.filter(rule => rule.valid).length;
     byId("rule-count").textContent = count + (count === 1 ? " rule on" : " rules on");
@@ -618,6 +644,7 @@ async function loadRules() {
     byId("rule-count").textContent = "";
     byId("live-examples").replaceChildren();
     byId("always-list").replaceChildren(element("li", "Could not load requests that always ask you."));
+    list.setAttribute("role", "alert");
     list.textContent = "Could not load automatic approvals.";
   }
 }
@@ -771,10 +798,13 @@ async function loadHistory() {
   try {
     const rows = await api("history");
     if (version !== navigation || !signedIn) return;
+    list.setAttribute("role", "list");
     decisions = rows;
     renderHistory();
   } catch {
-    if (version === navigation) list.textContent = "Could not load recent decisions.";
+    if (version !== navigation) return;
+    list.setAttribute("role", "alert");
+    list.textContent = "Could not load recent decisions.";
   }
 }
 
@@ -806,7 +836,7 @@ async function refreshPending() {
     updateBadge(rows.length);
     renderInbox();
   } catch (error) {
-    if (version === pendingVersion) announce(error.message);
+    if (version === pendingVersion) announce(error.message, true);
   } finally {
     if (version === pendingVersion) byId("skeleton").hidden = true;
   }
@@ -837,6 +867,7 @@ async function route() {
     byId("tab-" + name).setAttribute("aria-current", name === tab ? "page" : "false");
   }
   if (editing) closeEditor();
+  configureApproval(false);
   hideBrowserRecovery();
   byId("status").textContent = "";
   byId("review").hidden = true;
@@ -874,7 +905,7 @@ async function route() {
     try {
       await review();
     } catch (error) {
-      if (version === navigation) announce(error.message);
+      if (version === navigation) announce(error.message, true);
     }
     updateControls();
   }
@@ -982,17 +1013,29 @@ byId("show-invite").addEventListener("click", () => {
   byId("invite").focus();
 });
 
+byId("invite-visibility").addEventListener("click", () => {
+  const field = byId("invite");
+  field.type = field.type === "password" ? "text" : "password";
+  const label = field.type === "password" ? "Show" : "Hide";
+  byId("invite-visibility").textContent = label;
+  byId("invite-visibility").setAttribute("aria-label", label + " invite");
+});
+byId("invite").addEventListener("input", () => {
+  byId("status").textContent = "";
+  hideBrowserRecovery();
+});
+
 async function enroll() {
   const value = byId("invite").value.trim();
   invite = value.includes("#invite=") ? new URLSearchParams(value.split("#")[1]).get("invite") : value;
-  if (!invite) return announce("Enter an invite code or link.");
+  if (!invite) return announce("Enter an invite code or link.", true);
   requirePasskey("create");
   const { id, options } = await api("enroll/start", { invite });
   const passkey = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
   const enrollment = await api("enroll/finish", { invite, id, response: passkey.toJSON() });
   await enterAccount(enrollment.credentialId);
 }
-handle("enroll", enroll);
+handle("enrollment", enroll, "submit");
 
 function updateExpiry() {
   const seconds = Math.max(0, Math.ceil((reviewed.expiresAt - Date.now()) / 1000));
@@ -1004,9 +1047,68 @@ function updateExpiry() {
     hideBrowserRecovery();
     byId("enrollment").hidden = true;
     updateControls();
-    announce("Expired");
+    announce("Expired", true);
   }
 }
+
+// Catalog amounts are positive integer cents, capped at €10,000.
+function amountWords(minor) {
+  const units = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+  const tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+  function words(n) {
+    if (n < 20) return units[n];
+    if (n < 100) return tens[Math.floor(n / 10)] + (n % 10 ? "-" + units[n % 10] : "");
+    const scale = n < 1000 ? 100 : 1000;
+    return words(Math.floor(n / scale)) + (scale === 100 ? " hundred" : " thousand") +
+      (n % scale ? " " + words(n % scale) : "");
+  }
+  const euros = Math.floor(minor / 100);
+  const cents = minor % 100;
+  return words(euros) + (euros === 1 ? " euro" : " euros") +
+    (cents ? " and " + words(cents) + (cents === 1 ? " cent" : " cents") : "");
+}
+
+const irreversible = new Set(["data.delete", "email.send", "payments.refund"]);
+const livePaymentThreshold = 10_000;
+
+function needsHold(item) {
+  return irreversible.has(item.tool) || item.risk === "critical" || item.requirePresence ||
+    item.args?.amountMinor >= livePaymentThreshold;
+}
+
+function reviewReason({ tool, args, requirePresence }) {
+  if (tool === "data.delete") return "Deleting data always asks you";
+  if (args?.amountMinor >= livePaymentThreshold) {
+    return (args.amountMinor === livePaymentThreshold ? "At" : "Over") + " your €100 automatic limit";
+  }
+  if (tool === "deploy.production") return "Production deployments always ask you";
+  if (tool === "access.grant") return "Granting access always asks you";
+  if (tool === "shell.command") return "Running a command requires your approval";
+  if (tool === "email.send" && args?.recipientsCount > 1) return "Emailing multiple recipients always asks you";
+  return requirePresence ? "This action requires a live check" : "No automatic approval applied to this request";
+}
+
+function reviewAction(item) {
+  const amount = item.args?.amountMinor;
+  const deletion = item.tool === "data.delete";
+  byId("title").textContent = item.summary.replace(/ \(test only\)$/, "");
+  byId("amount-words").textContent = amount ? amountWords(amount) : "";
+  byId("first-payment").hidden = !item.firstPayment;
+  byId("requester").textContent = item.agentName ? "Agent: " + item.agentName : "Agent name unavailable";
+  byId("reason").hidden = false;
+  byId("reason").textContent = item.reason ? "Reason: " + item.reason : "The agent gave no reason.";
+  byId("why").textContent = reviewReason(item);
+  byId("consequences").textContent = (irreversible.has(item.tool) ? "This cannot be undone. " : "") +
+    (item.consequence || "").replace("This deletion cannot be undone. ", "") +
+    (item.waitingFor ? " " + accountHint : item.requirePresence ? " Complete a live check in your linked companion before approving." : "");
+  byId("delete-confirm").hidden = !deletion;
+  byId("delete-target").value = "";
+  byId("delete-label").textContent = deletion ? "Type " + item.args?.resource + " to confirm deletion" : "";
+  byId("approve").className = deletion ? "approve destructive" : "approve";
+  configureApproval(needsHold(item));
+}
+
+byId("delete-target").addEventListener("input", updateControls);
 
 async function review() {
   const version = navigation;
@@ -1018,19 +1120,14 @@ async function review() {
   byId("choose").hidden = true;
   if (reviewed.status !== "pending") removeReviewed();
   clearInterval(countdown);
-  byId("requester").textContent = (reviewed.agentName || "An agent") + " wants to:";
-  byId("title").textContent = reviewed.title;
+  reviewAction(reviewed);
   byId("risk").textContent = riskLabel(reviewed.risk);
   byId("risk").className = "risk " + reviewed.risk;
   byId("facts").replaceChildren(...reviewed.facts.flatMap(([label, value]) => [element("dt", label), element("dd", value)]));
   byId("summary").textContent = reviewed.summary;
-  byId("consequences").textContent = reviewed.consequence +
-    (reviewed.waitingFor ? " " + accountHint(reviewed.waitingFor) : reviewed.requirePresence ? " Complete a live check in your linked companion before approving." : "");
   byId("camera-consent").hidden = !reviewed.requirePresence;
   byId("camera-details").open = false;
   byId("consent-text").textContent = consentText;
-  byId("reason").hidden = !reviewed.reason;
-  byId("reason").textContent = reviewed.reason ? "Reason: " + reviewed.reason : "";
   byId("details").textContent = reviewed.title + "\n" + JSON.stringify(reviewed.args, null, 2);
   byId("settings").hidden = byId("access").hidden = true;
   byId("review").hidden = false;
@@ -1070,7 +1167,12 @@ async function begin() {
   byId("settings").hidden = byId("access").hidden = true;
   byId("enrollment").hidden = true;
   if (signedIn && location.hash !== "#practice") history.pushState(null, "", "#practice");
-  byId("facts").replaceChildren();
+  configureApproval(true);
+  byId("approve").className = "approve";
+  byId("delete-confirm").hidden = byId("first-payment").hidden = byId("camera-consent").hidden = true;
+  byId("amount-words").textContent = amountWords(490000);
+  byId("why").textContent = "Practice approval for a payment over €100";
+  byId("facts").replaceChildren(element("dt", "Recipient"), element("dd", "vendor@gateweave.com"));
   byId("expiry").textContent = "";
   byId("reason").hidden = true;
   byId("risk").className = "risk high";
@@ -1096,7 +1198,7 @@ handle("access", async () => {
 }, "submit");
 handle("practice", begin);
 handle("again", begin);
-handle("approve", async () => {
+const configureApproval = handle("approve", async () => {
   requirePasskey("get");
   if (proposalId) {
     await startLinked();
@@ -1122,7 +1224,7 @@ handle("approve", async () => {
   linkedChallengePending = false;
   proposal = undefined;
   vibrate();
-  if (proposalId) return signedIn ? finishDecision(true) : review();
+  if (proposalId) return finishDecision(true);
   announce("Approved — the single-use receipt is ready.");
 });
 
@@ -1135,7 +1237,7 @@ handle("reject", async () => {
   linkedChallengePending = false;
   proposal = token = undefined;
   vibrate();
-  if (proposalId) return signedIn ? finishDecision(false) : review();
+  if (proposalId) return finishDecision(false);
   announce("Rejected. The test action did not run.");
 });
 
@@ -1155,7 +1257,7 @@ async function loadSession() {
   if (signedIn && !invite) await openPending();
   updateControls();
 }
-if (!offline) loadSession().catch(() => announce("Could not load staging access. Reload to try again."));
+if (!offline) loadSession().catch(() => announce("Could not load staging access. Reload to try again.", true));
 updateConnection();
 
 async function startLinked() {

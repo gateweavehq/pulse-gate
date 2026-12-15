@@ -224,7 +224,7 @@ test("real check waits for acceptance and sends only completed steps and presenc
   t.mock.timers.tick(3000);
   ui.start();
   await ui.continueCheck();
-  emit({ fps: 30, validationCode: 0 });
+  emit({ fps: 30, validationCode: 0, landmarks: mesh() });
   await Promise.resolve();
   countdown(t, emit, { validationCode: 0, pulseBpm: null });
   for (let i = 0; i < 13; i++) {
@@ -267,7 +267,7 @@ test("consent gates getUserMedia and nonce on every check and Cancel keeps the r
         start() {}
         destroy() { events.removeAllListeners(); }
       },
-    } : {},
+    } : { decodeMetrics: value => value },
   });
   const id = crypto.randomUUID();
   const startPresence = t.mock.fn(async () => ({ plan: ["close-eyes", "turn-left", "turn-right"], nonce: crypto.randomUUID() }));
@@ -304,6 +304,9 @@ test("consent gates getUserMedia and nonce on every check and Cancel keeps the r
   const pass = () => {
     require("./eye-frames.cjs").preview(ui);
     events.emit("validationStatus", 0);
+    events.emit("metrics", { face: { landmarks: Array.from({ length: 31 }, (_, i) => ({
+      timestamp: i * 33334, value: [{ x: 1, y: 2 }],
+    })) } });
   };
   assert.equal(startPresence.mock.callCount(), 0);
   pass();
@@ -469,7 +472,7 @@ async function preflight(t, response = async () => ({ plan: ["close-eyes", "turn
   assert.equal(startPresence.mock.callCount(), 0);
   await ui.continueCheck();
   assert.equal(startPresence.mock.callCount(), 0);
-  return { ui, signal, startPresence, sample: (fps, validationCode = 0) => emit({ fps, validationCode, pulseBpm: null }) };
+  return { ui, signal, startPresence, emit, sample: (fps, validationCode = 0) => emit({ fps, validationCode, landmarks: mesh(), pulseBpm: null }) };
 }
 
 test("low frame rate never requests a nonce and leaves only the preview until retry", async t => {
@@ -481,12 +484,18 @@ test("low frame rate never requests a nonce and leaves only the preview until re
   assert.equal(signal.stopProcessing.mock.callCount(), 1);
   assert.equal(ui.snapshot().previewOnly, true);
   assert.ok(ui.snapshot().stream);
+  const html = require("react-dom/server").renderToStaticMarkup(require("react").createElement(
+    require("../dist/ui/Camera").Camera, { controller: ui, state: ui.snapshot() }));
+  assert.match(html, /Preview only/);
   assert.equal(require("../dist/ui/Guide").guidePrompt(ui.snapshot()),
-    "Too dark for the camera. Turn on a light facing you, then try again.");
+    "The camera is sending too few frames (17 fps). Turn on a light facing you, or close other apps that use the camera.");
   ui.start();
   assert.equal(signal.stop.mock.callCount(), 1);
   assert.equal(ui.snapshot().phase, "consent");
   assert.equal(signal.start.mock.callCount(), 1);
+  t.mock.timers.tick(45000);
+  assert.equal(ui.snapshot().notice, "");
+  assert.equal(signal.stop.mock.callCount(), 1);
 });
 
 test("preflight needs both 24 fps and forward validation before a single nonce and countdown", async t => {
@@ -511,7 +520,7 @@ test("no face spends no nonce and gives centering guidance", async t => {
   const { ui, startPresence, sample } = await preflight(t);
   sample(30, 1);
   t.mock.timers.tick(6000);
-  assert.equal(ui.snapshot().notice, "Center your face in the frame.");
+  assert.equal(ui.snapshot().notice, "Can't see a face. Center your face in the frame.");
   assert.equal(startPresence.mock.callCount(), 0);
 });
 
@@ -660,7 +669,7 @@ test("selected virtual camera is refused before a nonce unless both debug flags 
           start() {}
           destroy() { events.removeAllListeners(); }
         },
-      } : {},
+      } : { decodeMetrics: value => value },
     });
     const startPresence = t.mock.fn(async () => ({ limited: true }));
     const ui = new Controller({ mock: new MockSignal(), real: window.createRealSignal, presence: { startPresence } });
@@ -682,7 +691,59 @@ test("selected virtual camera is refused before a nonce unless both debug flags 
       assert.equal(track.stop.mock.callCount(), 1);
     }
     events.emit("validationStatus", 0);
+    events.emit("metrics", { face: { landmarks: Array.from({ length: 31 }, (_, i) => ({
+      timestamp: i * 33334, value: [{ x: 1, y: 2 }],
+    })) } });
     assert.equal(startPresence.mock.callCount(), Number(allowed));
     ui.close();
   }
+});
+
+test("idle failed preview releases the camera at 45 seconds", async t => {
+  const { ui, signal, sample } = await preflight(t);
+  sample(12, 5);
+  t.mock.timers.tick(6000);
+  assert.match(ui.snapshot().notice, /^Too dark/);
+  t.mock.timers.tick(44999);
+  assert.equal(signal.stop.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(signal.stop.mock.callCount(), 1);
+  assert.equal(ui.snapshot().stream, null);
+  assert.equal(ui.snapshot().previewOnly, false);
+  assert.equal(ui.snapshot().notice, "Camera turned off. Press Start check to try again.");
+});
+
+test("code zero without landmarks cannot spend a nonce", async t => {
+  const { ui, startPresence, emit } = await preflight(t);
+  emit({ validationCode: 0, fps: 30 });
+  t.mock.timers.tick(6000);
+  assert.equal(startPresence.mock.callCount(), 0);
+  assert.equal(ui.snapshot().notice, "Can't see a face. Center your face in the frame.");
+});
+
+for (const rate of [16, 25]) test(`SDK ${rate} fps takes precedence over preview`, async t => {
+  const { ui, startPresence, emit } = await preflight(t);
+  for (let i = 0; i <= rate; i++) {
+    emit({ landmarks: mesh(), validationCode: 0, landmarkTimestamp: i * 1e6 / rate });
+    if (i === 1) require("./eye-frames.cjs").preview(ui, rate === 16 ? 30 : 10);
+  }
+  assert.equal(startPresence.mock.callCount(), Number(rate >= 24));
+  assert.equal(ui.snapshot().fps, rate);
+});
+
+test("eye calibration waits 500 ms after not-forward validation", async t => {
+  const { ui, frame } = await setup(t);
+  const calibrate = t.mock.method(ui.eyes, "calibrate");
+  frame(10, { code: 17 });
+  frame(499);
+  assert.equal(calibrate.mock.callCount(), 0);
+  frame(1);
+  assert.equal(calibrate.mock.callCount(), 1);
+});
+
+test("ordinary throttling gives a short retry message", async t => {
+  const { ui, sample } = await preflight(t, async () => ({ limited: false }));
+  sample(30);
+  await Promise.resolve();
+  assert.equal(ui.snapshot().notice, "PulseGate is busy. Try again in a moment.");
 });

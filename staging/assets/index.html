@@ -34,11 +34,17 @@
         <button id="remembered" hidden>Use the remembered passkey</button>
         <button id="show-invite" aria-controls="enrollment" aria-expanded="false">I have an invite</button>
       </div>
-      <div id="enrollment" hidden>
+      <form id="enrollment" hidden>
         <label for="invite">Invite code or link</label>
-        <input id="invite" type="password" autocomplete="off" spellcheck="false">
-        <button id="enroll">Join with invite</button>
-      </div>
+        <div class="field">
+          <input id="invite" type="password" autocomplete="off" spellcheck="false">
+          <button type="button" id="invite-visibility" aria-label="Show invite">Show</button>
+        </div>
+        <button id="enroll" type="submit">Join with invite</button>
+      </form>
+      <details><summary>Request an invite</summary>
+        <p>Ask your staging administrator for a single-use invite link. Open the link on the device where you’ll use your passkey, then choose Join with invite.</p>
+      </details>
       <details id="settings" hidden><summary>Details</summary>
         <form class="panel" id="access" hidden>
           <label for="access-key">Staging access key</label>
@@ -78,16 +84,23 @@
       <section id="review" aria-labelledby="title" hidden>
         <button id="back"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></svg>Requests</button>
         <div class="panel">
-          <p class="caption" id="requester"></p>
           <h2 id="title" tabindex="-1"></h2>
           <span id="risk" class="risk"></span>
+          <p id="amount-words"></p>
           <dl id="facts"></dl>
+          <strong id="first-payment" hidden>First time paying this recipient</strong>
+          <p id="requester"></p>
+          <p id="reason"></p>
+          <p id="why"></p>
           <p id="consequences"></p>
           <div id="camera-consent" hidden>
             <ul id="camera-summary"><li>Camera used only for this check</li><li>Video stays on this computer</li><li>Required checks send pass or fail, step names and timing</li></ul>
             <details id="camera-details"><summary>Details</summary><p id="consent-text"></p></details>
           </div>
-          <p id="reason" hidden></p>
+          <div id="delete-confirm" hidden>
+            <label id="delete-label" for="delete-target"></label>
+            <input id="delete-target" autocomplete="off" spellcheck="false">
+          </div>
           <p id="expiry" role="timer" aria-label="Time remaining"></p>
           <details id="arguments"><summary>Details</summary><p id="summary" tabindex="-1"></p><pre id="details"></pre></details>
         </div>
@@ -100,8 +113,9 @@
       </section>
     </div>
     <section class="panel" id="passkey-recovery" aria-labelledby="passkey-recovery-title" hidden>
-      <h2 id="passkey-recovery-title">Continue in your browser</h2>
+      <h2 id="passkey-recovery-title">Open in your browser</h2>
       <p>Use the browser where you registered your passkey.</p>
+      <button id="retry-passkey">Try again</button>
       <p id="passkey-recovery-detail"></p>
       <div id="approval-recovery-link" hidden>
         <label for="approval-recovery-url">Approval link</label>
@@ -154,7 +168,7 @@
           <label><span id="daily-label">Per day (€)</span><input id="daily" type="number" required aria-describedby="rule-help rule-error"></label>
         </div>
         <small id="rule-help"></small>
-        <div class="rule-warning" id="rule-error" role="status" hidden></div>
+        <div class="rule-warning" id="rule-error" role="alert" hidden></div>
         <div id="sheet-status" role="status"></div>
         <div class="rule-actions">
           <button id="cancel-rule" type="button">Cancel</button>
@@ -195,6 +209,8 @@
       <button id="undo" hidden>Undo</button>
       <button id="dismiss" aria-label="Dismiss">×</button>
     </div>
+    <footer><a href="https://pulse.gateweave.com/privacy">Privacy <span aria-hidden="true">↗</span><span class="sr-only"> opens a new site</span></a>
+      <a href="https://github.com/gateweavehq/pulse-gate/issues/new">Contact <span aria-hidden="true">↗</span><span class="sr-only"> opens a new site</span></a></footer>
   </main>
 </body>
 </html>

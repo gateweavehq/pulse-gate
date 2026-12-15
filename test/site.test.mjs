@@ -100,7 +100,7 @@ test("design partner links appear once in the hero and once at the end", () => {
   const url = "https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&labels=design-partner";
   assert.equal(html.match(/class="[^"]*\bprimary\b[^"]*"/g).length, 2);
   for (const section of [hero, closing]) {
-    assert.ok(section.replaceAll("&amp;", "&").includes('<a class="primary" href="' + url + '">Become a design partner</a>'));
+    assert.ok(section.replaceAll("&amp;", "&").includes('<a class="primary" href="' + url + '">Become a design partner <span'));
   }
 });
 
@@ -136,17 +136,23 @@ test("homepage example shows a simulated receipt, refuses reuse and supports rej
   assert.match(html, /id="state" role="status"/);
   const nodes = new Map();
   for (const [, id] of html.matchAll(/ id="([^"]+)"/g)) {
-    nodes.set(id, { addEventListener(type, handler) { this[type] = handler; } });
+    nodes.set(id, { setAttribute(name,value) { this[name] = value; }, addEventListener(type, handler) { this[type] = handler; } });
   }
   let now = 0;
   let tick;
+  let complete;
+  const browser = {
+    window: { addEventListener() {}, setTimeout(fn, ms) { assert.equal(ms, 1500); complete = fn; }, clearTimeout() {}, clearInterval() {} },
+    document: { addEventListener() {}, getElementById: id => nodes.get(id) },
+  };
   vm.runInNewContext(read("example.js"), {
-    document: { getElementById: id => nodes.get(id) },
+    ...browser,
     Date: { now: () => now },
     setInterval(handler, delay) { assert.equal(delay, 1000); tick = handler; return 1; },
     clearInterval(id) { if (id === 1) tick = undefined; },
   });
-  nodes.get("approve").click();
+  nodes.get("approve").pointerdown({ button: 0 });
+  complete();
   assert.equal(nodes.get("receipt").hidden, false);
   assert.match(nodes.get("state").textContent, /^Approved/);
   assert.match(nodes.get("countdown").textContent, /expires in 120 s/);
@@ -159,9 +165,17 @@ test("homepage example shows a simulated receipt, refuses reuse and supports rej
   tick();
   assert.equal(nodes.get("countdown").textContent, "Expired");
   assert.equal(tick, undefined);
-  nodes.get("approve").click();
-  assert.match(nodes.get("countdown").textContent, /expires in 120 s/);
+  nodes.get("redeem").click();
+  assert.equal(nodes.get("state").textContent, "This receipt expired");
+  for (const id of ["approve", "reject"]) {
+    assert.equal(nodes.get(id).hidden, true);
+    nodes.get(id).click({ preventDefault() {} });
+    assert.equal(nodes.get("state").textContent, "This receipt expired");
+  }
+  vm.runInNewContext(read("example.js"), browser);
   nodes.get("reject").click();
+  nodes.get("approve").pointerdown({ button: 0 });
+  complete();
   assert.equal(nodes.get("state").textContent, "Rejected. The agent receives no receipt.");
   assert.equal(nodes.get("receipt").hidden, true);
   assert.equal(tick, undefined);
@@ -196,5 +210,23 @@ test("the built browser shell embeds the companion consent and documents the SDK
     assert.match(text, /telemetry is off/i);
     assert.match(text, /request[s]? no insights.*45 seconds.*60-second/s);
     assert.match(text, /presagetech.com\/docs\/smartspectra-sdk\/llm-insights.md/);
+  }
+});
+
+test("external destinations, staging footer and accessible hold feedback ship in both builds", () => {
+  for (const page of [read("index.html"), read("privacy.html"), read("index.html", staging)]) {
+    assert.doesNotMatch(page, />Private staging</);
+    const links = [...page.matchAll(/<a href="https:\/\/[^"]+"[^>]*>(.*?)<\/a>/g)];
+    assert.ok(links.length);
+    for (const [, content] of links) assert.match(content, /aria-hidden="true">↗.*class="sr-only"> opens a new site/);
+  }
+  const html = read("index.html", staging);
+  assert.match(html, /<footer>.*Privacy.*Contact.*<\/footer>/s);
+  assert.match(html, /Open in your browser.*Try again.*approval-recovery-url/s);
+  for (const output of [site, staging]) {
+    const css = read("styles.css", output);
+    assert.match(css, /prefers-reduced-motion: no-preference.*conic-gradient.*hold-ring 1.5s/s);
+    assert.match(css, /role=alert.*#ffe5e6/s);
+    assert.match(css, /#approve.destructive.*#aa1e28/);
   }
 });
