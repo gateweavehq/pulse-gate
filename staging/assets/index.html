@@ -115,23 +115,23 @@
     <div id="preferences" hidden>
       <h1>Rules</h1>
       <nav id="levels" aria-label="Approval levels">
-        <a class="panel" href="#automatic">
-          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>Automatic</h2>
+        <div class="panel">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><a href="#automatic">Automatic</a></h2>
           <small id="rule-count"></small>
           <p>Small requests within your limits go through without asking you.</p>
-        </a>
-        <a class="panel" href="#always">
-          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="5"/><path d="M13 12h9v4m-4-4v3"/></svg>Ask me</h2>
+        </div>
+        <div class="panel">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="5"/><path d="M13 12h9v4m-4-4v3"/></svg><a href="#always">Ask me</a></h2>
           <p>Everything else waits for your passkey.</p>
-        </a>
-        <a class="panel" href="#live-guide">
-          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h5l2-3h4l2 3h5v14H3z"/><circle cx="12" cy="13" r="4"/></svg>Ask me with a live check</h2>
-          <p>High-risk requests also need a short camera check on your computer before your passkey.</p>
+        </div>
+        <div class="panel">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h5l2-3h4l2 3h5v14H3z"/><circle cx="12" cy="13" r="4"/></svg><a href="#live-guide">Ask me with a live check</a></h2>
+          <p>High-risk requests also need a short live check on your computer before your passkey.</p>
           <ul id="live-examples"></ul>
-        </a>
+        </div>
       </nav>
       <section aria-labelledby="automatic">
-        <h2 id="automatic" tabindex="-1">Automatic approvals</h2>
+        <h2 id="automatic" tabindex="-1">Your limits</h2>
         <p>Daily limits cover the last 24 hours.</p>
         <ul id="rules"></ul>
       </section>

@@ -1955,12 +1955,13 @@ async function presenceAccount(t) {
   const proposal = await propose({ ...payment, requirePresence: true });
   const { id } = proposal;
   const start = () => browser("start", { proposalId: id, credentialId: credential.id });
-  const { nonce, expiresAt } = await ok(await request("agent/presence/start", { key: device.key, body: { id } }));
+  const { nonce, expiresAt, approverName } = await ok(await request("agent/presence/start", { key: device.key, body: { id } }));
+  assert.equal(approverName, sql.prepare("SELECT name FROM staging_approvers WHERE id = ?").get(owner).name);
   const result = { method: "smartspectra", liveSignal: true, attention: "ok", completedAt: Date.now(),
     challenge: [{ action: "blink-twice", duration: 1280 }, { action: "turn-left", duration: 934 }] };
   const submit = (patch = {}, key = device.key) => request("agent/presence/finish", { key, body: { id, nonce, result, ...patch } });
   const receipts = () => sql.prepare("SELECT count(*) AS n FROM approval_receipts").get().n;
-  return { ...ctx, device, browser, proposal, start, submit, id, nonce, result, expiresAt, receipts };
+  return { ...ctx, session, device, browser, proposal, start, submit, id, nonce, result, expiresAt, receipts };
 }
 
 for (const action of ["close-eyes", "blink-twice"]) {
@@ -2086,15 +2087,25 @@ test("accepted presence expires during the ceremony without a receipt", async t 
 });
 
 test("a second account cannot sign the first account's accepted presence", async t => {
-  const { sql, request, submit, id, start } = await presenceAccount(t);
+  const { sql, request, submit, id, start, session, device } = await presenceAccount(t);
+  const name = sql.prepare("SELECT name FROM staging_approvers").get().name;
+  const view = value => request("proposal", { key: null, cookie: "__Host-pg_session=" + value, body: { id } }).then(ok);
+  const pending = await ok(await request("agent/pending", { key: device.key, body: {} }));
+  assert.equal(pending[0].approverName, name);
+  const status = await ok(await request("agent/status", { key: device.key, body: { id, observeOnly: true } }));
+  assert.equal(status.approverName, name);
   await ok(await submit());
   sql.exec("INSERT INTO staging_approvers VALUES ('second', 'Second', 1, NULL)");
   const value = randomBytes(32).toString("base64url");
   sql.prepare("INSERT INTO staging_sessions VALUES (?, 'second', ?, ?, NULL)").run(hash(value), Date.now(), Date.now() + 60000);
   const second = randomBytes(32).toString("base64url");
   sql.prepare("INSERT INTO approval_passkeys VALUES (?, ?, ?, 0, NULL, 'second')").run(second, second, credential.publicKey);
-  await refused(await request("approval/start", { cookie: "__Host-pg_session=" + value, key: null,
-    body: { proposalId: id, credentialId: second } }), 409, "presence_required");
+  assert.equal((await view(session)).waitingFor, undefined);
+  assert.equal((await view(value)).waitingFor, name);
+  const denied = await request("approval/start", { cookie: "__Host-pg_session=" + value, key: null,
+    body: { proposalId: id, credentialId: second } });
+  assert.equal(denied.status, 409);
+  assert.deepEqual(await denied.json(), { error: "presence_required", waitingFor: name });
   await ok(await start());
 });
 
@@ -2222,4 +2233,10 @@ test("policy overview matches the enforced payment and refund boundary", async t
       assert.equal(Boolean(result.requirePresence), delta >= 0);
     }
   }
+});
+
+test("a repeated action cannot complete a live check", async t => {
+  const { submit, result } = await presenceAccount(t);
+  result.challenge[0].action = "turn-left";
+  await refused(await submit(), 409, "presence_refused");
 });

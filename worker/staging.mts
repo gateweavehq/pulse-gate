@@ -407,8 +407,25 @@ async function history(db: Env["DB"]) {
   }));
 }
 
+async function waitingFor(db: Env["DB"], p: Proposal, owner?: string) {
+  if (!owner || !p.require_presence || p.status !== "pending") return {};
+  const row = await db.prepare(`SELECT a.name, r.approver_id = ? AS mine FROM current_presence r
+    JOIN staging_approvers a ON a.id = r.approver_id AND a.revoked_at IS NULL
+    WHERE r.proposal_id = ? AND r.action_hash = ? AND r.expires_at > ?
+      AND r.used_at IS NOT NULL AND r.result_hash IS NOT NULL
+    ORDER BY mine DESC, r.used_at DESC, r.id DESC LIMIT 1`)
+    .bind(owner, p.id, p.action_hash, Date.now()).first<{ name: string; mine: number }>();
+  return row && !row.mine ? { waitingFor: row.name } : {};
+}
+
 async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdentity, route: string, body: Record<string, unknown>, pagePath: string, storedAction = false) {
   const db = env.DB;
+  const link = async () => {
+    if (!agent.isApprover || agent.id === "legacy") return {};
+    return await db.prepare(`SELECT a.name AS approverName FROM staging_companions c
+      JOIN staging_approvers a ON a.id = c.approver_id AND a.revoked_at IS NULL
+      WHERE c.agent_id = ?`).bind(agent.id).first() ?? {};
+  };
   const approvalUrl = (id: string) => env.STAGING_ORIGIN + pagePath + "#approve=" + id;
   switch (route) {
     case "presence/start":
@@ -455,6 +472,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       return json(fields);
     }
     case "pending": {
+      const account = await link();
       const { results } = await db.prepare(`SELECT ${proposalColumns}
         FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
         AND (? = 1 OR coalesce(agent_id, 'legacy') = ?)
@@ -462,7 +480,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       return json(results.flatMap(p => {
         const view = presentation(p);
         return view ? [{ id: p.id, tool: p.tool, args: JSON.parse(p.args_json),
-          digest: p.action_hash, ...view, expiresAt: p.expires_at, approvalUrl: approvalUrl(p.id) }] : [];
+          digest: p.action_hash, ...view, ...account, expiresAt: p.expires_at, approvalUrl: approvalUrl(p.id) }] : [];
       }));
     }
     case "status":
@@ -476,9 +494,9 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
           const claimed = await db.prepare(`UPDATE staging_proposals SET token_taken_at = ?
             WHERE id = ? AND status = 'approved' AND token_taken_at IS NULL AND token IS NOT NULL
             RETURNING status, expires_at AS expiresAt, token`).bind(Date.now(), field(body.id)).first();
-          if (claimed) return json(claimed);
+          if (claimed) return json({ ...claimed, ...await link() });
         }
-        return json({ status: p.status, expiresAt: p.expires_at });
+        return json({ status: p.status, expiresAt: p.expires_at, ...await link() });
       }
       const tool = storedAction ? p.tool : body.tool;
       const args = storedAction ? JSON.parse(p.args_json) : body.args;
@@ -614,7 +632,7 @@ const handler = {
           await expireProposal(env, p);
           const view = presentation(p);
           if (!view) return unavailable();
-          return json({ status: p.status, expiresAt: p.expires_at, ...view, tool: p.tool, args: JSON.parse(p.args_json),
+          return json({ status: p.status, expiresAt: p.expires_at, ...view, ...await waitingFor(db, p, session?.id), tool: p.tool, args: JSON.parse(p.args_json),
             ...(p.status === "approved" && { receiptExpiresAt: p.receiptExpiresAt }) });
         }
         case "/api/pending": {
@@ -748,7 +766,7 @@ const handler = {
             if (!p || p.status !== "pending") return unavailable();
             const presence = p.require_presence && session
               ? await acceptedPresence(db, p.id, p.action_hash, session.id, id) : undefined;
-            if (p.require_presence && !presence) return json({ error: "presence_required" }, 409);
+            if (p.require_presence && !presence) return json({ error: "presence_required", ...await waitingFor(db, p, session?.id) }, 409);
             if (presence) options.challenge = presence.nonce;
             const [linked, inserted] = await db.batch([
               db.prepare(`UPDATE staging_proposals SET challenge_id = ? WHERE id = ? AND status = 'pending'

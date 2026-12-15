@@ -24,3 +24,8 @@ for (const file of ["index.html", "privacy.html", "example.js", "_headers", "rob
 }
 fs.copyFileSync(path.join(root, "logo-wordmark.svg"), path.join(site, "logo-wordmark.svg"));
 fs.cpSync(path.join(root, "staging/assets"), staging, { recursive: true });
+
+// Bundle the same consent copy into the existing offline shell script.
+const { consentText } = require("../shared/consent.cjs");
+const app = path.join(staging, "app.js");
+fs.writeFileSync(app, `const consentText = ${JSON.stringify(consentText)};\n` + fs.readFileSync(app, "utf8"));

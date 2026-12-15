@@ -1,3 +1,5 @@
+import { consentText } from "../../shared/consent.cjs";
+import { SESSION_MS } from "../session";
 import { Guide } from "./Guide";
 import { useSyncExternalStore } from "react";
 import { Activity, ChevronDown, CircleAlert, Play, SlidersHorizontal } from "lucide-react";
@@ -54,9 +56,10 @@ export function App({ controller, staging = false }: { controller: Controller; s
       <p>Agents propose. A live human approves.</p>
       <span className="mode">{staging && "Staging · "}{mode}{!s.real && s.unavailable && <small>Real measurement unavailable</small>}</span>
     </header>
-    {staging ? <StagingConfirmation {...queue} paused={paused} verified={verified && s.remaining > 0} /> : <Confirmation part={request} phase={s.phase} simulated={!s.wasReal} answer={controller.answer} />}
+    {staging ? <StagingConfirmation {...queue} approverName={s.approverName} paused={paused} verified={verified && s.remaining > 0} /> : <Confirmation part={request} phase={s.phase} simulated={!s.wasReal} answer={controller.answer} />}
     <section className="presence" aria-labelledby="presence-title">
-      <div className="section-head"><h2 id="presence-title">Presence check</h2>
+      <div className="section-head"><h2 id="presence-title">Live check</h2>
+        {s.previewOnly && <Button variant="outline" onClick={controller.close}>Cancel</Button>}
         {active || busy ? <Button variant="outline" onClick={controller.close}>Cancel</Button>
           : !paused && !consent && <Button onClick={() => controller.start()} disabled={blocked} className="start"><Play />{s.timedOut ? "Try again" : "Start check"}</Button>}</div>
       {consent && <div className="consent" role="group" aria-label="Camera consent">
@@ -68,26 +71,22 @@ export function App({ controller, staging = false }: { controller: Controller; s
           <Button aria-describedby="consent-summary" onClick={() => void controller.continueCheck()}>Continue</Button>
         </div>
         <details><summary>Details<ChevronDown className="chevron" /></summary>
-          <p id="consent-text">The camera is used only for this check. Video is processed on this computer and never leaves it. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time.</p>
+          <p id="consent-text">{consentText}</p>
         </details>
       </div>}
       {!paused && !active && !consent && <div className="camera-option"><div><label id="camera-label" htmlFor="real">Use real camera measurement</label>
-        <p id="camera-cost">Up to 45 seconds · uses one measurement credit</p></div>
+        <p id="camera-cost">Up to {SESSION_MS / 1000} seconds · uses one measurement credit</p></div>
         <Switch id="real" aria-labelledby="camera-label" aria-describedby="camera-cost" checked={s.real}
           disabled={!s.available || active || verified || busy || paused} onCheckedChange={value => controller.selectReal(value)} /></div>}
       {s.error && <Alert variant="destructive"><CircleAlert /><AlertDescription>{s.notice}</AlertDescription></Alert>}
       <div role="status" aria-live="polite" aria-atomic="true">
         {!s.error && <span className={s.notice ? undefined : "sr-only"}>{s.notice || status}</span>}
-        {(active || verified) && <div className="challenge sr-only">
-          {s.completed.map(({ action }, i) => <small key={i}>✓ {instructions[action]}</small>)}
-          {s.challenge && <strong>{instructions[s.challenge]} · {s.completed.length + 1} of 2</strong>}
-        </div>}
       </div>
       {paused && <div className="camera-option">
         <Button onClick={() => controller.start()} disabled={blocked}>{seconds ? `Re-check in ${seconds} s` : "Re-check"}</Button>
         <Button variant="outline" onClick={staging ? queue.dismiss : controller.close}>Defer</Button>
       </div>}
-      {(active || verified) && <Camera state={s} controller={controller} />}
+      {(active || verified || s.previewOnly) && <Camera state={s} controller={controller} />}
       {!paused && <div className="instrument">
         <div className="instrument-head"><span><Activity />Live presence signal</span><span>{status}</span></div>
         {active && <p>Signal quality · {quality}</p>}

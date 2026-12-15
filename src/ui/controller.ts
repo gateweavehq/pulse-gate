@@ -1,5 +1,6 @@
 import type { GateState, RealSignal, SignalSample, StagingProposal } from "../types";
-import { ClosureTracker, EyeStep, eyeRatios, STEP_MS, detectTurn, pickPlan, type Action } from "../liveness";
+import { ClosureTracker, EyeStep, eyeRatios, faceHeight, STEP_MS, detectTurn, pickPlan, type Action } from "../liveness";
+import { SESSION_MS } from "../session";
 import { HINTS } from "./guidance";
 
 export interface ApprovalRequest { approval: { id: string }; input: { summary: string } }
@@ -28,14 +29,18 @@ const initial = () => ({
   resolution: "", fps: null as number | null, lastData: null as number | null,
   landmarks: undefined as SignalSample["landmarks"],
   challenge: null as Action | null, completed: [] as { action: Action; duration: number }[], promptedAt: 0,
-  countdown: 0, openEyes: false, returning: false, fallback: false, timedOut: false,
+  approverName: "", dim: false, previewOnly: false, countdown: 0, openEyes: false, returning: false, fallback: false, timedOut: false,
   log: [] as string[], wasReal: false,
 });
 export type Snapshot = ReturnType<typeof initial>;
 export const running = (s: Snapshot) => s.phase === "waiting";
 
 export const measurementDeadline = (started: number, firstGood: number) =>
-  Math.min(started + 45_000, firstGood + 30_000);
+  Math.min(started + SESSION_MS, firstGood + 30_000);
+
+const dark = "Too dark for the camera. Turn on a light facing you, then try again.";
+export const dimHint = "Too dark. Turn on a light facing you.";
+const tooLong = "Took too long. Start a new check.";
 
 export class Controller {
   private state = initial();
@@ -49,9 +54,17 @@ export class Controller {
   private missingSince?: number;
   private closure = new ClosureTracker();
   private eyes = new EyeStep();
-  private lastMesh = 0;
+  private lastMesh = -Infinity;
   private cueAt?: number;
-  private unusableMesh = false;
+  private invalidSince?: number;
+  private eyeDue?: number;
+  private dimSince?: number;
+  private dimTimer?: ReturnType<typeof setTimeout>;
+  private cap?: ReturnType<typeof setTimeout>;
+  private capAt = Infinity;
+  private sdkStarted = 0;
+  private preflight = false;
+  private previewSource?: RealSignal;
   private debug = false;
   private eyeTimer?: ReturnType<typeof setTimeout>;
   private missingTimer?: ReturnType<typeof setTimeout>;
@@ -111,6 +124,7 @@ export class Controller {
   }
   selectReal(real: boolean) {
     if (this.state.phase === "idle" || this.state.phase === "approved" || this.state.phase === "rejected") {
+      if (this.state.previewOnly) this.close();
       this.update({ real: real && this.state.available, error: false, notice: "" });
     }
   }
@@ -122,13 +136,23 @@ export class Controller {
     let frame: number | undefined;
     let frames = 0;
     let since = performance.now();
-    const tick = (now: number) => {
-      if (!this.session) return;
-      frames++;
-      if (now - since >= 1000) {
-        this.update({ fps: Math.round(1000 * frames / (now - since)) });
+    let mediaStart: number | undefined;
+    const tick = (now: number, metadata?: VideoFrameCallbackMetadata) => {
+      if (!this.session || this.detachPreview !== detach) return;
+      // Use presented media time where available so a requested 30 fps
+      // track cannot qualify a camera actually delivering 17 fps.
+      if (metadata && mediaStart === undefined) {
+        mediaStart = metadata.mediaTime;
+        frames = 0;
+      } else frames++;
+      const elapsed = metadata && mediaStart !== undefined ? (metadata.mediaTime - mediaStart) * 1000 : now - since;
+      if (elapsed >= 1000) {
+        this.update({ fps: Math.round(100_000 * frames / elapsed) / 100 });
+        this.checkPreflight();
+        if (this.state.dim && this.session) this.pauseForLight(this.state.code, Date.now());
         frames = 0;
         since = now;
+        mediaStart = metadata?.mediaTime;
       }
       if (this.detachPreview === detach) frame = video.requestVideoFrameCallback(tick);
     };
@@ -142,7 +166,59 @@ export class Controller {
     frame = video.requestVideoFrameCallback?.(tick);
     return detach;
   }
+  private failCheck(notice: string, previewOnly = false) {
+    this.finish(notice, previewOnly ? "live" : "off");
+    this.update({ phase: "idle", challenge: null, remaining: 0, dim: false, notice, previewOnly, error: true, timedOut: true });
+  }
+  private beginPreflight() {
+    if (this.cap !== undefined || !this.state.real) return;
+    this.sdkStarted = Date.now();
+    this.capAt = this.sdkStarted + SESSION_MS;
+    this.cap = setTimeout(() => this.failCheck(tooLong), SESSION_MS);
+    this.preflight = true;
+    this.setWindow(Date.now() + 6000);
+  }
+  private setWindow(end: number) {
+    this.endsAt = Math.min(this.capAt, end);
+    clearTimeout(this.deadline);
+    const remaining = this.endsAt - Date.now();
+    this.deadline = setTimeout(this.expireMeasurement, remaining);
+    this.update({ budget: remaining, remaining });
+  }
+  private checkPreflight() {
+    if (!this.preflight || this.state.code !== 0 || this.state.landmarks?.length === 0 || (this.state.fps ?? 0) < 24) return;
+    if (Date.now() >= this.endsAt) return this.expireMeasurement();
+    this.preflight = false;
+    if (!this.proposal?.requirePresence) return this.beginCountdown();
+    this.setWindow(this.capAt);
+    void this.requestNonce(this.session!, this.proposal.id);
+  }
+  private async requestNonce(session: symbol, id: string) {
+    try {
+      const result = await this.sources.presence!.startPresence(id);
+      if ("limited" in result) {
+        if (this.session === session) this.failCheck("Too many live checks. Wait two minutes, then try again.");
+        return;
+      }
+      if (this.session !== session) return this.abandon(id, result.nonce, []);
+      this.nonce = result.nonce;
+      this.update({ approverName: result.approverName ?? "" });
+      if (Date.now() >= this.capAt) return this.failCheck(tooLong);
+      this.beginCountdown();
+    } catch { this.presenceFailed(session); }
+  }
+  private beginCountdown() {
+    this.firstGood = Date.now();
+    this.setWindow(measurementDeadline(this.state.real ? this.sdkStarted : this.started, this.firstGood));
+    this.countdown();
+  }
   private expireMeasurement = () => {
+    if (Date.now() >= this.capAt) return this.failCheck(tooLong);
+    if (this.preflight) {
+      const low = this.state.code === 11 || (this.state.fps ?? 0) < 24;
+      return this.failCheck(low ? dark : "Center your face in the frame.", low && !!this.state.stream);
+    }
+    if (this.state.dim) return this.failCheck(dimHint);
     if (this.state.challenge) return this.timeoutStep();
     const notice = this.firstGood === undefined ? "Couldn't get a clear view. Start a new check."
       : "The measurement window ended. Start a new check.";
@@ -155,9 +231,11 @@ export class Controller {
     clearTimeout(this.deadline);
     this.releasePreview();
     this.update({ phase: "idle", real: false, remaining: 0,
-      notice: "Presence check expired. Start a new check." });
+      notice: "Live check expired. Start a new check." });
   };
   releasePreview = () => {
+    this.previewSource?.stop();
+    this.previewSource = undefined;
     this.detachPreview?.();
     if (this.state.stream) this.update({ stream: null });
   };
@@ -166,7 +244,7 @@ export class Controller {
     if (this.closure.low(Date.now() - this.started)) return this.pause();
     const nonce = this.nonce;
     this.nonce = undefined;
-    this.finish("Live presence signal detected", true);
+    this.finish("Live presence signal detected", "still");
     if (this.proposal?.requirePresence) {
       const session = this.session = Symbol();
       this.releasePreview();
@@ -205,11 +283,12 @@ export class Controller {
   private prompt(fallback = false) {
     const step = this.state.completed.length;
     this.plan ??= pickPlan(this.sources.rng);
-    if (this.state.real && this.plan[step] === "close-eyes" && this.unusableMesh) fallback = true;
+    this.invalidSince = undefined;
+    this.eyeDue = undefined;
     clearTimeout(this.eyeTimer);
     if (this.state.challenge === "close-eyes") this.closure.excludeThrough(Date.now() * 1000);
     if (fallback) {
-      this.log("Eye check unavailable. Switching to a turn.");
+      this.log("Eye step unavailable. Switching to a turn.");
       const other = this.plan[1 - step];
       this.plan[step] = other === "turn-left" ? "turn-right" : "turn-left";
     }
@@ -223,10 +302,8 @@ export class Controller {
     clearTimeout(this.stepTimer);
     if (this.state.real && challenge === "close-eyes") {
       this.eyes.begin();
-      clearTimeout(this.missingTimer);
-      this.missingSince = undefined;
-      // Also cover a mesh stream that stops just after calibration.
-      this.eyeTimer = setTimeout(() => this.prompt(true), 3000);
+      this.eyeDue = Date.now() + 3000;
+      this.armEyeTimer();
     }
     if (this.state.real) {
       this.stepTimer = setTimeout(() => this.timeoutStep(), STEP_MS);
@@ -237,6 +314,45 @@ export class Controller {
         this.stepTimer = setTimeout(() => this.completeStep(), 1000);
       }, 1000);
     }
+  }
+  private armEyeTimer() {
+    clearTimeout(this.eyeTimer);
+    if (this.eyeDue !== undefined) {
+      this.eyeTimer = setTimeout(() => this.eyes.cued ? this.timeoutStep() : this.prompt(true), this.eyeDue - Date.now());
+    }
+  }
+  private pauseForLight(code: number | null, now: number) {
+    if (this.dimSince === undefined) {
+      if (code !== 11) return false;
+      this.dimSince = now;
+      this.eyes.gap();
+      this.pulseReady = false;
+      this.lastPulseAt = this.pulseSince = undefined;
+      clearTimeout(this.stepTimer);
+      clearTimeout(this.eyeTimer);
+      this.dimTimer = setTimeout(() => this.failCheck(dimHint), 5000);
+      this.update({ dim: true });
+      // Suspend the normal measurement deadline, but leave the SDK cap armed.
+      clearTimeout(this.deadline);
+    }
+    const delay = now - this.dimSince;
+    if (delay >= 5000) {
+      this.failCheck(dimHint);
+      return true;
+    }
+    if (code !== 0 || (this.state.fps ?? 0) < 24) return true;
+    clearTimeout(this.dimTimer);
+    this.dimSince = undefined;
+    this.invalidSince = undefined;
+    this.update({ dim: false, promptedAt: this.state.promptedAt + delay });
+    this.stepTimer = setTimeout(() => this.timeoutStep(), STEP_MS - (now - this.started - this.state.promptedAt));
+    if (this.eyeDue !== undefined) {
+      this.eyeDue += delay;
+      if (this.cueAt !== undefined) this.cueAt += delay;
+      this.armEyeTimer();
+    }
+    this.setWindow(this.endsAt + delay);
+    return false;
   }
   private timeoutStep() {
     const { challenge } = this.state;
@@ -256,7 +372,7 @@ export class Controller {
     if (!challenge) return;
     clearTimeout(this.stepTimer);
     clearTimeout(this.eyeTimer);
-    const duration = Date.now() - this.started - promptedAt;
+    const duration = Math.max(1, Math.min(STEP_MS, Date.now() - this.started - promptedAt));
     this.log(`Completed ${challenge} in ${(duration / 1000).toFixed(1)}s`);
     this.detect = undefined;
     this.update({ challenge: null, completed: [...completed, { action: challenge, duration }] });
@@ -273,19 +389,9 @@ export class Controller {
   private onSample(s: SignalSample) {
     const now = Date.now();
     const code = s.validationCode ?? null;
-    if (now >= this.endsAt) return this.expireMeasurement();
-    if (this.missingSince !== undefined && now - this.missingSince > 1000) return this.pause();
+    if (now >= this.capAt || (!this.state.dim && now >= this.endsAt)) return this.expireMeasurement();
     const eyeStep = this.state.challenge === "close-eyes";
-    if (!eyeStep && (code === 1 || s.landmarks?.length === 0)) {
-      if (this.missingSince === undefined) {
-        this.missingSince = now;
-        this.missingTimer = setTimeout(() => this.pause(), 1001);
-      }
-    } else if (code === 0 || s.landmarks?.length) {
-      clearTimeout(this.missingTimer);
-      this.missingSince = undefined;
-    }
-    if (eyeStep) {
+    if (eyeStep || (this.state.real && this.firstGood === undefined)) {
       // Discard delayed BLINKING packets too, including across step boundaries.
       this.closure.excludeThrough(now * 1000);
     } else {
@@ -298,14 +404,6 @@ export class Controller {
     this.latestFrame = { landmarks: s.landmarks, frameWidth: s.frameWidth };
     const detector = this.detect;
     const turn = !!this.state.challenge && this.state.challenge !== "close-eyes";
-    if (this.firstGood === undefined && code === 0) {
-      this.firstGood = now;
-      this.countdown();
-      this.endsAt = measurementDeadline(this.started, now);
-      clearTimeout(this.deadline);
-      this.deadline = setTimeout(this.expireMeasurement, this.endsAt - now);
-      this.update({ budget: this.endsAt - now, remaining: this.endsAt - now });
-    }
     if (s.note && s.note !== this.lastNote) {
       this.lastNote = s.note;
       this.log(`auto: ${s.note}`);
@@ -314,8 +412,24 @@ export class Controller {
     if (code !== null && code !== this.state.code) this.log(`${s.validation}: ${HINTS[code] ?? code}`);
     this.recording?.sample(s);
     const stableAt = s.freshPulse ? (s.pulseStable === false ? null : now - this.started) : this.state.stableAt;
-    this.update({ stableAt, code,
+    this.update({ stableAt, code, fps: s.fps ?? this.state.fps,
       status: s.status ?? this.state.status, landmarks: s.landmarks, lastData: now - this.started });
+    if (this.state.real && this.firstGood === undefined) {
+      if (code !== null) this.beginPreflight();
+      this.checkPreflight();
+      if (this.firstGood === undefined) return;
+    } else if (!this.state.real && this.firstGood === undefined && code === 0) this.beginCountdown();
+    if (this.missingSince !== undefined && now - this.missingSince > 1000) return this.pause();
+    if (code === 1 || s.landmarks?.length === 0) {
+      if (this.missingSince === undefined) {
+        this.missingSince = now;
+        this.missingTimer = setTimeout(() => this.pause(), 1001);
+      }
+    } else if (code === 0 || s.landmarks?.length) {
+      clearTimeout(this.missingTimer);
+      this.missingSince = undefined;
+    }
+    if (this.state.real && this.state.challenge && this.pauseForLight(code, now)) return;
     const turnGrace = turn && (code === 3 || code === 4 || (code !== null && code >= 13 && code <= 17));
     if ((code !== 0 && !turnGrace) || s.pulseBpm === null || (this.lastPulseAt !== undefined && now - this.lastPulseAt > 1500)) {
       this.pulseReady = false;
@@ -330,52 +444,58 @@ export class Controller {
     if (this.state.challenge && now - this.started - this.state.promptedAt >= STEP_MS) return this.timeoutStep();
     if (eyeStep && this.cueAt !== undefined && now - this.cueAt >= 3000) return this.timeoutStep();
     const stamp = s.landmarkTimestamp ?? now * 1000;
-    if (this.state.real && code === 0 && s.landmarks && stamp > this.lastMesh) {
+    if (eyeStep && code !== 0) this.eyes.gap();
+    if (this.state.real && s.landmarks && stamp > this.lastMesh) {
       this.lastMesh = stamp;
-      const pair = eyeRatios(s);
-      this.unusableMesh = !pair;
+      const pair = code === 0 ? eyeRatios(s) : undefined;
       if (eyeStep) {
-        if (stamp < (this.cueAt ?? (this.started + this.state.promptedAt)) * 1000) return;
-        if (!pair) return this.prompt(true);
-        this.eyes.observe(pair, stamp / 1000);
-        if (this.eyes.ready && this.cueAt === undefined) clearTimeout(this.eyeTimer);
+        if (!pair) {
+          this.eyes.gap();
+          this.invalidSince ??= now;
+          if (!this.eyes.cued && now - this.invalidSince >= 1000) this.prompt(true);
+          return;
+        }
+        this.invalidSince = undefined;
+        this.eyes.observe(pair, stamp / 1000, faceHeight(s));
+        if (this.eyes.ready && this.cueAt === undefined) {
+          this.eyeDue = undefined;
+          clearTimeout(this.eyeTimer);
+        }
         if (this.eyes.cued && this.cueAt === undefined) {
+          // Later captures already in this packet precede the audible cue.
+          if (Number.isSafeInteger(s.landmarkPacketEnd)) this.lastMesh = Math.max(stamp, s.landmarkPacketEnd!);
           this.cueAt = now;
-          this.eyeTimer = setTimeout(() => this.timeoutStep(), 3000);
+          this.eyeDue = now + 3000;
+          this.armEyeTimer();
           this.update({ openEyes: true });
         }
         if (this.eyes.reopened) return this.completeStep();
-      } else if (this.state.countdown && pair) this.eyes.calibrate(pair);
+      } else if ((this.state.countdown || turn) && pair) this.eyes.calibrate(pair, faceHeight(s));
     }
-    if (detector && (code === 0 || turnGrace) && detector(s)) this.completeStep();
-    else this.checkVerification();
+    if (detector && (code === 0 || turnGrace) && detector(s)) {
+      if (Number.isSafeInteger(s.landmarkPacketEnd)) this.lastMesh = Math.max(this.lastMesh, s.landmarkPacketEnd!);
+      this.completeStep();
+    } else this.checkVerification();
   }
   start() {
     if (this.session || this.state.phase === "verified" || Date.now() < this.state.retryAt) return;
     clearInterval(this.clock);
-    this.update({ phase: "consent", completed: [], challenge: null, timedOut: false, error: false, notice: "" });
+    this.releasePreview();
+    this.update({ phase: "consent", previewOnly: false, completed: [], challenge: null, timedOut: false, error: false, notice: "" });
   }
   async continueCheck() {
     if (this.state.phase !== "consent") return;
     if (this.needsReview && Date.now() - this.reviewedAt < 3000) return this.pause();
     const { available, unavailable, real, recordEnabled } = this.state;
     const session = this.session = Symbol();
-    if (this.proposal?.requirePresence) {
-      if (!real || !this.sources.presence) return this.presenceFailed(session);
-      this.update({ phase: "submitting", notice: "Preparing live check…", error: false });
-      try {
-        const id = this.proposal.id;
-        const { nonce } = await this.sources.presence.startPresence(id);
-        if (this.session !== session) return this.abandon(id, nonce, []);
-        this.nonce = nonce;
-      } catch { return this.presenceFailed(session); }
-    }
+    if (this.proposal?.requirePresence && (!real || !this.sources.presence)) return this.presenceFailed(session);
     this.started = Date.now();
     this.closure = new ClosureTracker();
     this.eyes = new EyeStep();
-    this.lastMesh = 0;
+    this.lastMesh = -Infinity;
     this.cueAt = undefined;
-    this.unusableMesh = false;
+    this.capAt = Infinity;
+    this.dimSince = undefined;
     this.lastNote = undefined;
     this.firstGood = undefined;
     this.plan = undefined;
@@ -394,6 +514,8 @@ export class Controller {
     }
     const fail = () => {
       if (this.session !== session) return;
+      if (this.state.dim) return this.failCheck(dimHint);
+      if (this.preflight && (this.state.code === 11 || (this.state.fps ?? 24) < 24)) return this.expireMeasurement();
       this.finish("Measurement unavailable");
       this.update({ phase: "idle", real: false, unavailable: true, error: true,
         notice: this.proposal?.requirePresence ? "Camera unavailable. Try again or dismiss this request."
@@ -403,6 +525,7 @@ export class Controller {
       this.active = this.sources.real!();
       await this.active.start(sample, fail, stream => {
         if (this.session !== session) return;
+        this.beginPreflight();
         const settings = stream.getVideoTracks()[0]?.getSettings();
         const resolution = settings ? `${settings.width ?? "?"} × ${settings.height ?? "?"} @ ${settings.frameRate?.toFixed(0) ?? "?"} fps requested` : "";
         this.update({ stream, resolution });
@@ -421,9 +544,13 @@ export class Controller {
       method: "smartspectra", liveSignal: false, attention: "low", challenge, completedAt: Date.now(),
     } }).catch(() => {});
   }
-  private finish(reason: string, keepPreview = false) {
+  private finish(reason: string, preview: "off" | "still" | "live" = "off") {
     if (!this.session) return;
     this.session = undefined;
+    clearTimeout(this.cap);
+    this.cap = undefined;
+    clearTimeout(this.dimTimer);
+    this.preflight = false;
     this.detect = undefined;
     if (this.nonce) {
       this.abandon(this.proposal!.id, this.nonce, this.state.completed);
@@ -444,8 +571,11 @@ export class Controller {
       this.log("Recording could not be finalized");
     }
     this.recording = undefined;
-    if (!keepPreview) this.releasePreview();
-    this.active?.stop();
+    if (preview === "off") this.releasePreview();
+    if (preview === "live" && this.active?.stopProcessing) {
+      this.active.stopProcessing();
+      this.previewSource = this.active;
+    } else this.active?.stop();
     this.active = undefined;
     this.sources.mock.stop();
     this.update({ starting: false, elapsed: Date.now() - this.started });
@@ -456,6 +586,7 @@ export class Controller {
     if (this.state.phase === "approved" || this.state.phase === "rejected") return;
     this.clearDecision();
     this.finish(response.approved ? "Approved" : "Rejected");
+    if (this.state.previewOnly) this.close();
     this.update({ phase: response.approved ? "approved" : "rejected", real: false, error: false, notice: "" });
   };
   private clearDecision() {
@@ -465,6 +596,10 @@ export class Controller {
     this.releasePreview();
   }
   close = () => {
+    if (this.state.previewOnly) {
+      this.releasePreview();
+      this.update({ previewOnly: false, notice: "", error: false, timedOut: false });
+    }
     if (this.state.phase === "consent") {
       this.update({ phase: "idle", notice: "" });
       return;

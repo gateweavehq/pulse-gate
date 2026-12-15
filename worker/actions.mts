@@ -133,7 +133,7 @@ export function policyGuide() {
     example("Granting admin access", "access.grant", { user: "user@example.com", role: "admin" }),
     example("Risky shell commands", "shell.command", { ...shell, command: "npm publish" }),
     example("Other shell commands", "shell.command", { ...shell, command: "pwd" }),
-    example("Payments over your limits", "payments.send", payment),
+    example(`Payments over your limits (under €${maxPayment / 100})`, "payments.send", payment),
   ];
   const requested = example("Any request where the agent asks for a live check", "payments.send", payment, true);
   return { maxPayment, paymentLabels: [...paymentActions.values()], rows, requested };

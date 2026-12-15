@@ -18,6 +18,13 @@ window.createRealSignal = (): RealSignal => {
       ...(supportsBlinking ? [MetricType.BLINKING] : [])],
   });
   let stopped = false;
+  const stopProcessing = () => {
+    if (stopped) return;
+    stopped = true;
+    sdk.destroy();
+  };
+  let released = false;
+  let lastMesh = -Infinity;
   let stream: MediaStream | undefined;
   let frame: AutoFrame | undefined;
   let tuner: ReturnType<typeof createTuner> | undefined;
@@ -107,16 +114,24 @@ window.createRealSignal = (): RealSignal => {
             saveTuning(camera, { ...tuner.tuning, minFps: applied.frameRate ? tuner.tuning.minFps : 0 });
             sample.note = `live presence signal found: saved settings for this camera (gain ${tuner.tuning.gain}, min fps ${tuner.tuning.minFps || "any"})`;
           }
-          const latest = metrics.face?.landmarks?.at(-1);
-          if (latest) {
+          // A packet can span a whole closure. Publish each capture once,
+          // while crediting the pulse and attention samples only on the last.
+          const series = metrics.face?.landmarks ?? [];
+          if (series.length) sample.landmarkPacketEnd = Number(series.at(-1).timestamp?.toString());
+          for (const latest of series) {
+            if (stopped) return;
+            const stamp = Number(latest.timestamp?.toString());
+            if (!Number.isSafeInteger(stamp) || stamp <= lastMesh) continue;
+            lastMesh = stamp;
             const points = (latest.value ?? [])
-              .map((p: { x?: number | null; y?: number | null }) => [p.x, p.y])
+              .map((p: { x?: number | null; y?: number | null }) => [p?.x, p?.y])
               .filter((p: unknown[]): p is [number, number] => p.every(v => typeof v === "number" && Number.isFinite(v)));
             // Filtering is safe for framing but could shift mesh indices.
             sample.invalidMesh = points.length !== latest.value?.length;
-            sample.landmarkTimestamp = Number(latest.timestamp?.toString()) || Date.now() * 1000;
+            sample.landmarkTimestamp = stamp;
             sample.landmarks = points;
             frame?.update(sample.landmarks);
+            if (latest !== series.at(-1)) publish();
           }
           sample.blinking = metrics.face?.blinking?.map((b: { detected: boolean; timestamp: number | { toString(): string } }) =>
             ({ detected: b.detected, timestamp: Number(b.timestamp?.toString()) }));
@@ -163,12 +178,13 @@ window.createRealSignal = (): RealSignal => {
       if (stopped) return;
       await sdk.start();
     },
+    stopProcessing,
     stop() {
-      if (stopped) return;
-      stopped = true;
+      if (released) return;
+      released = true;
       frame?.stop();
       stream?.getTracks().forEach(track => track.stop());
-      sdk.destroy(); // Cancels pending start, stops cloned tracks and retires the native session.
+      stopProcessing();
     },
   };
 };

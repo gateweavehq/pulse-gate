@@ -49,7 +49,7 @@ test("verified shows the camera-off status, countdown and enabled Approve in the
 
 test("real proposal shows its summary and gates QR handoff on verification", () => {
   const { StagingConfirmation } = require("../dist/ui/StagingConfirmation");
-  const proposal = { id: "proposal", summary: "Send €12.34 to vendor@gateweave.com (test only)",
+  const proposal = { id: "proposal", approverName: "Alex", summary: "Send €12.34 to vendor@gateweave.com (test only)",
     args: { amountMinor: 1234, recipient: "vendor@gateweave.com" }, expiresAt: Date.now() + 60000 };
   const large = renderToString(createElement(StagingConfirmation, {
     proposal: { ...proposal, args: { ...proposal.args, amountMinor: 490000 } }, waiting: 0, status: "pending", dismiss() {}, verified: false,
@@ -62,10 +62,8 @@ test("real proposal shows its summary and gates QR handoff on verification", () 
   assert.match(card(false), />Agent request: (<!-- -->)?Send €12.34 to vendor@gateweave.com \(test only\)</);
   assert.match(card(false), /class="request-amount">€12.34</);
   assert.match(card(false), /class="request-recipient">.*vendor@gateweave.com</);
-  assert.doesNotMatch(card(false), /Scan with your phone|Open on this computer/);
-  assert.match(card(true), /Approve with your passkey/);
-  assert.match(card(true), /Scan with your phone/);
-  assert.match(card(true), /Open on this computer/);
+  assert.doesNotMatch(card(false), /Approve as|Open approval page/);
+  assert.match(card(true), /Approve as Alex.*Open approval page.*Or scan with the phone signed in as Alex.*Reject on the approval page/s);
 });
 
 test("spoken guide respects persistent mute and skips unavailable speech", t => {
@@ -91,6 +89,8 @@ test("spoken guide respects persistent mute and skips unavailable speech", t => 
     }
   }
   saveVoiceMuted(true);
+  const { Guide } = require("../dist/ui/Guide");
+  assert.match(renderToString(createElement(Guide, { state: { phase: "consent", completed: [] } })), /aria-label="Unmute voice"/);
   sequence();
   assert.deepEqual(spoken, []);
   saveVoiceMuted(false);
@@ -111,6 +111,11 @@ test("reduced motion keeps static cues, sound waves and mute control", t => {
   assert.match(html, /lucide-audio-lines/);
   assert.match(html, /Close your eyes. Open them when you hear the tone./);
   assert.match(html, /Mute voice/);
+  assert.equal(html.split("<details")[0].match(/Close your eyes/g).length, 1);
+  state.challenge = null;
+  state.countdown = 3;
+  assert.match(render(controller), /<b aria-hidden="true">3<\/b>/);
+  state.countdown = 0;
   state.challenge = "turn-right";
   assert.match(render(controller), /data-right="true"/);
 });

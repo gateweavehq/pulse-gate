@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, Eye, EyeClosed, AudioLines, Smile, Volume2, VolumeX } from "lucide-react";
 import { instructions } from "../liveness";
-import type { Snapshot } from "./controller";
+import { dimHint, type Snapshot } from "./controller";
 
 const preference = "pulsegate.voiceMuted";
 export function voiceMuted() {
@@ -38,12 +38,13 @@ function chime() {
 export function guidePrompt(s: Snapshot) {
   if (s.phase === "idle" && s.timedOut) return s.notice;
   if (s.phase !== "waiting" && s.phase !== "submitting" && s.phase !== "verified") return "";
+  if (s.dim) return dimHint;
   if (s.completed.length === 2) return "Done";
   if (!s.challenge || s.phase !== "waiting") return "";
   if (s.challenge === "close-eyes") return s.openEyes ? "Open your eyes" : "Close your eyes";
   if (s.returning) return "Now look back";
   const turn = s.challenge === "turn-left" ? "Turn your head left" : "Turn your head right";
-  return s.fallback ? "Eye check unavailable. " + turn : turn;
+  return s.fallback ? "Eye step unavailable. " + turn : turn;
 }
 
 export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean }) {
@@ -72,15 +73,15 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
   const active = s.phase === "waiting";
   const success = flash && (active || s.phase === "verified" || s.phase === "submitting");
   const closing = s.challenge === "close-eyes" && !opening;
-  const showCue = active && s.challenge;
+  const showCue = active && !s.dim && s.challenge;
   return <>
     {(active || s.phase === "consent") && <div className="guide">
-      <button type="button" aria-pressed={muted} aria-label="Mute voice" onClick={() => {
+      <button type="button" aria-label={muted ? "Unmute voice" : "Mute voice"} onClick={() => {
         saveVoiceMuted(!muted);
         setMuted(!muted);
       }}>{muted ? <VolumeX /> : <Volume2 />}{muted ? "Unmute" : "Mute"}</button>
       {active && <div role="status" aria-live="polite" aria-atomic="true">
-        {s.countdown > 0 && <><b>{s.countdown}</b>Get ready</>}
+        {s.countdown > 0 && <><b aria-hidden="true">{s.countdown}</b>Get ready</>}
         {showCue && <div aria-hidden="true" key={s.challenge} className={reduced ? "cue" : "cue animate-guide"}>
           {closing ? <div className="eye-cue">
             {!reduced && <Eye />}<EyeClosed /><AudioLines />
@@ -88,7 +89,7 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
             <ArrowLeft /><Smile />
           </div>}
         </div>}
-        {showCue ? (closing ? instructions["close-eyes"] : prompt) : !s.countdown && !success && (s.completed.length ? "Hold still" : "Look at the camera")}
+        {s.dim ? prompt : showCue ? (closing ? instructions["close-eyes"] : prompt) : !s.countdown && !success && (s.completed.length ? "Hold still" : "Look at the camera")}
       </div>}
     </div>}
     {success && <div className="step-success" data-next={!!showCue} aria-hidden="true"><Check /></div>}

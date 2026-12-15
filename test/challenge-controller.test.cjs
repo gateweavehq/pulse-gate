@@ -21,7 +21,7 @@ async function setup(t, calibrate = true, choice = .5) {
   t.after(ui.close);
   function frame(ms, { bpm = 72, code = 0, x = .5, detected = false, left = detected ? .2 : 1, right = left, landmarks = mesh(left, right, x) } = {}) {
     t.mock.timers.tick(ms);
-    emit({ frameWidth: 640, pulseBpm: bpm, freshPulse: bpm !== null, breathRate: null, waveform: 0, validationCode: code,
+    emit({ fps: 30, frameWidth: 640, pulseBpm: bpm, freshPulse: bpm !== null, breathRate: null, waveform: 0, validationCode: code,
       landmarks, blinking: [{ detected, timestamp: Date.now() * 1000 }] });
   }
   if (calibrate) countdown(t, emit, { validationCode: 0, pulseBpm: null });
@@ -73,9 +73,11 @@ for (const [code, gap, preserved] of [[3, 500, true], [17, 1500, true], [3, 1501
   });
 }
 
-test("landmarks without eye points immediately replace the eye step", async t => {
+test("one bad frame keeps the eye step and sustained missing eye points replace it", async t => {
   const { ui, frame } = await setup(t, true, 0);
   frame(33, { landmarks: [[.5, .4]] });
+  assert.equal(ui.snapshot().challenge, "close-eyes");
+  for (let i = 0; i < 10; i++) frame(100, { landmarks: [[.5, .4]] });
   assert.equal(ui.snapshot().challenge, "turn-right");
   assert.equal(ui.snapshot().fallback, true);
 });
@@ -200,10 +202,12 @@ test("real check waits for acceptance and sends only completed steps and presenc
   t.mock.timers.tick(3000);
   ui.start();
   await ui.continueCheck();
+  emit({ fps: 30, validationCode: 0 });
+  await Promise.resolve();
   countdown(t, emit, { validationCode: 0, pulseBpm: null });
   for (let i = 0; i < 8; i++) {
     if (i) t.mock.timers.tick(300);
-    emit({ frameWidth: 640, pulseBpm: 72, freshPulse: true, breathRate: null, waveform: .3, validationCode: 0,
+    emit({ fps: 30, frameWidth: 640, pulseBpm: 72, freshPulse: true, breathRate: null, waveform: .3, validationCode: 0,
       landmarks: mesh(i < 4 ? .2 : 1, undefined, i === 5 ? .6 : .5) });
   }
   assert.equal(ui.snapshot().phase, "submitting");
@@ -260,9 +264,9 @@ test("consent gates getUserMedia and nonce on every check and Cancel keeps the r
     assert.match(html, /<ul id="consent-summary"><li>Camera used only for this check<.*Video stays on this computer.*Required checks send pass or fail, step names and timing.*Continue.*<details><summary>Details.*id="consent-text"/s);
     const browser = require("node:fs").readFileSync("staging/assets/index.html", "utf8");
     assert.match(browser, /Camera used only for this check.*<details id="camera-details"><summary>Details<.*id="consent-text"/s);
-    const copy = html.match(/id="consent-text">([^<]+)/)[1];
-    assert.equal(copy, "The camera is used only for this check. Video is processed on this computer and never leaves it. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time.");
-    assert.ok(require("node:fs").readFileSync("staging/assets/app.js", "utf8").includes(copy));
+    const copy = html.match(/id="consent-text">([^<]+)/)[1].replaceAll("&#x27;", "\u0027");
+    assert.equal(copy, "The camera is used only for this check. Video is processed on this computer and never leaves it. The SmartSpectra software checks its license with Presage's servers; video and images never leave this computer. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time.");
+    assert.equal(copy, require("../shared/consent.cjs").consentText);
   }
   consent(0);
   ui.close();
@@ -271,6 +275,13 @@ test("consent gates getUserMedia and nonce on every check and Cancel keeps the r
   assert.equal(finishPresence.mock.callCount(), 0);
   consent(0);
   await ui.continueCheck();
+  const pass = () => {
+    require("./eye-frames.cjs").preview(ui);
+    events.emit("validationStatus", 0);
+  };
+  assert.equal(startPresence.mock.callCount(), 0);
+  pass();
+  await Promise.resolve();
   assert.equal(startPresence.mock.calls[0].arguments[0], id);
   assert.equal(getUserMedia.mock.callCount(), 1);
   events.emit("validationStatus", 1);
@@ -284,20 +295,23 @@ test("consent gates getUserMedia and nonce on every check and Cancel keeps the r
   consent(1);
   await ui.continueCheck();
   assert.equal(getUserMedia.mock.callCount(), 2);
+  pass();
+  await Promise.resolve();
   ui.close();
   assert.equal(finishPresence.mock.calls[1].arguments[0].result.attention, "low");
   ui.selectReal(true);
   consent(2);
-  const pending = ui.continueCheck();
+  await ui.continueCheck();
+  pass();
   ui.close();
-  await pending;
-  assert.equal(getUserMedia.mock.callCount(), 2);
+  await Promise.resolve();
+  assert.equal(getUserMedia.mock.callCount(), 3);
   assert.equal(finishPresence.mock.calls[2].arguments[0].nonce, (await startPresence.mock.calls[2].result).nonce);
 });
 
 test("companion and browser UI avoid forbidden wording", () => {
   const forbidden = /\bbpm\b|heart|health|stress|fatigue|tired|medical|diagnos|breathing|pulse\s+(confirmed|verified)/i;
-  for (const path of ["worker/actions.mts", "worker/staging.mts", "src/ui/App.tsx", "src/ui/Guide.tsx", "src/liveness.ts", "staging/assets/index.html", "src/ui/Camera.tsx", "src/ui/Confirmation.tsx",
+  for (const path of ["shared/consent.cjs", "web/privacy.html", "src/ui/guidance.ts", "src/smartspectra.ts", "src/adaptive.ts", "worker/actions.mts", "worker/staging.mts", "src/ui/App.tsx", "src/ui/Guide.tsx", "src/liveness.ts", "staging/assets/index.html", "src/ui/Camera.tsx", "src/ui/Confirmation.tsx",
     "src/ui/StagingConfirmation.tsx", "src/ui/controller.ts", "staging/assets/app.js"]) {
     const source = require("node:fs").readFileSync(path, "utf8");
     assert.equal(source.match(forbidden)?.[0], undefined, path);
@@ -310,10 +324,12 @@ test("missing second-step eye points preserves the first turn and prompts the op
   const completed = ui.snapshot().completed;
   assert.equal(ui.snapshot().challenge, "close-eyes");
   frame(33, { landmarks: [[.5, .4]] });
+  assert.equal(ui.snapshot().challenge, "close-eyes");
+  for (let i = 0; i < 10; i++) frame(100, { landmarks: [[.5, .4]] });
   assert.equal(ui.snapshot().challenge, "turn-right");
   assert.deepEqual(ui.snapshot().completed, completed);
   const { guidePrompt } = require("../dist/ui/Guide");
-  assert.equal(guidePrompt(ui.snapshot()), "Eye check unavailable. Turn your head right");
+  assert.equal(guidePrompt(ui.snapshot()), "Eye step unavailable. Turn your head right");
   frame(200, { x: .42 });
   assert.equal(guidePrompt(ui.snapshot()), "Now look back");
   frame(200);
@@ -403,4 +419,147 @@ test("requested two-second closure keeps attention ok through verification", asy
   frame(100);
   assert.equal(ui.snapshot().attention, "ok");
   assert.equal(ui.snapshot().phase, "verified");
+});
+
+async function preflight(t, response = async () => ({ nonce: crypto.randomUUID(), approverName: "Alex" })) {
+  t.mock.timers.enable({ apis: ["Date","setTimeout","setInterval"], now: 5000 });
+  let emit;
+  const startPresence = t.mock.fn(response);
+  const signal = {
+    start: t.mock.fn((callback, fail, opened) => { emit = callback; opened({ getVideoTracks: () => [] }); }),
+    stopProcessing: t.mock.fn(), stop: t.mock.fn(),
+  };
+  const ui = new Controller({ mock: new MockSignal(), real: () => signal,
+    presence: { startPresence, finishPresence: async () => ({}) } });
+  t.after(ui.close);
+  ui.configure({ realAvailable: true });
+  ui.review({ id: crypto.randomUUID(), requirePresence: true });
+  t.mock.timers.tick(3000);
+  ui.selectReal(true);
+  ui.start();
+  assert.equal(signal.start.mock.callCount(), 0);
+  assert.equal(startPresence.mock.callCount(), 0);
+  await ui.continueCheck();
+  assert.equal(startPresence.mock.callCount(), 0);
+  return { ui, signal, startPresence, sample: (fps, validationCode = 0) => emit({ fps, validationCode, pulseBpm: null }) };
+}
+
+test("low frame rate never requests a nonce and leaves only the preview until retry", async t => {
+  const { ui, signal, startPresence, sample } = await preflight(t);
+  sample(undefined);
+  require("./eye-frames.cjs").preview(ui, 17);
+  t.mock.timers.tick(6000);
+  assert.equal(startPresence.mock.callCount(), 0);
+  assert.equal(signal.stopProcessing.mock.callCount(), 1);
+  assert.equal(ui.snapshot().previewOnly, true);
+  assert.ok(ui.snapshot().stream);
+  assert.equal(require("../dist/ui/Guide").guidePrompt(ui.snapshot()),
+    "Too dark for the camera. Turn on a light facing you, then try again.");
+  ui.start();
+  assert.equal(signal.stop.mock.callCount(), 1);
+  assert.equal(ui.snapshot().phase, "consent");
+  assert.equal(signal.start.mock.callCount(), 1);
+});
+
+test("preflight needs both 24 fps and forward validation before a single nonce and countdown", async t => {
+  const { ui, startPresence, sample } = await preflight(t);
+  sample(17);
+  sample(24, 17);
+  sample(30, 11);
+  t.mock.timers.tick(5500);
+  assert.equal(startPresence.mock.callCount(), 0);
+  sample(17);
+  require("./eye-frames.cjs").preview(ui, 24);
+  assert.equal(startPresence.mock.callCount(), 1);
+  sample(25);
+  assert.equal(ui.snapshot().countdown, 0);
+  await Promise.resolve();
+  assert.equal(startPresence.mock.callCount(), 1);
+  assert.equal(ui.snapshot().countdown, 3);
+  assert.equal(ui.snapshot().approverName, "Alex");
+});
+
+test("no face spends no nonce and gives centering guidance", async t => {
+  const { ui, startPresence, sample } = await preflight(t);
+  sample(30, 1);
+  t.mock.timers.tick(6000);
+  assert.equal(ui.snapshot().notice, "Center your face in the frame.");
+  assert.equal(startPresence.mock.callCount(), 0);
+});
+
+test("the SDK session cap stops a pending nonce request below the insight interval", async t => {
+  const { SESSION_MS } = require("../dist/session");
+  const { ui, sample, signal } = await preflight(t, () => new Promise(() => {}));
+  sample(30);
+  t.mock.timers.tick(44999);
+  assert.equal(signal.stop.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(signal.stop.mock.callCount(), 1);
+  assert.equal(ui.snapshot().notice, "Took too long. Start a new check.");
+  assert.ok(SESSION_MS < 60000);
+});
+
+test("nonce limit explains how long to wait", async t => {
+  const { ui, sample } = await preflight(t, async () => ({ limited: true }));
+  sample(30);
+  await Promise.resolve();
+  assert.match(ui.snapshot().notice, /Wait two minutes/);
+});
+
+test("low light pauses a turn and excludes the pause from its duration", async t => {
+  const { ui, frame } = await setup(t);
+  frame(11000, { code: 11 });
+  assert.equal(require("../dist/ui/Guide").guidePrompt(ui.snapshot()), "Too dark. Turn on a light facing you.");
+  frame(4800, { x: .58 });
+  frame(300);
+  assert.equal(ui.snapshot().completed[0].duration, 11300);
+  assert.equal(ui.snapshot().challenge, "close-eyes");
+});
+
+test("low light for five seconds fails with the spoken reason even during an eye step", async t => {
+  const { ui, frame } = await setup(t, true, 0);
+  frame(33, { code: 11 });
+  frame(4999, { code: 11 });
+  assert.equal(ui.snapshot().challenge, "close-eyes");
+  t.mock.timers.tick(1);
+  assert.equal(ui.snapshot().phase, "idle");
+  assert.equal(ui.snapshot().notice, "Too dark. Turn on a light facing you.");
+});
+
+test("tilted photo cannot cue or pass the eye step", async t => {
+  const { ui, frame } = await setup(t, true, 0);
+  const landmarks = mesh().map(([x, y]) => [x, .5 * y]);
+  for (let i = 0; i <= 27; i++) frame(i % 3 ? 33 : 34, { landmarks });
+  frame(33);
+  assert.equal(ui.snapshot().completed.length, 0);
+  assert.equal(ui.snapshot().openEyes, false);
+});
+
+test("post-turn noise and one bad mesh do not replace a genuine closure", async t => {
+  const { ui, frame } = await setup(t);
+  frame(100, { x: .58 });
+  frame(100, { landmarks: [[.5,.4]] });
+  for (let i = 0; i < 7; i++) frame(100, { code: 17 });
+  frame(33, { landmarks: [] });
+  assert.equal(ui.snapshot().challenge, "close-eyes");
+  hold(frame);
+  assert.equal(ui.snapshot().completed[1].action, "close-eyes");
+});
+
+test("missing face still pauses the eye step", async t => {
+  const { ui, frame } = await setup(t, true, 0);
+  frame(33, { code: 1 });
+  t.mock.timers.tick(1001);
+  assert.equal(ui.snapshot().phase, "paused");
+});
+
+test("one marginal frame is tolerated but an invalid mesh breaks the closed run", async t => {
+  const { ui, frame } = await setup(t, true, 0);
+  for (let i = 0; i < 5; i++) frame(100, { left: .3 });
+  frame(33, { landmarks: [[.5,.4]] });
+  for (let i = 0; i < 4; i++) frame(100, { left: .3 });
+  assert.equal(ui.snapshot().openEyes, false);
+  frame(100, { left: .56 });
+  for (let i = 0; i < 3; i++) frame(100, { left: .3 });
+  assert.equal(ui.snapshot().openEyes, true);
 });

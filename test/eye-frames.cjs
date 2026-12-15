@@ -15,10 +15,20 @@ function mesh(left = 1, right = left, x = .5) {
 
 function countdown(t, emit, sample) {
   for (let i = 0; i < 10; i++) {
-    emit({ ...sample, frameWidth: 640, landmarks: mesh() });
+    emit({ fps: 30, ...sample, frameWidth: 640, landmarks: mesh() });
     t.mock.timers.tick(33);
   }
   t.mock.timers.tick(2670);
 }
 
-module.exports = { mesh, countdown };
+// Drive actual preview callbacks without relying on requested track settings.
+function preview(ui, fps = 30, video = { play: async () => {} }) {
+  let tick;
+  const start = performance.now();
+  ui.attachPreview(Object.assign(video, {
+    requestVideoFrameCallback(callback) { tick = callback; return 1; },
+    cancelVideoFrameCallback() {},
+  }), ui.snapshot().stream);
+  for (let i = 0; i <= fps; i++) tick(start + 1005 * i / fps, { mediaTime: i / fps });
+}
+module.exports = { mesh, countdown, preview };

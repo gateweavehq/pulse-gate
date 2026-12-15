@@ -28,7 +28,8 @@ function pendingProposal(origin: string, item: unknown): StagingProposal | undef
     || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)
     || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return;
   const entry = approverEntry(item);
-  if (entry) return { ...entry, digest, approvalUrl };
+  const { approverName } = item as StagingProposal;
+  if (entry) return { ...entry, digest, approvalUrl, ...(typeof approverName === "string" && { approverName }) };
 }
 
 export function stagingClient(origin: string, key: string, open: (url: string) => Promise<void>,
@@ -43,6 +44,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       method: "POST", redirect: "error", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(8000)]),
       headers: { authorization: "Bearer " + key, "content-type": "application/json" }, body: JSON.stringify(body),
     });
+    if (route === "presence/start" && response.status === 429) return { limited: true };
     if (!response.ok) throw new Error("Staging request unavailable");
     return response.json();
   }
@@ -103,9 +105,9 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
 
   async function status(id: unknown) {
     if (typeof id !== "string" || !uuid.test(id)) throw new Error("Invalid proposal");
-    const { status } = await post("status", { id, observeOnly: true });
+    const { status, approverName } = await post("status", { id, observeOnly: true });
     if (!statuses.includes(status)) throw new Error("Invalid proposal status");
-    return { status: status as ProposalStatus };
+    return { status: status as ProposalStatus, ...(typeof approverName === "string" && { approverName }) };
   }
 
   let endWatch = () => {};

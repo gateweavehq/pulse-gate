@@ -16,9 +16,11 @@ export interface SignalSample {
   note?: string;
   /** latest face landmark points in input-frame pixels or normalized units */
   landmarks?: [number, number][];
+  fps?: number;
   frameWidth?: number;
   frameHeight?: number;
   landmarkTimestamp?: number;
+  landmarkPacketEnd?: number;
   invalidMesh?: boolean;
   blinking?: { detected: boolean; timestamp: number }[];
   ts: number;
@@ -49,6 +51,7 @@ export interface RealSignal {
     onError: (detail?: string) => void,
     onStream?: (stream: MediaStream) => void,
   ): Promise<void>;
+  stopProcessing?(): void;
   stop(): void;
 }
 
@@ -61,6 +64,7 @@ export interface PresenceResult {
   attention: "ok" | "low";
 }
 export interface StagingProposal {
+  approverName?: string;
   requirePresence?: boolean;
   id: string; tool: string; summary: string; digest?: string; approvalUrl: string; expiresAt: number;
   args?: { amountMinor: number; recipient: string; currency: "EUR" };
@@ -71,9 +75,9 @@ declare global {
     pulsegate: {
       config(): Promise<{ debug?: boolean; realAvailable: boolean; record?: boolean; staging?: boolean }>;
       pending(): Promise<StagingProposal[]>;
-      status(id: string): Promise<{ status: ProposalStatus }>;
+      status(id: string): Promise<{ status: ProposalStatus; approverName?: string }>;
       watchStatus(id: string, update: (status: ProposalStatus) => void): () => void;
-      startPresence(id: string): Promise<{ nonce: string }>;
+      startPresence(id: string): Promise<{ nonce: string; approverName?: string } | { limited: true }>;
       finishPresence(input: { id: string; nonce: string; result: PresenceResult }): Promise<{ expiresAt: number }>;
       openApproval(id: string): Promise<void>;
       saveRecording?(session: string, name: string, bytes: Uint8Array): Promise<void>;

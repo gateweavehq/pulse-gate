@@ -70,6 +70,18 @@ export function eyeRatios(s: Partial<SignalSample>): Pair | undefined {
   if (left !== undefined && right !== undefined) return [left, right];
 }
 
+// Perpendicular distance from the outer eye line to the chin, in eye spans.
+// Uniform scale and roll cancel out, while pitching a flat image shrinks it.
+export function faceHeight(s: Partial<SignalSample>) {
+  const points = s.landmarks;
+  if (!points?.[33] || !points[152] || !points[263]) return NaN;
+  const normalized = points.every(([x, y]) => x <= 1.5 && y <= 1.5);
+  const aspect = normalized ? (s.frameHeight ?? 0) / (s.frameWidth ?? 0) : 1;
+  const [x, y] = points[33];
+  const dx = points[263][0] - x, dy = (points[263][1] - y) * aspect;
+  return Math.abs(dx * (points[152][1] - y) * aspect - dy * (points[152][0] - x)) / (dx * dx + dy * dy);
+}
+
 function median(values: number[]) {
   values.sort((a, b) => a - b);
   const middle = Math.floor(values.length / 2);
@@ -79,6 +91,9 @@ function median(values: number[]) {
 export class EyeStep {
   private frames: Pair[] = [];
   private baseline?: Pair;
+  private heights: number[] = [];
+  private height = 0;
+  private jitter = false;
   private since?: number;
   private last?: number;
   longestMs = 0;
@@ -87,35 +102,44 @@ export class EyeStep {
 
   get ready() { return !!this.baseline; }
 
-  calibrate(pair: Pair) {
-    if (!this.ready && pair.every(v => v > 0)) this.frames.push(pair);
+  calibrate(pair: Pair, height: number) {
+    if (!this.ready && Number.isFinite(height) && height > 0 && pair.every(v => v >= .15 && v <= .5)) {
+      this.frames.push(pair);
+      this.heights.push(height);
+    }
   }
 
   begin() {
     if (!this.ready && this.frames.length >= 10) {
       this.baseline = [median(this.frames.map(p => p[0])), median(this.frames.map(p => p[1]))];
+      this.height = median(this.heights);
+      this.heights = [];
       this.frames = [];
     }
   }
 
-  observe(pair: Pair, ms: number) {
-    if (!this.baseline) {
-      this.calibrate(pair);
-      this.begin();
-      return;
-    }
+  gap() {
+    this.since = undefined;
+    this.jitter = false;
+  }
+
+  observe(pair: Pair, ms: number, height: number) {
+    if (!this.baseline || !Number.isFinite(height) || height < .85 * this.height) return this.gap();
     const l = pair[0] / this.baseline[0], r = pair[1] / this.baseline[1];
     // Require uninterrupted evidence to earn the cue. Once latched, only
     // crossing the higher threshold with both eyes can finish the step.
-    if (this.last !== undefined && ms - this.last > 350) this.since = undefined;
+    if (this.last !== undefined && ms - this.last > 350) this.gap();
     this.last = ms;
     if (l < .55 && r < .55) {
       this.since ??= ms;
       const duration = ms - this.since;
       this.longestMs = Math.max(this.longestMs, duration);
       if (duration >= 700) this.cued = true;
+    } else if (this.since !== undefined && !this.jitter && l <= .8 && r <= .8) {
+      // Allow one marginal frame per run, never repeated oscillation.
+      this.jitter = true;
     } else {
-      this.since = undefined;
+      this.gap();
       if (this.cued && l > .8 && r > .8) this.reopened = true;
     }
   }

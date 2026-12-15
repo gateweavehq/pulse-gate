@@ -63,17 +63,29 @@ function Handoff({ proposal }: { proposal: StagingProposal }) {
       .catch(() => { if (live) setError("QR code unavailable. Open the approval on this computer."); });
     return () => { live = false; };
   }, [proposal.approvalUrl]);
-  return <div className="passkey-handoff"><h3>Approve with your passkey</h3>
+  // Shared queue messages omit device-specific fields. Required checks also
+  // return the account on the nonce, so a relink cannot leave a stale heading.
+  const [linked, setLinked] = useState("");
+  useEffect(() => {
+    if (proposal.approverName) return;
+    let live = true;
+    void window.pulsegate.status(proposal.id).then(result => {
+      if (live && result.approverName) setLinked(result.approverName);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [proposal.id, proposal.approverName]);
+  const name = proposal.approverName || linked;
+  return <div className="passkey-handoff"><h3>{name ? `Approve as ${name}` : "Approve with your passkey"}</h3>
+    <Button onClick={() => void window.pulsegate.openApproval(proposal.id).catch(() => setError("Approval page unavailable."))}>Open approval page</Button>
+    <p>{name ? `Or scan with the phone signed in as ${name}` : "Or scan with your phone"}</p>
     {image && <img src={image} width="200" height="200" alt="Approval QR code" />}
-    <p>Scan with your phone</p>
-    <Button onClick={() => void window.pulsegate.openApproval(proposal.id).catch(() => setError("Approval page unavailable."))}>Open on this computer</Button>
     <p>Reject on the approval page</p>{error && <p role="status">{error}</p>}
   </div>;
 }
 
 const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
 
-export function StagingConfirmation({ proposal, waiting, status, dismiss, verified, paused }: ReturnType<typeof useStagingQueue> & { verified: boolean; paused?: boolean }) {
+export function StagingConfirmation({ proposal, waiting, status, dismiss, verified, paused, approverName }: ReturnType<typeof useStagingQueue> & { verified: boolean; approverName?: string; paused?: boolean }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!proposal) return;
@@ -96,7 +108,7 @@ export function StagingConfirmation({ proposal, waiting, status, dismiss, verifi
       <ItemDescription role="status">{approved ? "Approved · receipt issued to the agent" : status === "rejected" ? "Rejected"
         : status === "expired" ? "Expired" : `Expires in ${seconds} s`}</ItemDescription>
       {waiting > 0 && <p>{waiting} more waiting</p>}
-      {status === "pending" && verified && seconds > 0 && <Handoff key={proposal.id} proposal={proposal} />}
+      {status === "pending" && verified && seconds > 0 && <Handoff key={proposal.id} proposal={{ ...proposal, approverName: approverName || proposal.approverName }} />}
     </ItemContent>
     {status === "pending" && !paused && <ItemActions><Button variant="outline" onClick={dismiss}>Dismiss</Button></ItemActions>}
   </Item>;

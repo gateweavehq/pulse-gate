@@ -188,6 +188,10 @@ function rememberCredential(id) {
   }
 }
 
+function accountHint(name) {
+  return `This approval is waiting for ${name}. Sign in as that account, or complete the live check on a computer linked to your account.`;
+}
+
 async function api(endpoint, body) {
   if (offline) throw new Error("Offline, cannot approve.");
   let response, result;
@@ -219,7 +223,8 @@ async function api(endpoint, body) {
       proposal = token = undefined;
       byId("review").hidden = true;
     }
-    const message = result.error === "invalid_rule" && result.detail ? result.detail : messages[result.error];
+    const message = result.error === "presence_required" && result.waitingFor ? accountHint(result.waitingFor)
+      : result.error === "invalid_rule" && result.detail ? result.detail : messages[result.error];
     throw Object.assign(new Error(message ?? "Staging is unavailable. Try again."), { code: result.error });
   }
   return result;
@@ -330,6 +335,9 @@ function showAccess() {
     if (!byId("snack").hidden) dismissSnack();
     byId("rules").replaceChildren();
     byId("rule-count").textContent = "";
+    byId("live-examples").replaceChildren();
+    byId("always-list").replaceChildren();
+    byId("guide-consent").textContent = "";
     byId("decisions").replaceChildren();
     byId("requests").replaceChildren();
     byId("badge").hidden = true;
@@ -493,7 +501,7 @@ const kinds = new Map([
   ["email.send", "Single-recipient emails"],
 ]);
 const editor = byId("rule-form");
-const consentText = "The camera is used only for this check. Video is processed on this computer and never leaves it. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time.";
+// The site build supplies consentText from shared/consent.cjs.
 let paymentCeiling;
 
 function renderGuide({ maxPayment, paymentLabels, rows, requested }) {
@@ -609,7 +617,7 @@ async function loadRules() {
     if (version !== navigation) return;
     byId("rule-count").textContent = "";
     byId("live-examples").replaceChildren();
-    byId("always-list").replaceChildren();
+    byId("always-list").replaceChildren(element("li", "Could not load requests that always ask you."));
     list.textContent = "Could not load automatic approvals.";
   }
 }
@@ -1017,7 +1025,7 @@ async function review() {
   byId("facts").replaceChildren(...reviewed.facts.flatMap(([label, value]) => [element("dt", label), element("dd", value)]));
   byId("summary").textContent = reviewed.summary;
   byId("consequences").textContent = reviewed.consequence +
-    (reviewed.requirePresence ? " Complete a live check in your linked companion before approving." : "");
+    (reviewed.waitingFor ? " " + accountHint(reviewed.waitingFor) : reviewed.requirePresence ? " Complete a live check in your linked companion before approving." : "");
   byId("camera-consent").hidden = !reviewed.requirePresence;
   byId("camera-details").open = false;
   byId("consent-text").textContent = consentText;

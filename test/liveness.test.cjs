@@ -16,15 +16,19 @@ test("EAR pairs upper and lower lids in pixels and normalized frames", () => {
 
 test("ten distinct open frames establish independent medians and reopening requires both eyes", () => {
   const step = new EyeStep();
-  for (let i = 0; i < 9; i++) step.observe([.3, .2], i * 33);
+  for (let i = 0; i < 9; i++) step.calibrate([.3, .2], 1);
   assert.equal(step.ready, false);
-  step.observe([.9, .8], 300);
+  step.calibrate([.9, .8], 1);
+  step.begin();
+  assert.equal(step.ready, false);
+  step.calibrate([.3,.2], 1);
+  step.begin();
   assert.equal(step.ready, true);
-  for (let i = 0; i <= 22; i++) step.observe([.16, .1], 333 + i * 33);
+  for (let i = 0; i <= 22; i++) step.observe([.16, .1], 333 + i * 33, 1);
   assert.equal(step.cued, true);
-  step.observe([.25, .15], 1100);
+  step.observe([.25, .15], 1100, 1);
   assert.equal(step.reopened, false);
-  step.observe([.25, .17], 1133);
+  step.observe([.25, .17], 1133, 1);
   assert.equal(step.reopened, true);
 });
 

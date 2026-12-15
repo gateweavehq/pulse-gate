@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
+import { consentText } from "../shared/consent.cjs";
 import vm from "node:vm";
 
 const site = new URL("../site/", import.meta.url);
@@ -187,4 +188,13 @@ test("staging sets light and dark theme colors and uses two columns on desktop",
   const desktop = read("styles.css", staging).split("@media (min-width: 960px)")[1];
   assert.match(desktop, /\.approve-app #tabs \{[^}]*flex-direction: column/);
   assert.match(desktop, /\.approve-app \.workspace \{[^}]*grid-template-columns: minmax\([^)]+\) minmax\(/);
+});
+
+test("the built browser shell embeds the companion consent and documents the SDK interval", () => {
+  assert.ok(read("app.js", staging).includes(JSON.stringify(consentText)));
+  for (const text of [read("privacy.html"), readFileSync("PRIVACY.md", "utf8"), readFileSync("README.md", "utf8")]) {
+    assert.match(text, /telemetry is off/i);
+    assert.match(text, /request[s]? no insights.*45 seconds.*60-second/s);
+    assert.match(text, /presagetech.com\/docs\/smartspectra-sdk\/llm-insights.md/);
+  }
 });

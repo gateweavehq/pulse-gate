@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { consentText } from "../shared/consent.cjs";
 import vm from "node:vm";
 import { policyGuide } from "../dist/worker/actions.mjs";
 
@@ -34,13 +35,14 @@ function runPage(context) {
   window.scrollTo = window.clearTimeout = () => {};
   window.setTimeout = (callback, delay) => { window.timer = { callback, delay }; };
 
-  for (const id of ["alert-switch", "tab-requests", "tab-rules", "tab-settings", "tab-history", "requests", "facts", "rules", "decisions"]) {
+  for (const id of ["alert-switch", "tab-requests", "tab-rules", "tab-settings", "tab-history", "requests", "facts", "rules", "decisions", "always-list", "live-examples"]) {
     const item = node(id);
     if (!item.setAttribute) Object.assign(item, domElement());
   }
   node("sheet").showModal = function() { this.open = true; };
   node("sheet").close = function() { this.open = false; };
   node("skeleton").hidden = false;
+  context.consentText = consentText;
   vm.runInNewContext(readFileSync(new URL("../staging/assets/app.js", import.meta.url), "utf8"), context);
 }
 
@@ -102,8 +104,7 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
     if (requirePresence) {
       assert.match(node("consequences").textContent, /linked companion/);
       node("camera-details").open = true;
-      const companion = readFileSync("src/ui/App.tsx", "utf8").match(/id="consent-text">([^<]+)/)[1];
-      assert.equal(node("consent-text").textContent, companion);
+      assert.equal(node("consent-text").textContent, consentText);
     } else {
       assert.equal(node("consequences").textContent, reviewFields.consequence);
     }
@@ -780,7 +781,7 @@ const actions = [
   ["shell.command", "Run a shell command", 'Run "echo <img>" in /tmp', "echo <img>"],
 ];
 
-async function mobilePage(hash = "#requests", guide = policyGuide()) {
+async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {}) {
   const nodes = new Map();
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, Object.assign(domElement(), { hidden: true, focus() {} }));
@@ -810,7 +811,7 @@ async function mobilePage(hash = "#requests", guide = policyGuide()) {
         case "/api/session": return Response.json({ signedIn: true });
         case "/api/pending": return Response.json(rows);
         case "/api/history": return Response.json(decisions);
-        case "/api/proposal": return Response.json({ ...rows.find(row => row.id === body.id), facts: [], status: "pending" });
+        case "/api/proposal": return Response.json({ ...rows.find(row => row.id === body.id), ...extra, facts: [], status: "pending" });
         case "/api/session/start": return Response.json({ id: "step", options: {} });
         case "/api/session/finish": return Response.json({ credentialId: "registered" });
         case "/api/policy?overview=1":
@@ -954,15 +955,16 @@ test("signed-in Settings switch registers routed keys and unsubscribes", async (
 test("Rules levels link in order and keep the shared consent on a policy failure", async () => {
   const html = readFileSync("staging/assets/index.html", "utf8");
   const levels = html.match(/<nav id="levels".*?<\/nav>/s)[0];
-  assert.deepEqual([...levels.matchAll(/href="#(.*?)">\s*<h2><svg.*?<\/svg>(.*?)<\/h2>/g)].map(m => m.slice(1)), [
+  assert.deepEqual([...levels.matchAll(/href="#(.*?)">(.*?)<\/a><\/h2>/g)].map(m => m.slice(1)), [
     ["automatic", "Automatic"], ["always", "Ask me"], ["live-guide", "Ask me with a live check"],
   ]);
   assert.match(html, /<details id="live-guide".*?How the live check works.*?id="guide-summary".*?id="guide-consent".*?<\/details>/s);
   const { node } = await mobilePage("#rules", null);
   assert.equal(node("rules").textContent, "Could not load automatic approvals.");
+  assert.match(node("always-list").children[0].textContent, /Could not load/);
   assert.equal(node("preferences").hidden, false);
   const companion = readFileSync("src/ui/App.tsx", "utf8");
-  assert.equal(node("guide-consent").textContent, companion.match(/id="consent-text">([^<]+)/)[1]);
+  assert.equal(node("guide-consent").textContent, consentText);
   assert.equal(node("guide-summary").children.map(line => "<li>" + line.textContent + "</li>").join(""),
     companion.match(/id="consent-summary">(.+?)<\/ul>/)[1]);
   const direct = await mobilePage("#live-guide");
@@ -1006,4 +1008,13 @@ test("Rules usage meters show daily values and turn amber only above 80%", async
     assert.equal(meter.children[0].className.includes("amber"), amber);
   }
   assert.equal(rows[1].children[1].textContent, "Off: asks you every time");
+});
+
+test("live check guidance names only the waiting account on a mismatch", async () => {
+  for (const waitingFor of [undefined, "Alex <img>"]) {
+    const { node } = await mobilePage("#approve=request_3", policyGuide(), { requirePresence: true, waitingFor, consequence: "Review." });
+    assert.equal(node("consequences").textContent, waitingFor
+      ? "Review. This approval is waiting for Alex <img>. Sign in as that account, or complete the live check on a computer linked to your account."
+      : "Review. Complete a live check in your linked companion before approving.");
+  }
 });

@@ -118,26 +118,21 @@ demonstrating enforcement, then create a fresh request.
 
 Give each executor its own agent key. The linked device key must be active
 and named exactly `companion`. See **Hosted deploy** below.
-For required checks, enroll the approver first. Link the device's existing
-agent ID to the intended account in D1, using the IDs from `staging_agents`
-and `staging_approvers`. Verify the account and device with their owner.
+Enroll the approver first. With Wrangler authenticated to the staging account,
+check the current link and then apply the change to the remote DB binding.
 
-```sql
-SELECT id, name, revoked_at FROM staging_agents WHERE name = 'companion' AND revoked_at IS NULL;
-SELECT id, name FROM staging_approvers WHERE revoked_at IS NULL;
-
-INSERT INTO staging_companions (agent_id, approver_id)
-VALUES ('<companion-agent-id>', '<enrolled-approver-id>');
+```sh
+node scripts/link-companion.mjs --config "$config" --agent companion --approver "Approver name" --dry-run
+node scripts/link-companion.mjs --config "$config" --agent companion --approver "Approver name"
 ```
 
-To unlink a revoked device, run the DELETE. To reassign an active device,
-use the UPDATE instead after confirming the new approver ID.
+Names are case-insensitive. If several active devices are named companion,
+use the device's agent ID for `--agent`. The command refuses missing or ambiguous
+matches. It replaces an existing link and reads it back to verify the change.
+To unlink a revoked device, run the following SQL with its agent ID.
 
 ```sql
 DELETE FROM staging_companions WHERE agent_id = '<companion-agent-id>';
-
-UPDATE staging_companions SET approver_id = '<new-enrolled-approver-id>'
-WHERE agent_id = '<companion-agent-id>';
 ```
 
 Each check and re-check asks for consent before requesting a nonce or opening
@@ -167,7 +162,7 @@ id=$(printf '%s' "$proposal" | jq -r .id)
 printf '{}' | agent pending | jq
 ```
 
-Run the companion presence check, scan the QR or open the approval on this
+Run the live check in the companion, scan the QR or open the approval on this
 computer, then review and approve with a registered passkey. The browser
 also supports rejection. In the same shell, claim the receipt and redeem it
 against the original payment.

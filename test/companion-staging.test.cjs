@@ -167,7 +167,8 @@ test("linked companion sends only the presence allowlist over the authenticated 
   const posts = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(options.headers.authorization, "Bearer test");
-    if (url.endsWith("/pending")) return Response.json([entry]);
+    if (url.endsWith("/pending")) return Response.json([{ ...entry, approverName: "Alex" }]);
+    if (url.endsWith("/status")) return Response.json({ status: "pending", approverName: "Alex", token: "private" });
     posts.push([url, JSON.parse(options.body)]);
     return Response.json({ nonce });
   });
@@ -175,6 +176,8 @@ test("linked companion sends only the presence allowlist over the authenticated 
   t.after(client.stop);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(client.pending()[0].requirePresence, true);
+  assert.equal(client.pending()[0].approverName, "Alex");
+  assert.deepEqual(await client.status(id), { status: "pending", approverName: "Alex" });
   assert.equal(client.pending()[0].args, undefined);
   assert.equal((await client.startPresence(id)).nonce, nonce);
   const result = { method: "smartspectra", liveSignal: true, attention: "ok", completedAt: Date.now(),

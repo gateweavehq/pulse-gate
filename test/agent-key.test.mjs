@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { linkCompanion } from "../scripts/link-companion.mjs";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
 
 test("key parser validates base32 ids and canonical 32-byte secrets", () => {
@@ -83,4 +84,34 @@ test("invite script prints only a hashed INSERT and writes the code once", t => 
   assert.ok(row.expires_at >= before + 86400000 && row.expires_at <= Date.now() + 86400000);
   assert.notEqual(run().status, 0);
   assert.equal(readFileSync(path, "utf8"), code);
+});
+
+
+test("link companion verifies remote upsert and refuses ambiguous approver names", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE staging_agents(id TEXT, name TEXT, revoked_at INTEGER);
+    CREATE TABLE staging_approvers(id TEXT, name TEXT, revoked_at INTEGER);
+    CREATE TABLE staging_companions(agent_id TEXT PRIMARY KEY, approver_id TEXT);
+    INSERT INTO staging_agents VALUES ('abc', 'companion', NULL);
+    INSERT INTO staging_approvers VALUES ('first', 'O''Neil', NULL), ('second', 'Lee', NULL);`);
+  const messages = [];
+  const run = args => {
+    assert.deepEqual(args.slice(0,-1), ["d1","execute","DB","--remote","--json","--config","config","--command"]);
+    assert.doesNotMatch(args.at(-1), /key_hash|credential|O'Neil/i);
+    return db.prepare(args.at(-1)).all();
+  };
+  const link = (agent, name, ...extra) => linkCompanion(["--config","config","--agent",agent,"--approver",name,...extra], run, s => messages.push(s));
+  link("COMPANION", "o'neil", "--dry-run");
+  link("ABC", "O'Neil");
+  link("abc", "lee");
+  assert.deepEqual(messages, ["current COMPANION → unlinked", "would link COMPANION → O'Neil",
+    "current ABC → unlinked", "linked ABC → O'Neil", "current abc → O'Neil", "linked abc → Lee"]);
+  assert.throws(() => link("abc", "' OR 1=1"), /approver, found 0/);
+  db.exec("INSERT INTO staging_approvers VALUES ('third','O''NEIL',NULL)");
+  assert.throws(() => link("abc", "O'Neil"), /approver, found 2/);
+  db.exec("INSERT INTO staging_agents VALUES ('other','companion',NULL)");
+  assert.throws(() => link("companion", "Lee"), /agent, found 2/);
+  assert.throws(() => link("unknown", "Lee"), /agent, found 0/);
+  assert.equal(db.prepare("SELECT approver_id FROM staging_companions").get().approver_id, "second");
 });

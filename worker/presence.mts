@@ -9,7 +9,7 @@ const step = z.strictObject({
 });
 const pass = z.strictObject({
   method: z.literal("smartspectra"), liveSignal: z.literal(true),
-  challenge: z.tuple([step, step]), completedAt: z.number().int().positive(),
+  challenge: z.tuple([step, step]).refine(([a, b]) => a.action !== b.action), completedAt: z.number().int().positive(),
   attention: z.literal("ok"),
 });
 const result = z.discriminatedUnion("attention", [pass, pass.extend({
@@ -35,7 +35,8 @@ export async function presenceOperation(db: PolicyDatabase, agentId: string, bod
       SELECT ?, s.id, s.action_hash, d.agent_id, a.id, ?, min(s.expires_at, ?) ${scope}
         AND (SELECT count(*) FROM staging_presence r
           WHERE r.proposal_id = s.id AND r.agent_id = d.agent_id AND r.expires_at > ?) < 5
-      RETURNING id AS nonce, expires_at AS expiresAt`)
+      RETURNING id AS nonce, expires_at AS expiresAt,
+        (SELECT name FROM staging_approvers WHERE id = staging_presence.approver_id) AS approverName`)
       .bind(crypto.randomUUID(), now, now + 120_000, agentId, body.id, now, now).first();
     if (created) return created;
     const eligible = await db.prepare(`SELECT 1 ${scope}`).bind(agentId, body.id, now).first();
