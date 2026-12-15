@@ -33,7 +33,10 @@ const messages = {
   staging_unavailable: "The service is having trouble. Try again later.",
   invalid_rule: "Check the amounts and action.",
   too_many_rules: "Turn off a rule before you add another.",
-  step_up_required: "Confirm with your passkey to change automatic approvals",
+  step_up_required: "Confirm with your passkey to continue",
+  invalid_label: "Enter a passkey name of 1 to 40 characters.",
+  last_passkey: "You need at least one passkey",
+  device_unavailable: "This device is no longer available.",
   unauthorized: "Sign in to continue.",
   invalid_push_keys: "We couldn’t set up alerts. Try another browser.",
   invite_refused: "This invite is unavailable. Request a new invite.",
@@ -599,7 +602,7 @@ function handle(id, callback, eventName = "click", target = id) {
     }
   };
   if (id === "approve") return window.approvalGesture(byId(id), run, prepareApproval, holdAgain);
-  byId(target).addEventListener(eventName, run);
+  (typeof target === "string" ? byId(target) : target).addEventListener(eventName, run);
 }
 
 byId("visibility").addEventListener("click", () => {
@@ -622,6 +625,8 @@ function showAccess() {
   if (!signedIn) {
     navigation++;
     if (!byId("snack").hidden) dismissSnack();
+    byId("device-list").replaceChildren?.();
+    if (deviceSheet.open) closeDeviceSheet();
     byId("rules").replaceChildren();
     byId("rule-empty").hidden = true;
     byId("rule-count").textContent = "";
@@ -1235,15 +1240,19 @@ handle("undo", async () => {
   if (rule) await saveRule(rule);
 });
 
-async function saveRule(rule) {
+async function withStepUp(path, body, message) {
   try {
-    await api("policy", rule);
+    await api(path, body);
   } catch (error) {
     if (error.code !== "step_up_required") throw error;
-    announce("Confirm with your passkey to change automatic approvals");
+    announce(message);
     await signin(Boolean(credentialId), true);
-    await api("policy", rule);
+    await api(path, body);
   }
+}
+
+async function saveRule(rule) {
+  await withStepUp("policy", rule, "Confirm with your passkey to change automatic approvals");
   const restore = editing && editKey(rule.action, rule);
   closeEditor();
   byId("status").textContent = "";
@@ -1349,7 +1358,7 @@ async function loadHistory(more = false) {
 byId("more").addEventListener("click", () => loadHistory(true));
 byId("refresh-history").addEventListener("click", () => loadHistory());
 
-function timestamp(value) {
+function relativeTime(value) {
   const delta = (value - now()) / 1000;
   const [unit, size] =
     Math.abs(delta) >= 86400
@@ -1359,12 +1368,16 @@ function timestamp(value) {
         : Math.abs(delta) >= 60
           ? ["minute", 60]
           : ["second", 1];
+  return new Intl.RelativeTimeFormat().format(Math.round(delta / size), unit);
+}
+
+function timestamp(value) {
   const date = new Date(value);
   const time = element("time", "");
   time.dateTime = date.toISOString();
   time.append(
     element("span", date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })),
-    element("small", new Intl.RelativeTimeFormat().format(Math.round(delta / size), unit)),
+    element("small", relativeTime(value)),
   );
   return time;
 }
@@ -1496,6 +1509,151 @@ let navigation = 0;
 let pendingVersion = 0;
 let pendingLoaded = false;
 let tab;
+const deviceSheet = byId("device-sheet");
+let deviceEdit;
+
+function closeDeviceSheet(event) {
+  event?.preventDefault();
+  deviceSheet.close();
+  deviceEdit?.trigger.focus();
+  deviceEdit = undefined;
+}
+deviceSheet.addEventListener("cancel", closeDeviceSheet);
+byId("device-cancel").addEventListener("click", closeDeviceSheet);
+
+function editDevice(action, item, label, trigger) {
+  const rename = action === "Rename";
+  const unlink = action === "Unlink";
+  deviceEdit = { action, item, trigger };
+  byId("device-title").textContent = action + (unlink ? " companion" : " passkey") + (rename ? "" : "?");
+  byId("device-name").textContent = label;
+  byId("device-warning").textContent = unlink
+    ? "This computer can no longer run live checks for you. Its agent key stays active."
+    : rename ? "" : "You won’t be able to sign in or approve with this passkey.";
+  byId("device-field").hidden = !rename;
+  byId("device-label").value = rename ? item.label || "" : "";
+  byId("device-label").required = rename;
+  byId("device-confirm").textContent = rename ? "Save" : action;
+  byId("device-confirm").className = rename ? "approve" : "approve destructive";
+  deviceSheet.showModal();
+  byId(rename ? "device-label" : "device-cancel").focus();
+}
+
+handle("device-form", async () => {
+  const { action, item } = deviceEdit;
+  const rename = action === "Rename";
+  const unlink = action === "Unlink";
+  const path = unlink ? "companion/unlink" : rename ? "passkey/rename" : "passkey/remove";
+  const body = unlink ? { agentId: item.agentId } : { id: item.id };
+  if (rename) {
+    const input = byId("device-label");
+    body.label = input.value.replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
+    if (!body.label || [...body.label].length > 40) {
+      byId("device-warning").textContent = messages.invalid_label;
+      input.focus();
+      return;
+    }
+  }
+  closeDeviceSheet();
+  await withStepUp("devices/" + path, body, "Confirm with your passkey to update your devices");
+  if (action === "Remove" && credentialId === item.id) {
+    rememberCredential(undefined);
+    showAccess();
+  }
+  byId("status").textContent = "";
+  await loadDevices(unlink ? "companions" : "passkeys", rename ? item.id : undefined);
+}, "submit");
+
+function deviceRow(label, details) {
+  const row = element("div", "");
+  row.className = "device-row";
+  const name = document.createElement("strong");
+  name.textContent = label;
+  row.append(name);
+  for (const detail of details) row.append(element("small", detail));
+  const actions = element("div", "");
+  actions.className = "rule-actions";
+  row.append(actions);
+  return { row, actions };
+}
+
+async function loadDevices(focusGroup, focusKey) {
+  const version = navigation;
+  const list = byId("device-list");
+  try {
+    const { sessions, passkeys, companions } = await api("devices");
+    if (version !== navigation || !signedIn) return;
+    let restore;
+    function group(id, title) {
+      const heading = element("h3", title);
+      heading.tabIndex = -1;
+      if (focusGroup === id) restore = heading;
+      list.append(heading);
+    }
+    function signOutButton(text, label, path, body, current) {
+      const button = element("button", text);
+      button.type = "button";
+      button.setAttribute("aria-label", label);
+      handle("device-signout", async () => {
+        if (current) return signOut("devices/" + path, body);
+        await api("devices/" + path, body);
+        await loadDevices("sessions");
+      }, "click", button);
+      return button;
+    }
+    list.replaceChildren();
+    group("sessions", "Signed-in browsers");
+    for (const session of sessions) {
+      const label = session.label || "Browser";
+      const active = session.lastSeenAt ?? session.createdAt;
+      const details = ["Last active " + (active >= now() - 5000 ? "just now" : relativeTime(active))];
+      if (session.current) details.unshift("This device");
+      const { row, actions } = deviceRow(label, details);
+      actions.append(signOutButton("Sign out", "Sign out " + label + ", " + details.join(", "),
+        "session/revoke", { id: session.id }, session.current));
+      list.append(row);
+    }
+    if (sessions.length > 1) {
+      const text = "Sign out other browsers";
+      list.append(signOutButton(text, text, "sessions/revoke-others", {}));
+    }
+    group("passkeys", "Passkeys");
+    for (const key of passkeys) {
+      const created = key.createdAt == null ? "" : new Date(key.createdAt).toLocaleDateString();
+      const label = key.label || (created ? "Passkey · " + created : "Passkey");
+      const details = created ? ["Created " + created] : [];
+      if (key.lastUsedAt != null) details.push("Last used " + relativeTime(key.lastUsedAt));
+      const { row, actions } = deviceRow(label, details);
+      for (const action of ["Rename", "Remove"]) {
+        const button = ruleButton(action, () => editDevice(action, key, label, button));
+        button.setAttribute("aria-label", action + " " + label);
+        if (action === "Rename" && focusKey === key.id) restore = button;
+        if (action === "Remove" && passkeys.length === 1) {
+          button.disabled = true;
+          const reason = element("small", "You need at least one passkey");
+          reason.id = "last-passkey";
+          button.setAttribute("aria-describedby", reason.id);
+          row.append(reason);
+        }
+        actions.append(button);
+      }
+      list.append(row);
+    }
+    group("companions", "Linked companions");
+    if (!companions.length) list.append(element("p", "No linked companions"));
+    for (const companion of companions) {
+      const { row, actions } = deviceRow(companion.name, []);
+      const button = ruleButton("Unlink", () => editDevice("Unlink", companion, companion.name, button));
+      button.setAttribute("aria-label", "Unlink " + companion.name);
+      actions.append(button);
+      list.append(row);
+    }
+    restore?.focus();
+  } catch (error) {
+    if (version === navigation && signedIn) list.textContent = error.message;
+  }
+}
+
 const panels = { requests: "workspace", rules: "preferences", history: "history", settings: "options" };
 
 // Handle tab taps directly so matching element IDs do not scroll the page.
@@ -1569,6 +1727,7 @@ function focusRuleSection(id) {
 }
 
 async function route() {
+  if (deviceSheet.open) closeDeviceSheet();
   if (rejectSheet.open) rejectSheet.close();
   byId("push-link").hidden = true;
   const initial = !tab;
@@ -1651,6 +1810,7 @@ async function route() {
     if (detail) void openDetail(detail);
     return loadHistory();
   }
+  if (tab === "settings") return loadDevices();
   if (tab !== "requests") return;
   byId("inbox").hidden = false;
   if (pendingLoaded) renderInbox();
@@ -1844,7 +2004,7 @@ async function signin(remembered, refreshing = false) {
 handle("signin", () => signin(Boolean(credentialId)));
 handle("remembered", () => signin(false));
 handle("reauthenticate", () => signin(false));
-handle("signout", async () => {
+async function signOut(path, body) {
   if (subscription) {
     try {
       await api("push/unsubscribe", { endpoint: subscription.endpoint });
@@ -1857,10 +2017,11 @@ handle("signout", async () => {
       /* Sign out even if push is unavailable. */
     }
   }
-  await api("session/end", {});
+  await api(path, body);
   await updateBadge(0);
   location.reload();
-});
+}
+handle("signout", () => signOut("session/end", {}));
 
 byId("show-invite").addEventListener("click", () => {
   byId("enrollment").hidden = false;
