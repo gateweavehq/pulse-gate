@@ -134,6 +134,22 @@
         </div>
       </section>
     </div>
+    <dialog id="reject-sheet" aria-labelledby="reject-title">
+      <h2 id="reject-title">Reject this request?</h2>
+      <form id="reject-form">
+        <fieldset id="reject-reasons">
+          <legend>Reason (optional)</legend>
+        </fieldset>
+        <label for="reject-note">Note for the agent (optional)</label>
+        <input id="reject-note" maxlength="200" aria-description="200 characters maximum">
+        <small id="reject-count" aria-hidden="true">0 / 200</small>
+        <span id="reject-remaining" aria-live="polite" aria-atomic="true"></span>
+        <div class="rule-actions">
+          <button id="cancel-reject" class="quiet" type="button">Cancel</button>
+          <button id="confirm-reject" type="submit">Reject request</button>
+        </div>
+      </form>
+    </dialog>
     <section class="panel" id="passkey-recovery" aria-labelledby="passkey-recovery-title" hidden>
       <h2 id="passkey-recovery-title">Open in your browser</h2>
       <p>Use the browser where you registered your passkey.</p>

@@ -1,3 +1,4 @@
+import rejectReasons from "../shared/reject-reasons.cjs";
 import ruleLimits from "../shared/rule-limits.cjs";
 import { notFound } from "./not-found.js";
 import { withSentry } from "@sentry/cloudflare";
@@ -49,13 +50,19 @@ const lifetimeMs = 120_000;
 type Credential = { id: string; userHandle: string; publicKey: string; counter: number };
 
 interface Proposal {
+  reject_reason: string | null;
+  reject_note: string | null;
   require_presence: number;
   id: string; tool: string; args_json: string; action_hash: string; summary: string;
   status: string; expires_at: number; reason: string | null; agentName: string | null; agentId: string | null; receiptExpiresAt?: number;
 }
 
-const proposalColumns = `require_presence, id, tool, args_json, action_hash, summary, expires_at, reason, agent_id AS agentId,
+const proposalColumns = `require_presence, reject_reason, reject_note, id, tool, args_json, action_hash, summary, expires_at, reason, agent_id AS agentId,
   (SELECT a.name FROM staging_agents a WHERE a.id = staging_proposals.agent_id) AS agentName`;
+
+function rejection(p: Proposal) {
+  if (p.status === "rejected") return { rejectReason: p.reject_reason, rejectNote: p.reject_note };
+}
 
 function presentation(p: Proposal) {
   try {
@@ -467,6 +474,10 @@ async function history(db: Env["DB"], session: Session, url: URL) {
     // Completed proposals lose presence data, but issuance proves a required check passed.
     return {
       ...row,
+      ...(p.status === "rejected" && p.decided_by && p.decided_by !== "rejected" && {
+        decidedBy: p.decided_by === session.id ? "you" : "another approver",
+      }),
+      ...rejection(p),
       facts: view?.facts ?? [],
       reason: view?.reason,
       agentName: p.agentName,
@@ -617,7 +628,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
             RETURNING status, expires_at AS expiresAt, token`).bind(Date.now(), field(body.id)).first();
           if (claimed) return json({ ...claimed, ...await link() });
         }
-        return json({ status: p.status, expiresAt: p.expires_at, ...await link() });
+        return json({ status: p.status, expiresAt: p.expires_at, ...rejection(p), ...await link() });
       }
       const tool = storedAction ? p.tool : body.tool;
       const args = storedAction ? JSON.parse(p.args_json) : body.args;
@@ -969,11 +980,19 @@ const handler = {
           return json({ approved: true });
         }
         case "/api/approval/reject": {
+          const { reason, note } = body;
+          if (reason !== undefined && (typeof reason !== "string" || !Object.hasOwn(rejectReasons, reason))) {
+            return json({ error: "invalid_reason" }, 400);
+          }
+          if (note !== undefined && typeof note !== "string") return json({ error: "invalid_note" }, 400);
+          const cleanNote = note?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim() || null;
+          if (cleanNote && cleanNote.length > 200) return json({ error: "invalid_note" }, 400);
+          const decision = [session?.id ?? "rejected", reason ?? null, cleanNote, Date.now()];
           if (session && body.proposalId) {
-            const rejected = await db.prepare(`UPDATE staging_proposals SET status = 'rejected', decided_by = 'rejected', decided_at = ?
+            const rejected = await db.prepare(`UPDATE staging_proposals SET status = 'rejected', decided_by = ?, reject_reason = ?, reject_note = ?, decided_at = ?
               WHERE id = ? AND require_presence = 1 AND status = 'pending' AND expires_at > ?
                 AND NOT EXISTS (SELECT 1 FROM approval_receipts WHERE challenge_id = staging_proposals.challenge_id)
-              RETURNING id`).bind(Date.now(), field(body.proposalId), Date.now()).first<{ id: string }>();
+              RETURNING id`).bind(...decision, field(body.proposalId), Date.now()).first<{ id: string }>();
             if (rejected) {
               await publish(env, "rejected", rejected.id);
               return json({ rejected: true });
@@ -990,8 +1009,8 @@ const handler = {
             .bind(field(body.id), audience, Date.now(), body.proposalId ? field(body.proposalId) : null,
               field(body.proposalId)).first<{ id: string }>();
           if (rejected) {
-            await db.prepare(`UPDATE staging_proposals SET decided_by = 'rejected', decided_at = ?
-              WHERE challenge_id = ? AND status = 'rejected'`).bind(Date.now(), rejected.id).run();
+            await db.prepare(`UPDATE staging_proposals SET decided_by = ?, reject_reason = ?, reject_note = ?, decided_at = ?
+              WHERE challenge_id = ? AND status = 'rejected'`).bind(...decision, rejected.id).run();
             await publish(env, "rejected", rejected.id, true);
           }
           return rejected ? json({ rejected: true }) : json({ error: "approval_unavailable" }, 409);
