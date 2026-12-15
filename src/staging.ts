@@ -28,7 +28,8 @@ function pendingProposal(origin: string, item: unknown): StagingProposal | undef
     || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)
     || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return;
   const entry = approverEntry(item);
-  if (entry) return { ...entry, digest, approvalUrl };
+  const { approverName } = item as StagingProposal;
+  if (entry) return { ...entry, digest, approvalUrl, ...(typeof approverName === "string" && { approverName }) };
 }
 
 export function stagingClient(origin: string, key: string, open: (url: string) => Promise<void>,
@@ -43,6 +44,10 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       method: "POST", redirect: "error", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(8000)]),
       headers: { authorization: "Bearer " + key, "content-type": "application/json" }, body: JSON.stringify(body),
     });
+    if (route === "presence/start" && response.status === 429) {
+      const body = await response.json().catch(() => null);
+      return { limited: body?.error === "nonce_limit" };
+    }
     if (!response.ok) throw new Error("Staging request unavailable");
     return response.json();
   }
@@ -103,9 +108,9 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
 
   async function status(id: unknown) {
     if (typeof id !== "string" || !uuid.test(id)) throw new Error("Invalid proposal");
-    const { status } = await post("status", { id, observeOnly: true });
+    const { status, approverName } = await post("status", { id, observeOnly: true });
     if (!statuses.includes(status)) throw new Error("Invalid proposal status");
-    return { status: status as ProposalStatus };
+    return { status: status as ProposalStatus, ...(typeof approverName === "string" && { approverName }) };
   }
 
   let endWatch = () => {};
@@ -173,16 +178,16 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
   return {
     pending: () => cached.filter(p => p.expiresAt > Date.now()),
     status, watch,
-    async startPresence(id: unknown) {
+    async startPresence(id: unknown, turnsOnly?: unknown) {
       if (!cached.some(p => p.id === id && p.requirePresence)) throw new Error("Unknown proposal");
-      return post("presence/start", { id });
+      return post("presence/start", turnsOnly === true ? { id, turnsOnly } : { id });
     },
     async finishPresence(input: unknown) {
       const { id, nonce, result } = input as { id: string; nonce: string; result: PresenceResult };
       if (!uuid.test(id) || !uuid.test(nonce)) throw new Error("Invalid presence reference");
       return post("presence/finish", { id, nonce, result: {
         method: result.method, liveSignal: result.liveSignal, completedAt: result.completedAt,
-        attention: result.attention, challenge: result.challenge.map(({ action, duration }) => ({ action, duration })),
+        attention: result.attention, challenge: result.challenge.map(({ action, side, cueDelayMs, reactionMs }) => ({ action, side, cueDelayMs, reactionMs })),
       } });
     },
     async openApproval(id: unknown) {

@@ -1,8 +1,9 @@
+import { notFound } from "./not-found.js";
 import { withSentry } from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
-import { autoApprovable, describeAction, validateAction } from "./actions.mjs";
-import { presenceOperation, acceptedPresence } from "./presence.mjs";
+import { autoApprovable, describeAction, maxPayment, needsLiveCheck, policyGuide, validateAction } from "./actions.mjs";
+import { presenceOperation, acceptedPresence, prunePresence } from "./presence.mjs";
 import { sandboxPayment } from "./stripe.mjs";
 import { serveMcp } from "./staging-mcp.mjs";
 import {
@@ -235,8 +236,8 @@ function lookup(db: Env["DB"], id: unknown, owner?: string) {
 async function expireProposal(env: Env, p: Proposal) {
   if (p.status === "expired") {
     const expired = await env.DB.prepare(`UPDATE staging_proposals SET status = 'expired'
-      WHERE id = ? AND status = 'pending' AND expires_at <= ?`).bind(p.id, Date.now()).run();
-    if (changed(expired)) await publish(env, "expired", p.id);
+      WHERE id = ? AND status = 'pending' AND expires_at <= ? RETURNING id`).bind(p.id, Date.now()).first();
+    if (expired) await publish(env, "expired", p.id);
   }
 }
 
@@ -265,12 +266,14 @@ async function redeem(env: Env, token: string, digest: string, tier: "practice" 
   const { kty, crv, x } = JSON.parse(env.STAGING_SIGNING_JWK) as JWK;
   const publicKey = await importJWK({ kty, crv, x } as JWK, "Ed25519");
   if (publicKey instanceof Uint8Array || publicKey.type !== "public") return json({ error: "staging_unavailable" }, 503);
+  let expired = false;
   const used = await redeemSignedApproval(env.DB, token, { audience, actionHash: digest,
-    practice: tier === "practice", requirePresence: tier === "presence" }, { issuer: env.STAGING_ORIGIN, keyId: signingKeyId, publicKey });
+    practice: tier === "practice", requirePresence: tier === "presence" }, { issuer: env.STAGING_ORIGIN, keyId: signingKeyId, publicKey },
+    Date.now, () => { expired = true; });
+  if (expired) return json({ error: "receipt_expired" }, 409);
   return used ? json({ simulated: true }) : json({ error: "receipt_refused" }, 409);
 }
 
-const maxPayment = 10_000;
 const maxDaily = 50_000;
 const day = 86_400_000;
 const maxEmails = 50;
@@ -288,7 +291,7 @@ function ruleProblem(action: string, max: unknown, daily: unknown) {
     if (max !== null) return "Emails cannot have a payment limit";
     if (!valid(daily, maxEmails)) return "Set a daily limit of 1 to 50 emails";
   } else {
-    if (!valid(max, maxPayment)) return "Set a per-request limit from €0.01 to €100";
+    if (!valid(max, maxPayment)) return `Set a per-request limit from €0.01 to €${maxPayment / 100}`;
     if (!valid(daily, maxDaily)) return "Set a daily limit from €0.01 to €500";
     if (daily < max) return "Daily limit is lower than the per-request limit";
   }
@@ -310,7 +313,7 @@ const usage = `(SELECT coalesce(sum(CASE
   FROM staging_proposals p WHERE p.decided_by = 'policy:' || r.id
     AND p.tool = r.action AND p.status IN ('approved', 'redeemed') AND p.decided_at > ?)`;
 
-async function listRules(db: Env["DB"], session: Session) {
+async function listRules(db: Env["DB"], session: Session, overview: boolean) {
   const { results } = await db.prepare(`SELECT id, action, max_amount_minor AS maxAmountMinor,
     daily_limit_minor AS dailyLimitMinor, agent_id AS agentId, ${usage} AS used
     FROM staging_policy_rules r WHERE approver_id = ? AND revoked_at IS NULL AND ${newest}
@@ -319,11 +322,12 @@ async function listRules(db: Env["DB"], session: Session) {
       id: string; action: string; agentId: string | null; maxAmountMinor: number | null;
       dailyLimitMinor: number | null; used: number;
     }>();
-  return json(results.map(({ used, ...rule }) => {
+  const rules = results.map(({ used, ...rule }) => {
     const problem = ruleProblem(rule.action, rule.maxAmountMinor, rule.dailyLimitMinor);
     return { ...rule, label: labels.get(rule.action) ?? "Unsupported rule", valid: !problem, problem,
       ...(rule.action === "email.send" ? { usedCount: used } : { usedMinor: used }) };
-  }));
+  });
+  return json(overview ? { rules, guide: policyGuide() } : rules);
 }
 
 async function changeRule(db: Env["DB"], session: Session, body: Record<string, unknown>) {
@@ -407,8 +411,48 @@ async function history(db: Env["DB"]) {
   }));
 }
 
+async function paymentReview(db: Env["DB"], p: Proposal, owner?: string) {
+  if (p.tool !== "payments.send" && p.tool !== "payments.refund") return {};
+  if (!owner || p.status !== "pending") return { maxPayment };
+  // Both global and agent-specific rules can approve. Only report an exceeded
+  // personal limit if the amount exceeds every applicable valid rule.
+  const rule = await db.prepare(`SELECT max(r.max_amount_minor) AS ceiling FROM staging_policy_rules r
+    WHERE r.approver_id = ? AND r.action = ? AND r.revoked_at IS NULL AND ${newest}
+      AND (r.agent_id IS NULL OR r.agent_id = (SELECT agent_id FROM staging_proposals WHERE id = ?))
+      AND r.max_amount_minor BETWEEN 1 AND ${maxPayment}
+      AND r.daily_limit_minor BETWEEN r.max_amount_minor AND ${maxDaily}`)
+    .bind(owner, p.tool, p.id).first<{ ceiling: number | null }>();
+  const limits = { maxPayment, automaticLimit: rule?.ceiling ?? undefined };
+  if (p.tool !== "payments.send") return limits;
+  const { recipient } = JSON.parse(p.args_json);
+  // Receipt ownership includes both passkey and policy approvals, even after expiry.
+  const paid = await db.prepare(`SELECT 1 FROM approval_receipts r
+    JOIN staging_proposals p ON p.challenge_id = r.challenge_id
+    WHERE r.approver_id = ? AND p.tool = 'payments.send'
+      AND p.status IN ('approved', 'redeemed') AND json_extract(p.args_json, '$.recipient') = ? COLLATE NOCASE
+    LIMIT 1`).bind(owner, recipient).first();
+  return { ...limits, firstPayment: !paid };
+}
+
+async function waitingFor(db: Env["DB"], p: Proposal, owner?: string) {
+  if (!owner || !p.require_presence || p.status !== "pending") return {};
+  const row = await db.prepare(`SELECT r.approver_id = ? AS mine FROM current_presence r
+    JOIN staging_approvers a ON a.id = r.approver_id AND a.revoked_at IS NULL
+    WHERE r.proposal_id = ? AND r.action_hash = ? AND r.expires_at > ?
+      AND r.used_at IS NOT NULL AND r.result_hash IS NOT NULL
+    ORDER BY mine DESC, r.used_at DESC, r.id DESC LIMIT 1`)
+    .bind(owner, p.id, p.action_hash, Date.now()).first<{ mine: number }>();
+  return row && !row.mine ? { waitingFor: true } : {};
+}
+
 async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdentity, route: string, body: Record<string, unknown>, pagePath: string, storedAction = false) {
   const db = env.DB;
+  const link = async () => {
+    if (!agent.isApprover || agent.id === "legacy") return {};
+    return await db.prepare(`SELECT a.name AS approverName FROM staging_companions c
+      JOIN staging_approvers a ON a.id = c.approver_id AND a.revoked_at IS NULL
+      WHERE c.agent_id = ?`).bind(agent.id).first() ?? {};
+  };
   const approvalUrl = (id: string) => env.STAGING_ORIGIN + pagePath + "#approve=" + id;
   switch (route) {
     case "presence/start":
@@ -425,8 +469,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       if (!view || typeof tool !== "string") return refuse(detail ?? "unknown action");
       if (body.requireHuman !== undefined && typeof body.requireHuman !== "boolean") return refuse("requireHuman must be a boolean");
       if (body.requirePresence !== undefined && typeof body.requirePresence !== "boolean") return refuse("requirePresence must be a boolean");
-      const requirePresence = body.requirePresence === true || view.risk === "critical" ||
-        ((tool === "payments.send" || tool === "payments.refund") && (args as { amountMinor: number }).amountMinor >= maxPayment);
+      const requirePresence = needsLiveCheck(tool, args, view.risk, body.requirePresence === true);
       const reason = typeof body.reason === "string" ? body.reason.trim() : null;
       if (body.reason !== undefined &&
           (!reason || reason.length > 200 || /\p{Cc}/u.test(body.reason as string))) {
@@ -456,6 +499,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       return json(fields);
     }
     case "pending": {
+      const account = await link();
       const { results } = await db.prepare(`SELECT ${proposalColumns}
         FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
         AND (? = 1 OR coalesce(agent_id, 'legacy') = ?)
@@ -463,7 +507,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       return json(results.flatMap(p => {
         const view = presentation(p);
         return view ? [{ id: p.id, tool: p.tool, args: JSON.parse(p.args_json),
-          digest: p.action_hash, ...view, expiresAt: p.expires_at, approvalUrl: approvalUrl(p.id) }] : [];
+          digest: p.action_hash, ...view, ...account, expiresAt: p.expires_at, approvalUrl: approvalUrl(p.id) }] : [];
       }));
     }
     case "status":
@@ -477,9 +521,9 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
           const claimed = await db.prepare(`UPDATE staging_proposals SET token_taken_at = ?
             WHERE id = ? AND status = 'approved' AND token_taken_at IS NULL AND token IS NOT NULL
             RETURNING status, expires_at AS expiresAt, token`).bind(Date.now(), field(body.id)).first();
-          if (claimed) return json(claimed);
+          if (claimed) return json({ ...claimed, ...await link() });
         }
-        return json({ status: p.status, expiresAt: p.expires_at });
+        return json({ status: p.status, expiresAt: p.expires_at, ...await link() });
       }
       const tool = storedAction ? p.tool : body.tool;
       const args = storedAction ? JSON.parse(p.args_json) : body.args;
@@ -531,7 +575,7 @@ const handler = {
         }
         return await serveMcp(request, agent.id, (route, body) => agentOperation(env, ctx, agent, route, body, pagePath, true), !!env.SENTRY_DSN?.trim());
       }
-      if (!url.pathname.startsWith("/api/")) return json({ error: "not_found" }, 404);
+      if (!url.pathname.startsWith("/api/")) return notFound(request);
       if (request.method === "GET" && url.pathname === "/api/push/key" && url.origin === env.STAGING_ORIGIN) {
         try {
           return json({ publicKey: await publicKey(JSON.parse(env.STAGING_VAPID_PRIVATE_JWK ?? "")) });
@@ -544,7 +588,7 @@ const handler = {
       if (request.method === "GET" && ["/api/policy", "/api/history"].includes(url.pathname)) {
         const session = url.origin === env.STAGING_ORIGIN && await readSession(request, env);
         if (!session) return json({ error: "unauthorized" }, 401);
-        return await (url.pathname === "/api/history" ? history(env.DB) : listRules(env.DB, session));
+        return await (url.pathname === "/api/history" ? history(env.DB) : listRules(env.DB, session, url.searchParams.get("overview") === "1"));
       }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
       const agentRoute = url.pathname.startsWith("/api/agent/");
@@ -615,7 +659,8 @@ const handler = {
           await expireProposal(env, p);
           const view = presentation(p);
           if (!view) return unavailable();
-          return json({ status: p.status, expiresAt: p.expires_at, ...view, tool: p.tool, args: JSON.parse(p.args_json),
+          return json({ status: p.status, expiresAt: p.expires_at, ...view, ...await paymentReview(db, p, session?.id),
+            ...await waitingFor(db, p, session?.id), tool: p.tool, args: JSON.parse(p.args_json),
             ...(p.status === "approved" && { receiptExpiresAt: p.receiptExpiresAt }) });
         }
         case "/api/pending": {
@@ -746,12 +791,20 @@ const handler = {
           const now = Date.now();
           if (body.proposalId !== undefined) {
             const p = await lookup(db, body.proposalId);
-            if (!p || p.status !== "pending") return unavailable();
+            if (p?.status !== "pending") return unavailable();
             const presence = p.require_presence && session
               ? await acceptedPresence(db, p.id, p.action_hash, session.id, id) : undefined;
-            if (p.require_presence && !presence) return json({ error: "presence_required" }, 409);
+            if (presence === "expired") return json({ error: "presence_expired" }, 409);
+            if (p.require_presence && !presence) return json({ error: "presence_required", ...await waitingFor(db, p, session?.id) }, 409);
             if (presence) options.challenge = presence.nonce;
-            const [linked, inserted] = await db.batch([
+            // A re-check can supersede the result bound to a pending passkey prompt.
+            // Retire only that stale prompt before linking its replacement.
+            const [, linked, inserted] = await db.batch([
+              db.prepare(`UPDATE challenges SET expires_at = 0
+                WHERE id = (SELECT challenge_id FROM staging_proposals WHERE id = ? AND require_presence = 1)
+                  AND status = 'pending' AND presence_hash IS NOT NULL AND expires_at > ?
+                  AND NOT EXISTS (SELECT 1 FROM current_presence r WHERE r.id = challenges.presence_id)`)
+                .bind(p.id, now),
               db.prepare(`UPDATE staging_proposals SET challenge_id = ? WHERE id = ? AND status = 'pending'
                 AND expires_at > ? AND (challenge_id IS NULL OR challenge_id IN
                   (SELECT id FROM challenges WHERE status = 'pending' AND expires_at <= ?))`)
@@ -789,30 +842,33 @@ const handler = {
         }
         case "/api/approval/finish": {
           const id = field(body.id);
-          const snapshot = await db.prepare(`SELECT c.nonce, c.presence_id, s.require_presence, c.action_hash AS actionHash, s.id AS proposalId, p.id, p.user_handle AS userHandle, p.public_key AS publicKey, p.counter
+          const snapshot = await db.prepare(`SELECT c.nonce, c.expires_at AS deadline, c.presence_id, s.require_presence, c.action_hash AS actionHash, s.id AS proposalId, p.id, p.user_handle AS userHandle, p.public_key AS publicKey, p.counter
               FROM challenges c JOIN approval_passkeys p ON p.id = c.approval_credential_id
               LEFT JOIN staging_proposals s ON s.challenge_id = c.id
               LEFT JOIN staging_approvers a ON a.id = p.approver_id
               WHERE c.id = ? AND c.status = 'pending' AND c.approval_audience = ?
-                AND c.expires_at > ? AND p.revoked_at IS NULL AND a.revoked_at IS NULL
+                AND c.expires_at > 0 AND (s.id IS NULL OR (s.status = 'pending' AND s.expires_at > ?))
+                AND p.revoked_at IS NULL AND a.revoked_at IS NULL
                 AND (p.approver_id = ? OR (? IS NULL AND p.user_handle = ?))`)
-            .bind(id, audience, Date.now(), session?.id ?? null, session?.id ?? null, userHandle).first<Credential & { nonce: string; actionHash: string; proposalId: string | null; presence_id: string | null; require_presence: number }>();
-          if (!snapshot) return json({ error: "approval_unavailable" }, 409);
+            .bind(id, audience, Date.now(), session?.id ?? null, session?.id ?? null, userHandle).first<Credential & { deadline: number; nonce: string; actionHash: string; proposalId: string | null; presence_id: string | null; require_presence: number }>();
+          if (!snapshot || (snapshot.require_presence && !session)) return unavailable();
           const privateKey = await importJWK(JSON.parse(env.STAGING_SIGNING_JWK) as JWK, "Ed25519");
           if (privateKey instanceof Uint8Array || privateKey.type !== "private") return json({ error: "staging_unavailable" }, 503);
-          const { nonce, actionHash: digest, proposalId, presence_id, require_presence, ...credential } = snapshot;
+          const { nonce, deadline, actionHash: digest, proposalId, presence_id, require_presence, ...credential } = snapshot;
           const presence = proposalId && require_presence && session && presence_id
             ? await acceptedPresence(db, proposalId, digest, session.id, id, presence_id) : undefined;
-          if ((require_presence || presence_id) && presence?.nonce !== nonce) return unavailable();
+          if (presence === "expired") return json({ error: "presence_expired" }, 409);
+          if (require_presence && !presence) return json({ error: "presence_required" }, 409);
+          if (deadline <= Date.now() || ((require_presence || presence_id) && presence?.nonce !== nonce)) return unavailable();
           const token = await approveWithPasskey(db, body.response as AuthenticationResponseJSON, {
             challenge: { id, nonce, actionHash: digest, audience, practice: !proposalId, presence: presence?.claim }, credential,
           }, { ...keyConfig, origin, rpID, privateKey });
           if (!token) return json({ error: "passkey_or_approval_refused" }, 403);
           if (!proposalId) return json({ token });
           const stored = await db.prepare(`UPDATE staging_proposals SET status = 'approved', token = ?, decided_by = 'passkey', decided_at = ?
-            WHERE id = ? AND challenge_id = ? AND action_hash = ? AND status = 'pending'`)
-            .bind(token, Date.now(), proposalId, id, digest).run();
-          if (!changed(stored)) return unavailable();
+            WHERE id = ? AND challenge_id = ? AND action_hash = ? AND status = 'pending' RETURNING id`)
+            .bind(token, Date.now(), proposalId, id, digest).first();
+          if (!stored) return unavailable();
           await publish(env, "approved", proposalId);
           return json({ approved: true });
         }
@@ -867,6 +923,9 @@ const traced = withSentry((env: Env) => ({
 }), { ...handler });
 
 export default {
+  scheduled(_event: ScheduledController, env: Env) {
+    return prunePresence(env.DB, Date.now());
+  },
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     return (env.SENTRY_DSN?.trim() ? traced : handler).fetch(request, env, ctx);
   },

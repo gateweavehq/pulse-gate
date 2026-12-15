@@ -20,19 +20,23 @@ const { Controller, request, measurementDeadline } = require("../dist/ui/control
 const response = approved => ({ id: request.approval.id, approved });
 const sample = pulseBpm => ({ pulseBpm, freshPulse: pulseBpm !== null, breathRate: null, ts: Date.now(), validation: "kOk", validationCode: 0, waveform: 0 });
 
-// Deterministic blink then mirrored-left turn alongside the existing pulse cadence.
-function actionFrame(i, bpm) {
-  return { ...sample(bpm), landmarks: [[i === 5 ? 0.6 : 0.5, 0.5]],
-    blinking: [{ timestamp: Date.now() * 1000, detected: i === 2 || i === 4 }] };
+const { mesh, preview } = require("./eye-frames.cjs");
+function actionFrame(ms, bpm) {
+  const closed = ms >= 1320 && ms < 2640;
+  const x = ms >= 3960 && ms < 4800 ? .6 : ms >= 6120 && ms < 6960 ? .4 : .5;
+  return { ...sample(bpm), fps: 25, landmarkTimestamp: Date.now() * 1000, frameWidth: 640,
+    landmarks: mesh(closed ? .2 : 1, undefined, x) };
 }
 function continuousPulse(t, emit, bpm = 72) {
-  for (let i = 0; i < 8; i++) {
-    if (i) t.mock.timers.tick(300);
-    emit(actionFrame(i, bpm));
+  for (let ms = -3000; ms <= 6960; ms += 40) {
+    if (ms > -3000) t.mock.timers.tick(40);
+    emit(actionFrame(ms, bpm));
   }
 }
 
 function renderer(t, signal, record) {
+  t.mock.getter(performance, "timeOrigin", () => 0);
+  t.mock.method(performance, "now", () => Date.now());
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 100 });
   const mock = { start: t.mock.fn(), stop: t.mock.fn() };
   const ui = new Controller({ mock, rng: () => 0, real: () => signal, record });
@@ -57,7 +61,11 @@ test("mock unlocks and stops after two continuous seconds of pulse", async t => 
   await ui.continueCheck();
   const emit = mock.start.mock.calls[0].arguments[0];
   emit(sample(72));
-  t.mock.timers.tick(1800);
+  t.mock.timers.tick(3000);
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(1000);
   emit(sample(null));
   emit(sample(73));
   t.mock.timers.tick(1000);
@@ -74,14 +82,14 @@ test("mock unlocks and stops after two continuous seconds of pulse", async t => 
   assert.equal(ui.snapshot().phase, "approved");
 });
 
-test("the measurement window ends 30 seconds after the first good frame at 10 seconds", async t => {
+test("the measurement window ends 39 seconds after the first good frame at 10 seconds", async t => {
   const signal = { start: t.mock.fn(), stop: t.mock.fn() };
   const { ui, realStart } = renderer(t, signal);
   await realStart();
   const emit = signal.start.mock.calls[0].arguments[0];
   t.mock.timers.tick(10_000);
   continuousPulse(t, emit, null);
-  t.mock.timers.tick(17_900);
+  t.mock.timers.tick(19_040);
   emit(sample(null));
   assert.equal(ui.snapshot().phase, "waiting");
   assert.equal(ui.snapshot().remaining, 10_000);
@@ -117,9 +125,9 @@ test("verification releases the camera and recording once and ignores late SDK s
   const before = ui.snapshot();
   emit(sample(98));
   assert.equal(ui.snapshot(), before);
-  assert.equal(recording.sample.mock.callCount(), 8);
+  assert.equal(recording.sample.mock.callCount(), 250);
   const events = recording.stop.mock.calls[0].arguments[0].slice().reverse().join("\n");
-  assert.match(events, /Step 1 of 2: blink-twice.*Completed blink-twice in 1.2s.*Step 2 of 2: turn-left.*Completed turn-left in 0.6s/s);
+  assert.match(events, /Step 1 of 3: close-eyes.*Completed close-eyes in 2.6s.*Step 2 of 3: turn.*Completed turn-left in 2.2s.*Step 3 of 3: turn/s);
   ui.answer(response(true));
   assert.equal(ui.snapshot().phase, "approved");
   assert.equal(signal.stop.mock.callCount(), 1);
@@ -129,13 +137,17 @@ test("Approve expires after 60 seconds in verified", async t => {
   const { ui, mock } = renderer(t, {});
   ui.start();
   await ui.continueCheck();
-  continuousPulse(t, mock.start.mock.calls[0].arguments[0]);
+  const emit = mock.start.mock.calls[0].arguments[0];
+  for (let i = 0; i <= 9; i++) {
+    if (i) t.mock.timers.tick(1000);
+    emit(sample(72));
+  }
   t.mock.timers.tick(59_999);
   assert.equal(ui.snapshot().phase, "verified");
   t.mock.timers.tick(1);
   ui.answer(response(true));
   assert.equal(ui.snapshot().phase, "idle");
-  assert.equal(ui.snapshot().notice, "Presence check expired. Start a new check.");
+  assert.equal(ui.snapshot().notice, "Live check expired. Start a new check.");
   ui.answer(response(false));
   assert.equal(ui.snapshot().phase, "rejected");
 });
@@ -250,7 +262,7 @@ test("Windows chrome removes the menu, main keeps the key private and enforces a
   let windowOptions;
   const openExternal = t.mock.fn(async () => {});
   const electron = { shell: { openExternal }, Menu: { setApplicationMenu: menu }, app: { whenReady: () => Promise.resolve(), on() {} },
-    BrowserWindow: class { constructor(options) { assert.equal(menu.mock.callCount(), 1); assert.equal(menu.mock.calls[0].arguments[0], null); windowOptions = options; return win; } }, ipcMain };
+    BrowserWindow: function BrowserWindow(options) { assert.equal(menu.mock.callCount(), 1); assert.equal(menu.mock.calls[0].arguments[0], null); windowOptions = options; return win; }, ipcMain };
   let nativeOptions;
   const binding = { bindSmartSpectraIpc() {
     ipcMain.on("smartspectra:attach", ({ ports: [port] }) => {
@@ -333,17 +345,17 @@ test("camera permission granted after teardown releases tracks without starting 
 });
 
 test("verified destroys the SDK and stops its input track before preview detach", async t => {
-  const track = { getSettings: () => ({}), stop: t.mock.fn() };
+  const track = { getSettings: () => ({width: 640, height: 480}), stop: t.mock.fn() };
   const stream = { getVideoTracks: () => [track], getTracks: () => [track] };
   const events = new EventEmitter();
   const sdk = {
-    on: events.on.bind(events), useMediaStream: t.mock.fn(), start: t.mock.fn(), destroy: t.mock.fn(),
+    on: events.on.bind(events), useMediaStream: t.mock.fn(), start: t.mock.fn(), destroy: t.mock.fn(), requestInsight: t.mock.fn(),
   };
   const window = {};
   vm.runInNewContext(readFileSync(require.resolve("../dist/smartspectra.js"), "utf8"), {
     window, exports: {}, navigator: { mediaDevices: { getUserMedia: async () => stream } },
     require: name => {
-      if (name.endsWith("/renderer")) return { SmartSpectraSDK: class { constructor(options) { assert.deepEqual([...options.requestedMetrics], [15, 11, 12]); return sdk; } },
+      if (name.endsWith("/renderer")) return { SmartSpectraSDK: function SmartSpectraSDK(options) { assert.equal(options.enableTelemetry, false); assert.deepEqual([...options.requestedMetrics], [15, 11, 12]); return sdk; },
         MetricType: { PULSE_RATE: 15, FACE_LANDMARKS: 11, ARTERIAL_PRESSURE_TRACE: 16, BLINKING: 12 }, ValidationCode: { kOk: 0 } };
       if (name.endsWith("/messages")) return { decodeMetrics: packet => packet };
       return {};
@@ -352,12 +364,14 @@ test("verified destroys the SDK and stops its input track before preview detach"
   const { ui, realStart } = renderer(t, window.createRealSignal());
   await realStart();
   const video = { play: async () => {} };
-  ui.attachPreview(video, stream);
+  preview(ui, 30, video);
   events.emit("validationStatus", 0);
+  sdkPreflight(t, events);
   continuousPulse(t, s => events.emit("metrics", metrics(s)));
   assert.equal(ui.snapshot().phase, "verified");
   assert.equal(track.stop.mock.callCount(), 1);
   assert.equal(sdk.destroy.mock.callCount(), 1);
+  assert.equal(sdk.requestInsight.mock.callCount(), 0);
   assert.equal(video.srcObject, stream);
   const verified = ui.snapshot();
   events.emit("metrics", new Uint8Array());
@@ -482,9 +496,17 @@ test("recording appends chunks in order and continues after a rejected chunk", a
   await flush();
 });
 
+// Provide one second of distinct SDK captures before countdown calibration.
+function sdkPreflight(t, events) {
+  t.mock.timers.tick(1000);
+  events.emit("metrics", { face: { landmarks: Array.from({ length: 26 }, (_, i) => ({
+    timestamp: i * 40000, value: [{ x: 1, y: 1 }],
+  })) } });
+}
+
 function metrics(s) {
   return { cardio: { pulseRate: s.pulseBpm ? [{ value: s.pulseBpm, timestamp: s.ts * 1000 }] : [] },
-    face: { blinking: s.blinking, landmarks: [{ value: s.landmarks.map(([x, y]) => ({ x, y })) }] } };
+    face: { blinking: s.blinking, landmarks: [{ timestamp: Date.now() * 1000, value: s.landmarks.map(([x, y]) => ({ x, y })) }] } };
 }
 
 function cameraSession(t, { saved, useStream, track = {} } = {}) {
@@ -497,7 +519,7 @@ function cameraSession(t, { saved, useStream, track = {} } = {}) {
   const sdk = { on: events.on.bind(events), start: () => calls.push("start"), destroy: () => calls.push("destroy"),
     useMediaStream() { calls.push("useMediaStream"); useStream?.(); } };
   const modules = {
-    "@smartspectra/node-sdk/renderer": { SmartSpectraSDK: class { constructor() { return sdk; } },
+    "@smartspectra/node-sdk/renderer": { SmartSpectraSDK: function SmartSpectraSDK() { return sdk; },
       MetricType: { BLINKING: 12 }, ValidationCode: { kOk: 0, kNoFaceFound: 1 } },
     "@smartspectra/node-sdk/messages": { decodeMetrics: packet => packet },
     "./adaptive": { ...require("../dist/adaptive"), loadTuning: () => saved ?? { gain: 1, minFps: 0 } },
@@ -510,9 +532,16 @@ function cameraSession(t, { saved, useStream, track = {} } = {}) {
   });
   const { ui, realStart } = renderer(t, window.createRealSignal());
   const pending = realStart();
-  const open = () => { grant(stream); return pending; };
+  const open = async () => {
+    grant(stream);
+    await pending;
+    if (ui.snapshot().stream) preview(ui);
+  };
   let pulseTs = 0;
-  const pulse = (timestamp = (pulseTs += 300_000)) => events.emit("metrics", { cardio: { pulseRate: [{ value: 72, timestamp }] } });
+  const pulse = timestamp => {
+    if (timestamp === undefined) pulseTs += 300_000;
+    events.emit("metrics", { cardio: { pulseRate: [{ value: 72, timestamp: timestamp ?? pulseTs }] } });
+  };
   const code = value => events.emit("validationStatus", value);
   return { calls, events, open, pulse, code, ui };
 }
@@ -521,8 +550,9 @@ test("one pulse followed by validation and status for three seconds cannot verif
   const s = cameraSession(t);
   await s.open();
   s.code(0);
+  sdkPreflight(t, s.events);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
-  assert.equal(s.ui.snapshot().completed.length, 2);
+  assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse();
   for (let i = 0; i < 10; i++) {
     t.mock.timers.tick(300);
@@ -538,8 +568,9 @@ test("the same pulse measurement repeated in later packets cannot verify", async
   const s = cameraSession(t);
   await s.open();
   s.code(0);
+  sdkPreflight(t, s.events);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
-  assert.equal(s.ui.snapshot().completed.length, 2);
+  assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse(1_000_000);
   for (let i = 0; i < 10; i++) { t.mock.timers.tick(300); s.code(0); s.pulse(1_000_000); }
   assert.equal(s.ui.snapshot().phase, "waiting");
@@ -550,8 +581,9 @@ test("a pulse measurement without a timestamp is not counted as fresh", async t 
   const s = cameraSession(t);
   await s.open();
   s.code(0);
+  sdkPreflight(t, s.events);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
-  assert.equal(s.ui.snapshot().completed.length, 2);
+  assert.equal(s.ui.snapshot().completed.length, 3);
   for (let i = 0; i < 10; i++) { s.events.emit("metrics", { cardio: { pulseRate: [{ value: 72 }] } }); t.mock.timers.tick(300); s.code(0); }
   assert.equal(s.ui.snapshot().phase, "waiting");
   s.ui.close();
@@ -561,8 +593,9 @@ test("losing the face restarts the two seconds of fresh pulse", async t => {
   const s = cameraSession(t);
   await s.open();
   s.code(0);
+  sdkPreflight(t, s.events);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
-  assert.equal(s.ui.snapshot().completed.length, 2);
+  assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse();
   for (let i = 0; i < 5; i++) { t.mock.timers.tick(300); s.pulse(); }
   s.code(1);
@@ -582,8 +615,9 @@ test("two seconds without pulse resets the lock despite good validation", async 
   const s = cameraSession(t);
   await s.open();
   s.code(0);
+  sdkPreflight(t, s.events);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
-  assert.equal(s.ui.snapshot().completed.length, 2);
+  assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse();
   t.mock.timers.tick(1000);
   s.pulse();
@@ -682,4 +716,82 @@ test("unsolicited pressure data cannot supply the signal or reach the display", 
   assert.equal(s.ui.snapshot().wave, undefined);
   assert.equal(s.ui.snapshot().stableAt, null);
   s.ui.close();
+});
+
+test("SDK packets with a held closure and reopening pass with attention ok", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  t.after(s.ui.close);
+  s.code(0);
+  sdkPreflight(t, s.events);
+  const batch = metrics({ ...sample(null), landmarks: mesh() });
+  const points = batch.face.landmarks[0].value;
+  batch.face.landmarks = Array.from({ length: 10 }, (_, i) => ({ timestamp: 1001000 + i * 33000, value: points }));
+  s.events.emit("metrics", batch);
+  for (const n of [3, 2, 1]) {
+    assert.equal(s.ui.snapshot().countdown, n);
+    assert.equal(s.ui.snapshot().challenge, null);
+    t.mock.timers.tick(1000);
+  }
+  for (let ms = 0; ms <= 6960; ms += 40) {
+    if (ms) t.mock.timers.tick(40);
+    const packet = metrics({ ...actionFrame(ms, 72),
+      blinking: [{ timestamp: { toString: () => String(Date.now() * 1000) }, stable: true,
+        detected: ms >= 1320 && ms < 2640 }] });
+    packet.face.landmarks[0].timestamp = (ms + 1340) * 1000;
+    s.events.emit("metrics", packet);
+    if (ms === 2320) assert.equal(s.ui.snapshot().openEyes, true);
+    if (ms === 2640) assert.equal(s.ui.snapshot().challenge, "turn");
+    if (ms === 4480) assert.equal(s.ui.snapshot().returning, true);
+  }
+  assert.equal(s.ui.snapshot().attention, "ok");
+  assert.equal(s.ui.snapshot().phase, "verified");
+});
+
+test("repeated SDK landmarks and status events cannot form a baseline", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  t.after(s.ui.close);
+  s.code(0);
+  sdkPreflight(t, s.events);
+  const packet = metrics({ ...sample(null), landmarks: mesh() });
+  packet.face.landmarks[0].timestamp = 1040000;
+  for (let i = 0; i < 30; i++) {
+    s.events.emit("metrics", packet);
+    s.code(0);
+    t.mock.timers.tick(100);
+  }
+  assert.equal(s.ui.snapshot().challenge, "close-eyes");
+  // A single new capture cannot calibrate, even with a healthy frame rate.
+  packet.face.landmarks[0].timestamp += 33000;
+  s.events.emit("metrics", packet);
+  t.mock.timers.tick(3000);
+  assert.equal(s.ui.snapshot().challenge, "turn");
+  assert.equal(s.ui.snapshot().fallback, true);
+});
+
+test("batched captures can earn a cue but cannot reopen before it sounds", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  t.after(s.ui.close);
+  s.code(0);
+  function batch(n, start, aperture) {
+    const landmarks = Array.from({ length: n }, (_, i) => ({
+      timestamp: (start + i * 40) * 1000,
+      value: mesh(aperture(i)).map(([x,y]) => ({ x, y })),
+    }));
+    s.events.emit("metrics", { face: { landmarks } });
+  }
+  sdkPreflight(t, s.events);
+  batch(75, 1040, () => 1);
+  t.mock.timers.tick(3000);
+  batch(26, 4040, () => 1);
+  batch(25, 5080, i => i < 6 ? 1 : .3);
+  assert.equal(s.ui.snapshot().openEyes, false);
+  batch(12, 6080, () => .3);
+  assert.equal(s.ui.snapshot().openEyes, true);
+  assert.equal(s.ui.snapshot().completed.length, 0);
+  t.mock.timers.tick(150);
+  batch(8, 6560, i => i < 7 ? .3 : 1);
+  assert.equal(s.ui.snapshot().completed[0].action, "close-eyes");
 });

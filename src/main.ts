@@ -70,7 +70,9 @@ function createWindow(): void {
     win.once("closed", () => ipcMain.removeListener("smartspectra:attach", protect));
     bindSmartSpectraIpc(win, { logger: () => {} });
   });
+  const debug = (process.env.PULSEGATE_DEBUG || env.PULSEGATE_DEBUG) === "1";
   wc.ipc.handle("pulsegate:config", () => ({
+    debug, allowVirtualCamera: debug && (process.env.PULSEGATE_ALLOW_VIRTUAL_CAMERA || env.PULSEGATE_ALLOW_VIRTUAL_CAMERA) === "1",
     realAvailable: available, hasApiKey: Boolean(key.trim()),
     apiUrl: process.env.PULSEGATE_API_URL || env.PULSEGATE_API_URL || "http://localhost:8787",
     record, staging: Boolean(origin && agentKey),
@@ -79,9 +81,9 @@ function createWindow(): void {
     const client = stagingClient(origin, agentKey, url => shell.openExternal(url),
       (id, status) => wc.send("pulsegate:status", id, status));
     for (const method of ["pending", "status", "watch", "startPresence", "finishPresence", "openApproval"] as const) {
-      wc.ipc.handle("pulsegate:" + method, (event, id: unknown) => {
+      wc.ipc.handle("pulsegate:" + method, (event, id: unknown, turnsOnly: unknown) => {
         if (event.senderFrame !== wc.mainFrame || event.senderFrame?.url !== page) throw new Error("Invalid caller");
-        return client[method](id);
+        return method === "startPresence" ? client.startPresence(id, turnsOnly) : client[method](id);
       });
     }
     win.once("closed", client.stop);

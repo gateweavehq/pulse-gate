@@ -13,11 +13,18 @@ window.createRealSignal = (): RealSignal => {
   const supportsBlinking = typeof MetricType.BLINKING === "number";
   const sdk = new SmartSpectraSDK({
     enableTelemetry: false,
-    // Face landmarks drive the camera guide and turn prompts.
+    // Face landmarks drive the camera guide and both challenges.
     requestedMetrics: [MetricType.PULSE_RATE, MetricType.FACE_LANDMARKS,
       ...(supportsBlinking ? [MetricType.BLINKING] : [])],
   });
   let stopped = false;
+  const stopProcessing = () => {
+    if (stopped) return;
+    stopped = true;
+    sdk.destroy();
+  };
+  let released = false;
+  let lastMesh = -Infinity;
   let stream: MediaStream | undefined;
   let frame: AutoFrame | undefined;
   let tuner: ReturnType<typeof createTuner> | undefined;
@@ -55,9 +62,8 @@ window.createRealSignal = (): RealSignal => {
     if (advanced.length) constrain({ advanced }, `camera locked: ${advanced.map(a => Object.keys(a)[0]).join(", ")}`);
   };
   return {
-    supportsBlinking,
     holdCrop(held) { frame?.holdCrop(held); },
-    async start(onSample, onError, onStream) {
+    async start(onSample, onError, onStream, allowVirtualCamera) {
       if (stopped) return;
       const sample: SignalSample = {
         freshPulse: false, pulseBpm: null, validation: "pending", ts: 0,
@@ -108,13 +114,24 @@ window.createRealSignal = (): RealSignal => {
             saveTuning(camera, { ...tuner.tuning, minFps: applied.frameRate ? tuner.tuning.minFps : 0 });
             sample.note = `live presence signal found: saved settings for this camera (gain ${tuner.tuning.gain}, min fps ${tuner.tuning.minFps || "any"})`;
           }
-          const latest = metrics.face?.landmarks?.at(-1);
-          if (latest) {
+          // A packet can span a whole closure. Publish each capture once,
+          // while crediting the pulse and attention samples only on the last.
+          const series = metrics.face?.landmarks ?? [];
+          if (series.length) sample.landmarkPacketEnd = Number(series.at(-1).timestamp?.toString());
+          for (const latest of series) {
+            if (stopped) return;
+            const stamp = Number(latest.timestamp?.toString());
+            if (!Number.isSafeInteger(stamp) || stamp <= lastMesh) continue;
+            lastMesh = stamp;
             const points = (latest.value ?? [])
-              .map((p: { x?: number | null; y?: number | null }) => [p.x, p.y])
+              .map((p: { x?: number | null; y?: number | null }) => [p?.x, p?.y])
               .filter((p: unknown[]): p is [number, number] => p.every(v => typeof v === "number" && Number.isFinite(v)));
+            // Filtering is safe for framing but could shift mesh indices.
+            sample.invalidMesh = points.length !== latest.value?.length;
+            sample.landmarkTimestamp = stamp;
             sample.landmarks = points;
             frame?.update(sample.landmarks);
+            if (latest !== series.at(-1)) publish();
           }
           sample.blinking = metrics.face?.blinking?.map((b: { detected: boolean; timestamp: number | { toString(): string } }) =>
             ({ detected: b.detected, timestamp: Number(b.timestamp?.toString()) }));
@@ -130,12 +147,21 @@ window.createRealSignal = (): RealSignal => {
         facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 },
       } });
       if (stopped) {
-        stream.getTracks().forEach(track => track.stop());
+        stream.getTracks().forEach(track => { track.stop(); });
         return;
       }
+      // Permission exposes device labels. Check the selected physical input
+      // before creating a crop, publishing samples or opening preflight.
+      const track = stream.getVideoTracks?.()[0];
+      const devices = await navigator.mediaDevices.enumerateDevices?.();
+      if (stopped) return;
+      const id = track?.getSettings?.().deviceId;
+      const selected = id ? devices?.find(d => d.kind === "videoinput" && d.deviceId === id) : undefined;
+      const virtual = /\b(?:obs[ -]camera|manycam|snap camera|e2esoft vcam|vcam|unity video capture|virtual|fake|droidcam|xsplit)\b/i
+        .test([track?.label, selected?.label].join(" ").replaceAll("_", " "));
+      if (virtual && !allowVirtualCamera) return onError("virtual-camera");
       // The SDK and the preview see the auto-framed crop when the browser supports it.
       frame = typeof createAutoFrame === "function" ? createAutoFrame(stream) : undefined;
-      const track = stream.getVideoTracks?.()[0];
       physical = track;
       camera = (track?.label || "default").replace(/[^\w .()-]/g, "").slice(0, 80);
       if (typeof createTuner === "function") {
@@ -154,18 +180,21 @@ window.createRealSignal = (): RealSignal => {
       if (stopped) return;
       const measured = frame?.stream ?? stream;
       sample.frameWidth = frame ? 640 : track?.getSettings?.().width;
-      onStream?.(measured);
+      sample.frameHeight = frame ? 480 : track?.getSettings?.().height;
+      onStream?.(measured, virtual);
       if (stopped) return;
+      // biome-ignore lint/correctness/useHookAtTopLevel: SmartSpectra SDK method, independent of React.
       sdk.useMediaStream(measured);
       if (stopped) return;
       await sdk.start();
     },
+    stopProcessing,
     stop() {
-      if (stopped) return;
-      stopped = true;
+      if (released) return;
+      released = true;
       frame?.stop();
-      stream?.getTracks().forEach(track => track.stop());
-      sdk.destroy(); // Cancels pending start, stops cloned tracks and retires the native session.
+      stream?.getTracks().forEach(track => { track.stop(); });
+      stopProcessing();
     },
   };
 };

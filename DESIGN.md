@@ -27,24 +27,107 @@ and signs receipts with `practice: true`.
 
 A provisioned companion key maps to one enrolled approver. The Worker issues
 a random record ID as a nonce bound to that device, approver, proposal and
-digest for at most 120 seconds. A device can have up to five unexpired
-records per proposal. New starts prune expired records. A conditional update spends it once. A low
-submission spends it without an accepted result. An accepted result is valid
-for up to 60 seconds from acceptance, capped by nonce and proposal expiry.
+digest for at most 120 seconds while unfinished. Each device can start three
+nonces per proposal in a rolling two-minute window, counted from issuance.
+A conditional update spends a nonce once. A low submission spends it without
+an accepted result. Acceptance starts a separate 180-second handoff window
+capped by proposal expiry. The companion shows the server deadline.
+
+For a pass, the Worker compares time since nonce issuance with the three-second
+countdown plus each reported cue delay and reaction (at least the plan minimum).
+It also reserves 500 ms per turn or 1000 ms per eye step for the second delay
+and 150 ms per secondary reaction. The total may exceed elapsed time by up
+to two seconds. Interrupted checks can still report a low result immediately.
+
+Migration 0014 deletes attempts on approval, rejection, expiry or redemption.
+A scheduled sweep every minute and each new start delete up to 100 attempts
+per run for expired or completed proposals, including unobserved expiries.
+Retaining attempt order while pending prevents an older pass from becoming
+current when a newer unfinished nonce expires. For a pending proposal, the
+approver gets HTTP 409 with `presence_expired` for their expired accepted
+result or `presence_required` when they lack one. An unavailable proposal
+still returns `approval_unavailable`.
 
 The companion pauses if review took under three seconds for a required check
 or the €240 local example, or the face disappears for over one second.
-SDK 3.5 exposes blink detections without a direct eye-openness measure.
-As a conservative proxy it counts adjacent positive detections at most
-500 ms apart and pauses if they cover over half the check at completion or
-timeout. No blinking support means turn prompts only. After a nonce is issued, a pause or interruption sends a low result.
+The requested eye closure is excluded from attention tracking. Outside that
+step, adjacent SDK blink detections up to 500 ms apart trigger a pause at
+1.5 seconds. Runs longer than 500 ms also count toward the existing 60%
+limit at completion or timeout.
+
+By default the Worker returns one of ten three-step plans with the nonce.
+A plan has at most one eye closure and no identical consecutive turns.
+The locally saved “Head turns only (better with glasses)” setting sends
+`turnsOnly: true` at start. This selects the existing all-turn family, either
+left–right–left or right–left–right, with the same random cue delays.
+After an eye timing miss, switching ends the attempt and returns to consent
+for a fresh check. Migration 0013 stores the mode with the nonce. Finish
+reconstructs the plan from that mode and the first 32 random UUID bits.
+The Worker adds `plan: "turns"` to accepted turns-only results before hashing.
+The companion checks the selected camera label
+before requesting a nonce. Device labels are a heuristic and can be changed.
+
+The companion draws two Web Crypto delays per step and rejects the whole
+schedule if the six delays total more than 21,300 ms. This samples uniformly
+among schedules within the cap. Only the newest capture
+in an SDK packet can start a tone. The controller pairs that capture time
+(in ms) with performance.now() on arrival. It starts the oscillator at Web
+Audio time S and uses getOutputTimestamp() to estimate when playback
+reaches the device, P = performanceTime + 1000 × (S − contextTime).
+The cue on the capture clock is captureMs + offset + max(0, P − arrivalMs).
+The offset is the session minimum of performance.timeOrigin + arrivalMs − captureMs,
+clamped to 0–400 ms. Debug output at each cue gives the applied offset and
+browser output latency in milliseconds, in that order, and flags any clamping.
+Reactions use later SDK capture times minus that cue. Where output timestamps
+are unavailable, the companion estimates P from the start call and reported
+output latency. With no audio it uses the visual cue dispatch. This mapping
+cannot measure transport jitter or when sound actually reaches the ear.
+
+The countdown explains how to follow the tones. The two-second response
+windows allow for audio output latency and time to reach the head-turn threshold.
+
+* **Turn.** The guide says “Hold still. Wait for the tone.” The controller
+  reveals the side with an arrow, text and voice at the first tone after
+  1000–5000 ms, including with reduced motion. If voice is muted or
+  unavailable, an assertive live region announces the direction.
+  A rolling 500 ms median tracks the resting
+  position. Drift over 2% can hold the cue up to three seconds. A 3% move
+  toward the target anticipates it. After the tone, onset at 1.5% must occur
+  within 200–2000 ms. Dips up to 300 ms are allowed on the way to 6%.
+  A move over 6% the other way fails. Once turned, wait 500–5500 ms
+  for the second tone. The median of the first 300 ms sets the hold position.
+  Relaxing over 3% prompts a reminder. Returning past halfway fails.
+  Move back 1.5% from the position at the tone within 150–2000 ms,
+  then face forward.
+* **Eyes.** The companion calibrates each eye from at least ten open frames.
+  After 1000–6000 ms the first tone asks for closure within 150–2000 ms.
+  Hold both eyes below 55% of the calibrated median for 1000–4000 ms
+  and reopen above 80% within 250–1300 ms of the second tone. A required
+  check cannot substitute a turn for missing eye evidence.
+
+The Worker verifies the ordered actions, sides and primary delays (turn or
+eye hold) and accepts a 20 ms tolerance on the reported primary reactions.
+The close and return checks stay local. No extra timing fields are sent.
+The three-second countdown and three nominal 12-second steps share a
+39-second window. Reserving 4900 ms per step for both reactions and motion
+leaves 21,300 ms for randomized delays. The individual delay ranges stay fixed.
+
+An early, late or wrong-way response shows a short reason for 1.5 seconds,
+then repeats that step automatically. The three steps share up to three
+retries. Pre-cue face loss can use one of those retries once per check.
+Each restart keeps completed steps and the nonce, redrawing delays for the
+current and later steps within the remaining delay budget. Timing retries
+can use spare time beyond the nominal window. Setup, pauses and retries
+all count toward the 45-second SDK cap and the nonce expiry, whichever
+comes first. After the last miss the companion shows one reason and
+“Try again”. A terminal failure or interruption sends a low result.
 Only the latest attempt for each device and proposal counts, even if the
 interruption report fails to arrive. Both ceremony checks and the receipt
 trigger require an active companion key still linked to the same account. Re-check after ten seconds or defer without deciding.
 
 The WebAuthn challenge is base64url SHA-256 of canonical JSON
 `["pulsegate-presence-v1", challengeId, actionDigest, recordId, resultHash]`.
-The result hash uses the same encoding over the canonical submitted result.
+The result hash uses the same encoding over the canonical stored result.
 The fresh challenge ID permits a new ceremony after abandonment. Finish
 recomputes the binding for the same account and record. Migration 0012
 guards the receipt insert alongside 0003, checking ownership, digest,
@@ -53,6 +136,60 @@ contains the method, ordered step names and server acceptance time in epoch ms.
 
 The check runs on the device. The passkey binds its result to the account and
 this action, but it is not remote proof against a modified client.
+
+## Honest limits
+
+A prerecorded clip can carry a live signal. Random cues reject most
+fixed recordings, including clips timed for the published delay ranges.
+For a fixed movement, the primary window spans about 1800/4000 = 45%
+of turn delays or 1050/3000 = 35% of eye holds. The second window spans
+about 1850/5000 = 37% of delays. Conditioning on the schedule cap
+correlates the draws.
+
+Wider windows and retries increase replay acceptance. The previous test
+targets of under 10% per initial step and 0.1% per matched plan are exceeded.
+In 20,000 seeded trials each, a retimed turn–eye–turn clip passed 44 times
+initially and 609 times including retries (3.045%). The all-turn clip passed
+56 times initially and 818 times including retries (4.09%). The test restarts
+the clip on each retry, keeps completed steps and ignores the wall-clock
+cap. It tracks increases against these seeded counts. Actual results depend
+on sampling, jitter, motion and time available.
+
+For a clip selector matching the issued plan, the measured per-nonce rates
+including retries are about 3–4%. Assuming independent attempts at rate p,
+the chance of at least one pass in n starts is 1 − (1 − p)ⁿ.
+
+| Matched clip | One nonce | Three starts in two minutes | Previous five starts |
+| --- | ---: | ---: | ---: |
+| Turn–eye–turn | 3.045% | 8.86% | 14.33% |
+| All-turn (including turns-only) | 4.09% | 11.77% | 18.84% |
+
+These estimates assume time for all starts. A single fixed guess matches
+the default plan with probability 1/10 per nonce, or 27.1% over three starts
+versus 41.0% over five. With turns-only the corresponding match probabilities
+are 1/2 per nonce and 87.5% over three. Matching still requires passing timing.
+When the client chooses turns-only, one fixed all-turn clip has an estimated
+pass rate of about 2% per nonce and 6% per two-minute window, compared with
+0.4% and 1.2% for the default plans.
+The client sees the plan and can select a matching clip.
+The timing checks do not stop a live operator, real-time
+synthesis or a modified client reporting invented results. Passkey user
+verification remains required.
+
+For guarded approvals the browser fetches the challenge when the hold begins.
+The 1.5-second timer only arms the button. A matching pointerup or keyup
+starts WebAuthn synchronously within four seconds of “Release to approve”.
+Mouse holds also expire 4.5 seconds after pointerdown to keep the passkey
+request within the browser’s transient activation window.
+After that the ring resets and the user must hold again. Releasing while
+the challenge is still loading also requires another hold. Releasing early
+cancels the gesture. The page can reuse an unused challenge until expiry.
+
+## Deploy
+
+Deploy the Worker and companion together because the three-step result
+format changed. Apply migration 0014 and configure the minute-by-minute
+cleanup trigger as described in [Hosted deploy](staging/README.md#hosted-deploy).
 
 ## Passkey assertion verification
 

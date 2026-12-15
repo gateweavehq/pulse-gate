@@ -10,9 +10,11 @@ const messages = {
   invite_refused: "This invite is unavailable. Request a new invite.",
   enroll_passkey_first: "Sign in with a passkey registered to this account.",
   enrollment_expired: "Registration expired. Register the passkey again.",
-  presence_required: "Complete a live check in your linked companion, then try again.",
+  presence_expired: "Your live check expired. Run it again on your computer, then approve here.",
+  presence_required: "Step 1: run the live check on your computer. Step 2: approve here.",
   approval_unavailable: "This action is no longer available. Review a new test action.",
-  receipt_refused: "The approval expired, was already used, or could not be verified.",
+  receipt_expired: "This receipt expired",
+  receipt_refused: "This receipt was already used or could not be verified.",
   passkey_refused: "The device passkey could not be registered.",
   passkey_or_approval_refused: "The device could not verify this approval.",
 };
@@ -27,6 +29,7 @@ let waiting = [];
 let credentialId = readCredential();
 let proposal;
 let linkedChallengePending = false;
+let preparing;
 let token;
 let countdown;
 let busy = false;
@@ -150,7 +153,7 @@ handle("alert-switch", async () => {
     return;
   }
   if (await Notification.requestPermission() !== "granted") {
-    announce("Approval alerts need notification permission.");
+    announce("Approval alerts need notification permission.", true);
     return;
   }
   const response = await fetch("/api/push/key");
@@ -163,8 +166,9 @@ handle("alert-switch", async () => {
   subscription = sub;
 });
 
-function announce(message) {
+function announce(message, error = false) {
   const status = byId(editing ? "sheet-status" : "status");
+  status.setAttribute("role", error ? "alert" : "status");
   status.textContent = message;
   if (!editing) status.focus();
 }
@@ -188,6 +192,8 @@ function rememberCredential(id) {
   }
 }
 
+const accountHint = "This approval is waiting for the account linked to the companion computer.";
+
 async function api(endpoint, body) {
   if (offline) throw new Error("Offline, cannot approve.");
   let response, result;
@@ -204,8 +210,8 @@ async function api(endpoint, body) {
   }
   if (offline) throw new Error("Offline, cannot approve.");
   if (!response.ok) {
-    if (result.error === "approval_unavailable") proposal = undefined;
-    if (result.error === "receipt_refused") token = undefined;
+    if (["approval_unavailable", "presence_expired", "presence_required"].includes(result.error)) proposal = undefined;
+    if (result.error === "receipt_refused" || result.error === "receipt_expired") token = undefined;
     if (result.error === "unauthorized") {
       signedIn = false;
       showAccess();
@@ -219,7 +225,8 @@ async function api(endpoint, body) {
       proposal = token = undefined;
       byId("review").hidden = true;
     }
-    const message = result.error === "invalid_rule" && result.detail ? result.detail : messages[result.error];
+    const message = result.error === "presence_required" && result.waitingFor ? accountHint
+      : result.error === "invalid_rule" && result.detail ? result.detail : messages[result.error];
     throw Object.assign(new Error(message ?? "Staging is unavailable. Try again."), { code: result.error });
   }
   return result;
@@ -240,6 +247,11 @@ function updateControls() {
     byId(id).hidden = !pending || leaving;
     byId(id).disabled = busy || offline || leaving || !credentialId || !pending;
   }
+  if (proposalId && reviewed?.tool === "data.delete" &&
+      (!reviewed.args?.resource || byId("delete-target").value.trim() !== reviewed.args.resource)) {
+    byId("approve").disabled = true;
+  }
+  approval.sync();
   byId("redeem").hidden = Boolean(proposalId) || !token;
   byId("again").hidden = Boolean(proposalId) || byId("review").hidden || pending || Boolean(token);
 }
@@ -260,7 +272,20 @@ function hideBrowserRecovery() {
   if (recovery) recovery.hidden = true;
 }
 
-function showBrowserRecovery() {
+let retryControl;
+byId("retry-passkey").addEventListener("click", () => {
+  if (!retryControl || busy) return;
+  const control = byId(retryControl);
+  hideBrowserRecovery();
+  if (retryControl === "approve" && (!proposalId || needsHold(reviewed))) {
+    announce("Hold the approval button to try again.");
+    control.focus();
+  } else control.click();
+});
+
+function showBrowserRecovery(control) {
+  retryControl = control;
+  byId("retry-passkey").hidden = !control;
   const recovery = byId("passkey-recovery");
   if (!recovery || (proposalId && reviewed && reviewed.status !== "pending")) return;
   const link = byId("approval-recovery-url");
@@ -268,49 +293,53 @@ function showBrowserRecovery() {
     ? "Open the original invitation from your message in that browser."
     : "If you opened this page inside another app, use its Open in browser option." +
       (linkedChallengePending ? " If the first prompt is still active, wait for it to expire. If the approval expires first, ask the agent for a new request." : "");
-  const showLink = Boolean(proposalId);
+  const showLink = Boolean(location.origin);
   byId("approval-recovery-link").hidden = !showLink;
-  if (showLink) link.value = location.origin + "/#approve=" + proposalId;
+  if (showLink) link.value = location.origin + "/" + (proposalId ? "#approve=" + proposalId : "");
   recovery.hidden = false;
 }
 
 byId("copy-approval-link")?.addEventListener("click", async () => {
-  if (!proposalId || leaving) return;
+  if (leaving) return;
   const link = byId("approval-recovery-url");
   try {
     await navigator.clipboard.writeText(link.value);
     announce("Approval link copied. Paste it into the browser with your passkey.");
   } catch {
     // Embedded browsers can block Clipboard API access. Keep the link selectable.
-    byId("status").textContent = "Select and copy the approval link, then paste it into your browser.";
+    announce("Select and copy the approval link, then paste it into your browser.", true);
     link.focus();
     link.select();
   }
 });
 
 function handle(id, callback, eventName = "click") {
-  byId(id).addEventListener(eventName, async event => {
+  const run = async (event, typed) => {
+    if ((id === "approve" || id === "reject") && (byId(id).hidden || byId(id).disabled)) return;
     event.preventDefault();
     if (busy || offline || leaving) return;
-    const passkeyControl = ["signin", "remembered", "enroll", "approve"].includes(id);
+    const passkeyControl = ["signin", "remembered", "enrollment", "approve"].includes(id);
     if (passkeyControl) hideBrowserRecovery();
     busy = true;
     updateControls();
     try {
-      await callback();
+      await callback(typed);
     } catch (error) {
-      if (passkeyControl && (error instanceof PasskeyUnavailable || error.name === "NotAllowedError")) {
-        showBrowserRecovery();
-        announce(error instanceof PasskeyUnavailable ? error.message : "The passkey request did not complete.");
+      if (passkeyControl && (typeof error.code !== "string" ||
+          error.code === "passkey_refused" || error.code === "passkey_or_approval_refused")) {
+        showBrowserRecovery(!signedIn && !credentialId && id === "approve" ? "signin" : id === "enrollment" ? "enroll" : id);
+        announce(error.name === "NotAllowedError" ? "The passkey request did not complete." : error.message, true);
       } else {
-        announce(error.message);
+        announce(error.message, true);
       }
     } finally {
       busy = false;
       updateControls();
       if (reloadPending) reloadWhenIdle();
     }
-  });
+  };
+  if (id === "approve") return window.approvalGesture(byId(id), run, prepareApproval, holdAgain);
+  byId(id).addEventListener(eventName, run);
 }
 
 byId("visibility").addEventListener("click", () => {
@@ -329,6 +358,10 @@ function showAccess() {
     navigation++;
     if (!byId("snack").hidden) dismissSnack();
     byId("rules").replaceChildren();
+    byId("rule-count").textContent = "";
+    byId("live-examples").replaceChildren();
+    byId("always-list").replaceChildren();
+    byId("guide-consent").textContent = "";
     byId("decisions").replaceChildren();
     byId("requests").replaceChildren();
     byId("badge").hidden = true;
@@ -476,6 +509,10 @@ function vibrate() {
 
 function finishDecision(approved) {
   if (leaving) return;
+  clearInterval(countdown);
+  reviewed.status = approved ? "approved" : "rejected";
+  updateControls();
+  if (!signedIn) return review();
   const fact = keyFact(reviewed);
   const action = reviewed.title === "Send a payment" ? "Send " + fact : reviewed.title;
   removeReviewed();
@@ -492,9 +529,31 @@ const kinds = new Map([
   ["email.send", "Single-recipient emails"],
 ]);
 const editor = byId("rule-form");
+// The site build supplies consentText from shared/consent.cjs.
+let paymentCeiling;
+
+function renderGuide({ maxPayment, paymentLabels, rows, requested }) {
+  paymentCeiling = maxPayment / 100;
+  byId("maximum").max = String(paymentCeiling);
+  const payments = paymentLabels.map((label, index) => index ? label.toLowerCase() : label).join(" and ");
+  const examples = [`${payments} of €${paymentCeiling} or more`];
+  const list = byId("always-list");
+  list.replaceChildren();
+  for (const { label, live } of rows) {
+    if (live) examples.push(label);
+    const row = element("li", label);
+    const badge = element("span", live ? "Passkey + live check" : "Passkey");
+    badge.className = live ? "chip high" : "chip";
+    row.append(badge);
+    list.append(row);
+  }
+  if (requested.live) examples.push(requested.label);
+  byId("live-examples").replaceChildren(...examples.map(text => element("li", text)));
+}
+
 
 function ruleState(rule, label) {
-  if (!rule) return "Off: always asks you";
+  if (!rule) return "Off: asks you every time";
   if (!rule.valid) {
     const problem = rule.problem || "Check the limits";
     return "Needs fixing: " + problem[0].toLowerCase() + problem.slice(1);
@@ -519,6 +578,23 @@ function ruleRow(action, rule) {
   const item = element("li", "");
   const state = element("div", ruleState(rule, label));
   if (rule && !rule.valid) state.className = "rule-warning";
+  if (rule?.valid) {
+    const used = rule.usedCount ?? rule.usedMinor;
+    const limit = rule.dailyLimitMinor;
+    const meter = element("div", "");
+    meter.className = "usage-track";
+    meter.setAttribute("role", "meter");
+    meter.setAttribute("aria-label", label + " daily usage");
+    meter.setAttribute("aria-valuemin", "0");
+    meter.setAttribute("aria-valuemax", String(limit));
+    meter.setAttribute("aria-valuenow", String(Math.min(used, limit)));
+    meter.setAttribute("aria-valuetext", state.textContent);
+    const bar = element("div", "");
+    bar.className = used > limit * .8 ? "usage amber" : "usage";
+    bar.style.width = Math.min(100, used / limit * 100) + "%";
+    meter.append(bar);
+    state.append(meter);
+  }
   item.append(element("strong", label), state);
   if (rule?.agentId) item.append(element("small", "Only for agent " + rule.agentId));
   const actions = element("div", "");
@@ -540,7 +616,7 @@ function ruleRow(action, rule) {
         await loadRules();
       } catch (error) {
         off.disabled = false;
-        announce(error.message);
+        announce(error.message, true);
       }
     });
     actions.append(off);
@@ -553,8 +629,12 @@ async function loadRules() {
   const list = byId("rules");
   const version = navigation;
   try {
-    const rules = await api("policy");
+    const { rules, guide } = await api("policy?overview=1");
     if (version !== navigation || !signedIn) return;
+    list.setAttribute("role", "list");
+    renderGuide(guide);
+    const count = rules.filter(rule => rule.valid).length;
+    byId("rule-count").textContent = count + (count === 1 ? " rule on" : " rules on");
     list.replaceChildren();
     for (const action of kinds.keys()) {
       list.append(ruleRow(action, rules.find(rule => rule.action === action && !rule.agentId)));
@@ -564,6 +644,10 @@ async function loadRules() {
     }
   } catch {
     if (version !== navigation) return;
+    byId("rule-count").textContent = "";
+    byId("live-examples").replaceChildren();
+    byId("always-list").replaceChildren(element("li", "Could not load requests that always ask you."));
+    list.setAttribute("role", "alert");
     list.textContent = "Could not load automatic approvals.";
   }
 }
@@ -591,7 +675,7 @@ function openEditor(action, rule) {
   daily.min = daily.step = email ? "1" : "0.01";
   daily.max = email ? "50" : "500";
   daily.inputMode = email ? "numeric" : "decimal";
-  byId("rule-help").textContent = email ? "1 to 50 emails a day, one recipient each" : "Up to €100 per request, €500 a day";
+  byId("rule-help").textContent = email ? "1 to 50 emails a day, one recipient each" : `Up to €${paymentCeiling} per request, €500 a day`;
   max.value = rule?.maxAmountMinor == null ? "" : String(rule.maxAmountMinor / 100);
   daily.value = rule?.dailyLimitMinor == null ? "" : String(rule.dailyLimitMinor / (email ? 1 : 100));
   const presets = byId("presets");
@@ -630,7 +714,7 @@ function validateRule() {
   let message = "";
   if (email) {
     if (!/^\d+$/.test(daily) || +daily < 1 || +daily > 50) message = "Enter a whole number from 1 to 50.";
-  } else if (!money(max, 100)) message = "Enter €0.01 to €100 per request.";
+  } else if (!money(max, paymentCeiling)) message = `Enter €0.01 to €${paymentCeiling} per request.`;
   else if (!money(daily, 500)) message = "Enter €0.01 to €500 per day.";
   else if (+daily < +max) message = "Daily limit must be at least the per-request limit.";
   byId("rule-error").textContent = message;
@@ -717,10 +801,13 @@ async function loadHistory() {
   try {
     const rows = await api("history");
     if (version !== navigation || !signedIn) return;
+    list.setAttribute("role", "list");
     decisions = rows;
     renderHistory();
   } catch {
-    if (version === navigation) list.textContent = "Could not load recent decisions.";
+    if (version !== navigation) return;
+    list.setAttribute("role", "alert");
+    list.textContent = "Could not load recent decisions.";
   }
 }
 
@@ -752,38 +839,55 @@ async function refreshPending() {
     updateBadge(rows.length);
     renderInbox();
   } catch (error) {
-    if (version === pendingVersion) announce(error.message);
+    if (version === pendingVersion) announce(error.message, true);
   } finally {
     if (version === pendingVersion) byId("skeleton").hidden = true;
   }
 }
 
+function focusRuleSection(id) {
+  const target = byId(id);
+  if (id === "live-guide") target.open = true;
+  byId(id === "live-guide" ? "guide-title" : id).focus();
+  target.scrollIntoView();
+}
+
 async function route() {
+  const next = location.hash.slice(1);
+  const section = ["automatic", "always", "live-guide"].includes(next);
+  if (section && tab === "rules" && !byId("preferences").hidden) return focusRuleSection(next);
   const version = ++navigation;
   if (!byId("snack").hidden) dismissSnack();
-  const next = location.hash.slice(1);
   const id = linkedId();
   // A push can open a fresh window or replace a different tab. Give it a feed to go back to.
   if (id && !history.state?.fromFeed) {
     history.replaceState(null, "", "#requests");
     history.pushState({ fromFeed: true }, "", "#approve=" + id);
   }
-  tab = Object.hasOwn(panels, next) ? next : "requests";
+  tab = section ? "rules" : Object.hasOwn(panels, next) ? next : "requests";
   for (const [name, panel] of Object.entries(panels)) {
     byId(panel).hidden = name !== tab;
     byId("tab-" + name).setAttribute("aria-current", name === tab ? "page" : "false");
   }
   if (editing) closeEditor();
+  approval.configure(false);
   hideBrowserRecovery();
   byId("status").textContent = "";
   byId("review").hidden = true;
   if (countdown) clearInterval(countdown);
   reviewed = proposal = token = undefined;
   linkedChallengePending = false;
+  preparing = undefined;
   proposalId = id;
   updateControls();
   window.scrollTo(0, 0);
-  if (tab === "rules") return loadRules();
+  if (tab === "rules") {
+    byId("guide-consent").textContent = consentText;
+    byId("guide-summary").replaceChildren(...Array.from(byId("camera-summary").children, line => line.cloneNode(true)));
+    await loadRules();
+    if (section && version === navigation && signedIn) focusRuleSection(next);
+    return;
+  }
   if (tab === "history") {
     byId("filters").replaceChildren(...Object.keys(filters).map(name => {
       const button = ruleButton(name, () => {
@@ -805,7 +909,7 @@ async function route() {
     try {
       await review();
     } catch (error) {
-      if (version === navigation) announce(error.message);
+      if (version === navigation) announce(error.message, true);
     }
     updateControls();
   }
@@ -822,9 +926,9 @@ async function openPending() {
   if (polling) return;
   polling = true;
   setInterval(() => {
-    if (signedIn && !busy && !offline && !document.hidden && tab === "requests" && byId("review").hidden) {
-      void refreshPending();
-    }
+    if (!signedIn || busy || offline || document.hidden || tab !== "requests") return;
+    if (byId("review").hidden) return refreshPending();
+    if (proposalId && reviewed?.status === "pending") return pollReview();
   }, 15000);
 }
 
@@ -913,17 +1017,29 @@ byId("show-invite").addEventListener("click", () => {
   byId("invite").focus();
 });
 
+byId("invite-visibility").addEventListener("click", () => {
+  const field = byId("invite");
+  field.type = field.type === "password" ? "text" : "password";
+  const label = field.type === "password" ? "Show" : "Hide";
+  byId("invite-visibility").textContent = label;
+  byId("invite-visibility").setAttribute("aria-label", label + " invite");
+});
+byId("invite").addEventListener("input", () => {
+  byId("status").textContent = "";
+  hideBrowserRecovery();
+});
+
 async function enroll() {
   const value = byId("invite").value.trim();
   invite = value.includes("#invite=") ? new URLSearchParams(value.split("#")[1]).get("invite") : value;
-  if (!invite) return announce("Enter an invite code or link.");
+  if (!invite) return announce("Enter an invite code or link.", true);
   requirePasskey("create");
   const { id, options } = await api("enroll/start", { invite });
   const passkey = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
   const enrollment = await api("enroll/finish", { invite, id, response: passkey.toJSON() });
   await enterAccount(enrollment.credentialId);
 }
-handle("enroll", enroll);
+handle("enrollment", enroll, "submit");
 
 function updateExpiry() {
   const seconds = Math.max(0, Math.ceil((reviewed.expiresAt - Date.now()) / 1000));
@@ -931,13 +1047,78 @@ function updateExpiry() {
   if (!seconds) {
     clearInterval(countdown);
     reviewed.status = "expired";
+    approval.configure(false);
     removeReviewed();
     hideBrowserRecovery();
     byId("enrollment").hidden = true;
     updateControls();
-    announce("Expired");
+    announce("Expired", true);
   }
 }
+
+// Catalog amounts are positive integer cents, capped at €10,000.
+function amountWords(minor) {
+  const units = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+  const tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+  function words(n) {
+    if (n < 20) return units[n];
+    if (n < 100) return tens[Math.floor(n / 10)] + (n % 10 ? "-" + units[n % 10] : "");
+    const scale = n < 1000 ? 100 : 1000;
+    return words(Math.floor(n / scale)) + (scale === 100 ? " hundred" : " thousand") +
+      (n % scale ? " " + words(n % scale) : "");
+  }
+  const euros = Math.floor(minor / 100);
+  const cents = minor % 100;
+  return words(euros) + (euros === 1 ? " euro" : " euros") +
+    (cents ? " and " + words(cents) + (cents === 1 ? " cent" : " cents") : "");
+}
+
+const irreversible = new Set(["data.delete", "email.send", "payments.refund"]);
+
+function needsHold(item) {
+  return irreversible.has(item.tool) || item.risk === "critical" || item.requirePresence ||
+    item.args?.amountMinor >= item.maxPayment;
+}
+
+function reviewReason({ tool, args, requirePresence, maxPayment, automaticLimit }) {
+  if (tool === "data.delete") return "Deleting data always asks you";
+  if (args?.amountMinor >= maxPayment) {
+    return (args.amountMinor === maxPayment ? "At" : "Over") + " €" + maxPayment / 100 + ": PulseGate asks for a live check";
+  }
+  if (args?.amountMinor > automaticLimit) {
+    return "Over your €" + automaticLimit / 100 + " automatic limit";
+  }
+  if (tool === "deploy.production") return "Production deployments always ask you";
+  if (tool === "access.grant") return "Granting access always asks you";
+  if (tool === "shell.command") return "Running a command requires your approval";
+  if (tool === "email.send" && args?.recipientsCount > 1) return "Emailing multiple recipients always asks you";
+  return requirePresence ? "This action requires a live check" : "No automatic approval applied to this request";
+}
+
+function reviewAction(item) {
+  const amount = item.args?.amountMinor;
+  const deletion = item.tool === "data.delete";
+  byId("title").textContent = item.summary.replace(/ \(test only\)$/, "");
+  byId("amount-words").textContent = amount ? amountWords(amount) : "";
+  byId("first-payment").hidden = !item.firstPayment;
+  byId("requester").textContent = item.agentName ? "Agent: " + item.agentName : "Agent name unavailable";
+  byId("reason").hidden = false;
+  byId("reason").textContent = item.reason ? "Reason: " + item.reason : "The agent gave no reason.";
+  byId("why").textContent = reviewReason(item);
+  byId("consequences").textContent = (irreversible.has(item.tool) ? "This cannot be undone. " : "") +
+    (item.consequence || "").replace("This deletion cannot be undone. ", "") +
+    (item.waitingFor ? " " + accountHint : item.requirePresence ? " Complete a live check in your linked companion before approving." : "");
+  byId("delete-confirm").hidden = !deletion;
+  byId("delete-target").value = "";
+  byId("delete-label").textContent = deletion ? "Type " + item.args?.resource + " to confirm deletion" : "";
+  byId("approve").className = deletion ? "approve destructive" : "approve";
+  approval.configure(needsHold(item), amount, deletion ? item.args?.resource : undefined, item.args?.currency);
+}
+
+byId("delete-target").addEventListener("input", () => {
+  updateControls();
+  approval.validate();
+});
 
 async function review() {
   const version = navigation;
@@ -949,16 +1130,14 @@ async function review() {
   byId("choose").hidden = true;
   if (reviewed.status !== "pending") removeReviewed();
   clearInterval(countdown);
-  byId("requester").textContent = (reviewed.agentName || "An agent") + " wants to:";
-  byId("title").textContent = reviewed.title;
+  reviewAction(reviewed);
   byId("risk").textContent = riskLabel(reviewed.risk);
   byId("risk").className = "risk " + reviewed.risk;
   byId("facts").replaceChildren(...reviewed.facts.flatMap(([label, value]) => [element("dt", label), element("dd", value)]));
   byId("summary").textContent = reviewed.summary;
-  byId("consequences").textContent = reviewed.consequence +
-    (reviewed.requirePresence ? " Complete a live check in your linked companion before approving. The camera is used only for this check. Video is processed on this computer and never leaves it. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time." : "");
-  byId("reason").hidden = !reviewed.reason;
-  byId("reason").textContent = reviewed.reason ? "Reason: " + reviewed.reason : "";
+  byId("camera-consent").hidden = !reviewed.requirePresence;
+  byId("camera-details").open = false;
+  byId("consent-text").textContent = consentText;
   byId("details").textContent = reviewed.title + "\n" + JSON.stringify(reviewed.args, null, 2);
   byId("settings").hidden = byId("access").hidden = true;
   byId("review").hidden = false;
@@ -972,17 +1151,35 @@ async function review() {
     countdown = setInterval(updateExpiry, 1000);
     updateExpiry();
   } else {
-    hideBrowserRecovery();
-    byId("review").hidden = true;
-    const remaining = minutesLeft(reviewed.receiptExpiresAt);
-    const outcomes = {
-      approved: remaining ? "Approved. " + (reviewed.agentName || "The agent") + " may run this once within " + remaining + " min." : "Approved. The receipt has expired.",
-      rejected: "Rejected. The agent cannot run it.",
-      expired: "Expired",
-      redeemed: reviewed.tool === "shell.command" ? "Claude Code redeemed the approval." : "The agent ran the simulated action.",
-    };
-    announce(outcomes[reviewed.status] ?? "Proposal " + reviewed.status + ".");
+    showOutcome();
   }
+}
+
+async function pollReview() {
+  const current = reviewed;
+  const result = await api("proposal", { id: proposalId }).catch(() => null);
+  if (busy || leaving || current !== reviewed || current.status !== "pending") return;
+  if (!result || result.status === "pending") return;
+  reviewed = { ...current, ...result };
+  proposal = undefined;
+  clearInterval(countdown);
+  removeReviewed();
+  showOutcome();
+  updateControls();
+}
+
+function showOutcome() {
+  approval.configure(false);
+  hideBrowserRecovery();
+  byId("review").hidden = true;
+  const remaining = minutesLeft(reviewed.receiptExpiresAt);
+  const outcomes = {
+    approved: remaining ? "Approved. " + (reviewed.agentName || "The agent") + " may run this once within " + remaining + " min." : "Approved. The receipt has expired.",
+    rejected: "Rejected. The agent cannot run it.",
+    expired: "Expired",
+    redeemed: reviewed.tool === "shell.command" ? "Claude Code redeemed the approval." : "The agent ran the simulated action.",
+  };
+  announce(outcomes[reviewed.status] ?? "Proposal " + reviewed.status + ".");
 }
 
 async function begin() {
@@ -998,7 +1195,12 @@ async function begin() {
   byId("settings").hidden = byId("access").hidden = true;
   byId("enrollment").hidden = true;
   if (signedIn && location.hash !== "#practice") history.pushState(null, "", "#practice");
-  byId("facts").replaceChildren();
+  approval.configure(true, 490000);
+  byId("approve").className = "approve";
+  byId("delete-confirm").hidden = byId("first-payment").hidden = byId("camera-consent").hidden = true;
+  byId("amount-words").textContent = amountWords(490000);
+  byId("why").textContent = "Practice approval for a payment over €100";
+  byId("facts").replaceChildren(element("dt", "Recipient"), element("dd", "vendor@gateweave.com"));
   byId("expiry").textContent = "";
   byId("reason").hidden = true;
   byId("risk").className = "risk high";
@@ -1007,7 +1209,7 @@ async function begin() {
   byId("title").textContent = proposal.summary;
   byId("risk").textContent = "High";
   byId("summary").textContent = proposal.summary;
-  byId("consequences").textContent = "€4,900.00 will be sent to vendor@gateweave.com. Test only — no money moves.";
+  byId("consequences").textContent = "€4,900.00 will be sent to vendor@gateweave.com. Test only. No money moves.";
   byId("review").hidden = false;
   byId("status").textContent = "";
   byId("title").focus();
@@ -1024,10 +1226,17 @@ handle("access", async () => {
 }, "submit");
 handle("practice", begin);
 handle("again", begin);
-handle("approve", async () => {
+const approval = handle("approve", async typed => {
   requirePasskey("get");
   if (proposalId) {
-    await startLinked();
+    if (needsHold(reviewed)) {
+      if (!proposal || proposal.expiresAt <= Date.now()) {
+        if (typed) {
+          return announce("The passkey request expired. Select Approve again when ready.", true);
+        }
+        return holdAgain();
+      }
+    } else await startLinked();
     linkedChallengePending = true;
   }
   let passkey;
@@ -1050,8 +1259,8 @@ handle("approve", async () => {
   linkedChallengePending = false;
   proposal = undefined;
   vibrate();
-  if (proposalId) return signedIn ? finishDecision(true) : review();
-  announce("Approved — the single-use receipt is ready.");
+  if (proposalId) return finishDecision(true);
+  announce("Approved. The single-use receipt is ready.");
 });
 
 handle("reject", async () => {
@@ -1063,7 +1272,7 @@ handle("reject", async () => {
   linkedChallengePending = false;
   proposal = token = undefined;
   vibrate();
-  if (proposalId) return signedIn ? finishDecision(false) : review();
+  if (proposalId) return finishDecision(false);
   announce("Rejected. The test action did not run.");
 });
 
@@ -1083,13 +1292,34 @@ async function loadSession() {
   if (signedIn && !invite) await openPending();
   updateControls();
 }
-if (!offline) loadSession().catch(() => announce("Could not load staging access. Reload to try again."));
+if (!offline) loadSession().catch(() => announce("Could not load staging access. Reload to try again.", true));
 updateConnection();
 
+// Fetch only the challenge during a hold. Never resume WebAuthn from a promise.
+function holdAgain() {
+  announce("The passkey request isn’t ready yet. Hold again to approve.", true);
+}
+
+function prepareApproval() {
+  if (!proposalId || proposal?.expiresAt > Date.now()) return;
+  const version = navigation;
+  return startLinked().then(() => version === navigation && proposal?.expiresAt > Date.now(), error => {
+    if (version === navigation && reviewed?.status === "pending") announce(error.message, true);
+    return false;
+  });
+}
+
 async function startLinked() {
-  if (!proposal || proposal.expiresAt <= Date.now()) {
-    const started = Date.now();
-    proposal = await api("approval/start", { credentialId, proposalId });
-    proposal.expiresAt = Math.min(proposal.expiresAt ?? started + 120000, reviewed.expiresAt);
-  }
+  if (proposal && proposal.expiresAt > Date.now()) return;
+  if (preparing) return preparing;
+  const version = navigation;
+  const started = Date.now();
+  preparing = api("approval/start", { credentialId, proposalId }).then(result => {
+    if (version !== navigation || reviewed?.status !== "pending") return;
+    proposal = result;
+    proposal.expiresAt = Math.min(result.expiresAt ?? started + 120000, reviewed.expiresAt);
+  }).finally(() => {
+    if (version === navigation) preparing = undefined;
+  });
+  return preparing;
 }

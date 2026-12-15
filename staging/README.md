@@ -111,33 +111,28 @@ After verifying account sign-in, remove `STAGING_ACCESS_KEY` from local configur
 
 ## Agent handoff
 
-Apply all migrations through `0012_presence.sql` before publishing
+Apply all migrations through `0014_presence_cleanup.sql` before publishing
 the staging Worker and assets. Requests pending when 0012 is applied stay
 passkey-only until they expire (at most 5 minutes). Wait 5 minutes before
 demonstrating enforcement, then create a fresh request.
 
 Give each executor its own agent key. The linked device key must be active
 and named exactly `companion`. See **Hosted deploy** below.
-For required checks, enroll the approver first. Link the device's existing
-agent ID to the intended account in D1, using the IDs from `staging_agents`
-and `staging_approvers`. Verify the account and device with their owner.
+Enroll the approver first. With Wrangler authenticated to the staging account,
+check the current link and then apply the change to the remote DB binding.
 
-```sql
-SELECT id, name, revoked_at FROM staging_agents WHERE name = 'companion' AND revoked_at IS NULL;
-SELECT id, name FROM staging_approvers WHERE revoked_at IS NULL;
-
-INSERT INTO staging_companions (agent_id, approver_id)
-VALUES ('<companion-agent-id>', '<enrolled-approver-id>');
+```sh
+node scripts/link-companion.mjs --config "$config" --agent companion --approver "Approver name" --dry-run
+node scripts/link-companion.mjs --config "$config" --agent companion --approver "Approver name"
 ```
 
-To unlink a revoked device, run the DELETE. To reassign an active device,
-use the UPDATE instead after confirming the new approver ID.
+Names are case-insensitive. If several active devices are named companion,
+use the device's agent ID for `--agent`. The command refuses missing or ambiguous
+matches. It replaces an existing link and reads it back to verify the change.
+To unlink a revoked device, run the following SQL with its agent ID.
 
 ```sql
 DELETE FROM staging_companions WHERE agent_id = '<companion-agent-id>';
-
-UPDATE staging_companions SET approver_id = '<new-enrolled-approver-id>'
-WHERE agent_id = '<companion-agent-id>';
 ```
 
 Each check and re-check asks for consent before requesting a nonce or opening
@@ -167,7 +162,7 @@ id=$(printf '%s' "$proposal" | jq -r .id)
 printf '{}' | agent pending | jq
 ```
 
-Run the companion presence check, scan the QR or open the approval on this
+Run the live check in the companion, scan the QR or open the approval on this
 computer, then review and approve with a registered passkey. The browser
 also supports rejection. In the same shell, claim the receipt and redeem it
 against the original payment.
@@ -197,6 +192,12 @@ redemption update the linked proposal in the same database statement via
 migration 0005 triggers.
 
 ### Hosted deploy
+
+Deploy the Worker and companion together. The three-step result format includes sides, cue delays and reaction times. Mixed versions refuse live checks. Apply migration 0014 and include the following top-level trigger in the hosted Wrangler config so cleanup runs even when no new checks start.
+
+```jsonc
+"triggers": { "crons": ["* * * * *"] }
+```
 
 Include the same top-level `ratelimits` block as the local config. Enrollment and sign-in share a limit of 20 requests per IP per 60 seconds at each Cloudflare location. Reserve namespace ID `4101` for this limiter in the account.
 
@@ -240,7 +241,7 @@ wrangler deploy --config "$config"
 
 To revoke a D1-backed agent, run `node scripts/agent-key.mjs --revoke <agent-id>` and apply its output to the staging database with the same operator credentials. New requests are refused after the update. Each live object checks its connected recipients before broadcasting and closes revoked or untagged sockets at that point.
 
-The migration command must apply through `0012_presence.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
+The migration command must apply through `0014_presence_cleanup.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
 
 ```sh
 export PULSEGATE_STAGING_URL='https://<staging-host>'

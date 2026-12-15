@@ -1,5 +1,5 @@
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
-import { base64url, jwtVerify, SignJWT } from "jose";
+import { base64url, errors, jwtVerify, SignJWT } from "jose";
 import { approvalReceiptLifetimeMs, issueApprovalReceipt, type PolicyDatabase, type PolicyApproval, type VerifiedApproval } from "./issuance.js";
 import { verifyApprovalPasskey } from "./passkeys.js";
 import { consumeApprovalReceipt } from "./receipts.js";
@@ -70,6 +70,7 @@ export async function redeemSignedApproval(
   expected: { audience: string; actionHash: string; requirePresence?: boolean; practice?: boolean },
   config: ApprovalTokenConfig & { publicKey: CryptoKey },
   clock = Date.now,
+  onExpired?: () => void,
 ): Promise<boolean> {
   let jti: string;
   let expiresAt: number;
@@ -92,11 +93,15 @@ export async function redeemSignedApproval(
     ) return false;
     jti = payload.jti;
     expiresAt = payload.exp * 1000;
-  } catch {
+  } catch (error) {
+    if (error instanceof errors.JWTExpired && error.claim === "exp") onExpired?.();
     return false;
   }
 
   const nowMs = clock();
-  if (nowMs >= expiresAt) return false;
+  if (nowMs >= expiresAt) {
+    onExpired?.();
+    return false;
+  }
   return consumeApprovalReceipt(db, { ...expected, jti }, nowMs);
 }

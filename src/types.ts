@@ -14,9 +14,14 @@ export interface SignalSample {
   status?: string;
   /** latest self-tuning action, shown in the debug log */
   note?: string;
-  /** latest face landmark points in input-frame pixels */
+  /** latest face landmark points in input-frame pixels or normalized units */
   landmarks?: [number, number][];
+  fps?: number;
   frameWidth?: number;
+  frameHeight?: number;
+  landmarkTimestamp?: number;
+  landmarkPacketEnd?: number;
+  invalidMesh?: boolean;
   blinking?: { detected: boolean; timestamp: number }[];
   ts: number;
 }
@@ -29,7 +34,7 @@ export interface ChallengeRequest {
 export interface Challenge {
   challengeId: string;
   nonce: string;
-  /** e.g. "blink-twice" | "turn-left" | "say-code" */
+  /** e.g. "close-eyes" | "turn-left" | "say-code" */
   prompt: string;
   expiresAt: number;
 }
@@ -40,13 +45,14 @@ export interface VerifyResult {
 }
 
 export interface RealSignal {
-  supportsBlinking?: boolean;
   holdCrop?(held: boolean): void;
   start(
     onSample: (sample: SignalSample) => void,
     onError: (detail?: string) => void,
-    onStream?: (stream: MediaStream) => void,
+    onStream?: (stream: MediaStream, virtual?: boolean) => void,
+    allowVirtualCamera?: boolean,
   ): Promise<void>;
+  stopProcessing?(): void;
   stop(): void;
 }
 
@@ -54,11 +60,12 @@ export type ProposalStatus = "pending" | "approved" | "redeemed" | "expired" | "
 export interface PresenceResult {
   method: "smartspectra";
   liveSignal: boolean;
-  challenge: { action: import("./liveness").Action; duration: number }[];
+  challenge: import("./presencePlan").StepResult[];
   completedAt: number;
   attention: "ok" | "low";
 }
 export interface StagingProposal {
+  approverName?: string;
   requirePresence?: boolean;
   id: string; tool: string; summary: string; digest?: string; approvalUrl: string; expiresAt: number;
   args?: { amountMinor: number; recipient: string; currency: "EUR" };
@@ -67,11 +74,11 @@ export interface StagingProposal {
 declare global {
   interface Window {
     pulsegate: {
-      config(): Promise<{ realAvailable: boolean; record?: boolean; staging?: boolean }>;
+      config(): Promise<{ debug?: boolean; allowVirtualCamera?: boolean; realAvailable: boolean; record?: boolean; staging?: boolean }>;
       pending(): Promise<StagingProposal[]>;
-      status(id: string): Promise<{ status: ProposalStatus }>;
+      status(id: string): Promise<{ status: ProposalStatus; approverName?: string }>;
       watchStatus(id: string, update: (status: ProposalStatus) => void): () => void;
-      startPresence(id: string): Promise<{ nonce: string }>;
+      startPresence(id: string, turnsOnly?: boolean): Promise<{ nonce: string; expiresAt?: number; plan: import("./presencePlan").Plan; approverName?: string } | { limited: boolean }>;
       finishPresence(input: { id: string; nonce: string; result: PresenceResult }): Promise<{ expiresAt: number }>;
       openApproval(id: string): Promise<void>;
       saveRecording?(session: string, name: string, bytes: Uint8Array): Promise<void>;

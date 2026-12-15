@@ -1,3 +1,4 @@
+import { SESSION_MS } from "./session";
 import type { BrowserWindow, IpcMainEvent } from "electron";
 
 export function prepareRealMeasurement(key: string, bind: () => void): boolean {
@@ -29,7 +30,7 @@ export function protectMeasurementPort(win: BrowserWindow, key: string, page: st
         data.options = { ...data.options, apiKey: key, enableTelemetry: false };
       } else if (data?.kind === "start" && !deadline) {
         // Backstop if renderer timers or the renderer itself become unresponsive.
-        deadline = setTimeout(() => win.destroy(), 45_000);
+        deadline = setTimeout(() => win.destroy(), SESSION_MS);
       } else if (data?.kind === "destroy") {
         clear();
       }

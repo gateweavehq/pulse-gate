@@ -48,7 +48,7 @@ const catalog = {
   "payments.send": define("Send a payment", z.strictObject({ amountMinor, currency, recipient: email }), a => ({
     summary: `Send ${money(a.amountMinor)} to ${a.recipient}`,
     facts: [["Amount", money(a.amountMinor)], ["Recipient", a.recipient]],
-    consequence: `${money(a.amountMinor)} will be sent to ${a.recipient}. Test only — no money moves.`, risk: "high",
+    consequence: `${money(a.amountMinor)} will be sent to ${a.recipient}. Test only. No money moves.`, risk: "high",
   })),
   "payments.refund": define("Refund a charge", z.strictObject({
     amountMinor, currency,
@@ -66,7 +66,7 @@ const catalog = {
   }), a => ({
     summary: `Email '${a.subject}' to ${count(a.recipientsCount)} ${a.recipientsCount === 1 ? "recipient" : "recipients"}`,
     facts: [["To", a.to], ["Subject", a.subject], ["Recipients", count(a.recipientsCount)]],
-    consequence: "The message would be delivered to the listed audience. Test only — no email is sent.",
+    consequence: "The message would be delivered to the listed audience. Test only. No email is sent.",
     risk: a.recipientsCount > 1 ? "high" : "medium",
   })),
   "data.delete": define("Delete data", z.strictObject({
@@ -74,7 +74,7 @@ const catalog = {
   }), a => ({
     summary: `Delete ${count(a.count)} ${a.resource} in ${a.environment}`,
     facts: [["Resource", a.resource], ["Records", count(a.count)], ["Environment", a.environment]],
-    consequence: "This deletion cannot be undone. Test only — no records are deleted.", risk: a.environment === "production" ? "critical" : "high",
+    consequence: "This deletion cannot be undone. Test only. No records are deleted.", risk: a.environment === "production" ? "critical" : "high",
   })),
   "deploy.production": define("Deploy to production", z.strictObject({
     service: z.string().regex(/^[a-z0-9-]{1,40}$/).describe("1 to 40 lowercase letters, digits or hyphens"),
@@ -82,11 +82,11 @@ const catalog = {
   }), a => ({
     summary: `Deploy ${a.service} ${a.version} to production`,
     facts: [["Service", a.service], ["Version", a.version], ["Environment", "production"]],
-    consequence: "Live traffic would use the new version. Test only — no deployment runs.", risk: "high",
+    consequence: "Live traffic would use the new version. Test only. No deployment runs.", risk: "high",
   })),
   "access.grant": define("Grant access", z.strictObject({ user: email, role: z.enum(["viewer", "editor", "admin"]) }), a => ({
     summary: `Grant ${a.role} access to ${a.user}`, facts: [["User", a.user], ["Role", a.role]],
-    consequence: `${a.user} would gain ${a.role} permissions. Test only — access stays unchanged.`, risk: a.role === "admin" ? "critical" : "medium",
+    consequence: `${a.user} would gain ${a.role} permissions. Test only. Access stays unchanged.`, risk: a.role === "admin" ? "critical" : "medium",
   })),
 };
 
@@ -106,4 +106,35 @@ export function autoApprovable(tool: string, args: unknown) {
   if (!view || view.risk === "critical") return false;
   return tool === "payments.send" || tool === "payments.refund" ||
     (tool === "email.send" && (args as { recipientsCount: number }).recipientsCount === 1);
+}
+
+export const maxPayment = 10_000;
+const paymentActions = new Map([["payments.send", "Payments"], ["payments.refund", "Refunds"]]);
+
+export function needsLiveCheck(tool: string, args: unknown, risk: Presentation["risk"], requested: boolean) {
+  return requested || risk === "critical" ||
+    (paymentActions.has(tool) && (args as { amountMinor: number }).amountMinor >= maxPayment);
+}
+
+// Classify the guide's examples through the same catalog and decision as proposals.
+export function policyGuide() {
+  function example(label: string, tool: keyof typeof catalog, args: object, requested = false) {
+    const view = describeAction(tool, args);
+    if (!view) throw new Error("Invalid policy example: " + tool);
+    return { label, live: needsLiveCheck(tool, args, view.risk, requested) };
+  }
+  const deletion = { resource: "orders", count: 1 };
+  const shell = { cwd: "/tmp", agent: "claude-code" };
+  const payment = { amountMinor: 1, currency: "EUR", recipient: "vendor@example.com" };
+  const rows = [
+    example("Deleting staging data", "data.delete", { ...deletion, environment: "staging" }),
+    example("Deleting production data", "data.delete", { ...deletion, environment: "production" }),
+    example("Deploys", "deploy.production", { service: "web", version: "v1" }),
+    example("Granting admin access", "access.grant", { user: "user@example.com", role: "admin" }),
+    example("Risky shell commands", "shell.command", { ...shell, command: "npm publish" }),
+    example("Other shell commands", "shell.command", { ...shell, command: "pwd" }),
+    example(`Payments over your limits (under €${maxPayment / 100})`, "payments.send", payment),
+  ];
+  const requested = example("Any request where the agent asks for a live check", "payments.send", payment, true);
+  return { maxPayment, paymentLabels: [...paymentActions.values()], rows, requested };
 }

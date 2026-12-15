@@ -22,7 +22,7 @@ export function Confirmation({ part, phase, simulated, answer }: ConfirmationPro
   const done = approved || phase === "rejected";
   const Icon = done ? (approved ? Check : X) : ArrowUpRight;
   const respond = (approved: boolean) => answer({ id: part.approval.id, approved });
-  let description = "Start a presence check to unlock approval.";
+  let description = "Start a live check to unlock approval.";
   if (phase === "waiting") description = "Follow the prompts while we check for a live presence signal.";
   if (phase === "paused") description = "Review the request before trying again.";
   if (ready) description = "Live presence signal detected. You can approve or reject.";
