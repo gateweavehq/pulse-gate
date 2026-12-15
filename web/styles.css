@@ -208,7 +208,7 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   border-radius: 12px;
   margin-block: var(--md);
 }
-.approve-app :is([role="status"], [role="alert"], #first-payment, #reauth, .rule-warning):not(:empty)::before {
+.approve-app :is([role="status"], [role="alert"], #first-payment, #reauth, .rule-warning, #copied, .approved strong, #notice):not(:empty)::before {
   display: inline-block;
   width: 1em;
   height: 1em;
@@ -225,6 +225,9 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   background: var(--error);
 }
 
+.approve-app :where([role="status"], #first-payment, #reauth, #outcome, .section-info) {
+  --status-icon: var(--icon-info);
+}
 .approve-app :is([role="alert"], .rule-warning):not(:empty) {
   --status-icon: var(--icon-warn);
 }
@@ -656,8 +659,8 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
 .approve-app #decision-body button {
   margin-top: 12px;
 }
-.approve-app #result.rejected #outcome::before,
-.approve-app #result.expired #outcome::before {
+.approve-app #result.rejected #outcome:not(:empty)::before,
+.approve-app #result.expired #outcome:not(:empty)::before {
   display: inline-block;
   width: 1em;
   height: 1em;
@@ -1137,7 +1140,7 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   background: #aa1e28;
   color: #fff;
 }
-.approve-app .section-info::before {
+.approve-app .section-info:not(:empty)::before {
   display: inline-block;
   width: 1em;
   height: 1em;
@@ -1297,4 +1300,12 @@ details p { margin: 0 0 14px; }
   .hero p { margin-top: 22px; font-size: 1.2rem; }
   .hero .actions { margin-top: 30px; }
   .marketing h1 { font-size: clamp(3.4rem, 5.5vw, 4.65rem); }
+}
+
+/* In forced-colors mode a currentColor background can be replaced; keep the masked icons in the system text colour. */
+@media (forced-colors: active) {
+  .approve-app :is([role="status"], [role="alert"], #first-payment, #reauth, .rule-warning, #copied, .approved strong, #notice, #outcome, .section-info)::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
 }
