@@ -28,10 +28,38 @@ fs.cpSync(path.join(root, "staging/assets"), staging, { recursive: true });
 // Bundle the same consent copy into the existing offline shell script.
 const { consentSummary, consentText } = require("../shared/consent.cjs");
 const page = path.join(staging, "index.html");
-const bullets = consentSummary.map(line => `<li>${line.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</li>`).join("");
-fs.writeFileSync(page, fs.readFileSync(page, "utf8").replace("<!-- consent summary -->", () => bullets));
+const manifest = JSON.parse(fs.readFileSync(path.join(staging, "manifest.webmanifest"), "utf8"));
+fs.writeFileSync(
+  path.join(staging, "manifest-dark.webmanifest"),
+  JSON.stringify({ ...manifest, theme_color: "#181c19", background_color: "#181c19" }),
+);
+const buildId = require("node:crypto")
+  .createHash("sha256")
+  .update(sharedStyles)
+  .update(consentText)
+  .update(fs.readFileSync(page))
+  .update(fs.readFileSync(path.join(root, "shared/hold.js")))
+  .update(fs.readFileSync(path.join(staging, "app.js")))
+  .update(fs.readFileSync(path.join(staging, "sw.js")))
+  .digest("hex")
+  .slice(0, 8);
+const bullets = consentSummary
+  .map((line) => `<li>${line.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</li>`)
+  .join("");
+fs.writeFileSync(
+  page,
+  fs
+    .readFileSync(page, "utf8")
+    .replace("{{build}}", buildId)
+    .replace("<!-- consent summary -->", () => bullets),
+);
 const gesture = fs.readFileSync(path.join(root, "shared/hold.js"), "utf8");
 const example = path.join(site, "example.js");
 fs.writeFileSync(example, gesture + fs.readFileSync(example, "utf8"));
 const app = path.join(staging, "app.js");
-fs.writeFileSync(app, `const consentText = ${JSON.stringify(consentText)};\n` + gesture + fs.readFileSync(app, "utf8"));
+fs.writeFileSync(
+  app,
+  `const ruleLimits = ${JSON.stringify(require("../shared/rule-limits.cjs"))};\nconst consentText = ${JSON.stringify(consentText)};\n` +
+    gesture +
+    fs.readFileSync(app, "utf8"),
+);

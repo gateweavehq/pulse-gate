@@ -1653,7 +1653,12 @@ test("session inbox limits newest unexpired pending requests to twenty", async t
     n === 23 ? 0 : future, n === 22 ? "approved" : "pending");
   const list = await ok(await request("pending", { cookie, key: null }));
   assert.deepEqual(list.map(p => p.id), Array.from({ length: 20 }, (_, i) => String(21 - i)));
-  assert.deepEqual(list[0], { id: "21", title: "Send a payment", risk: "high", agentName: null, expiresAt: future, summary });
+  assert.deepEqual(list[0], { id: "21", title: "Send a payment", risk: "high", agentName: null, agentId: null, expiresAt: future, summary });
+  sql.prepare("UPDATE staging_proposals SET agent_id = ? WHERE id = ?").run("agent-test-01", "21");
+  assert.equal((await ok(await request("pending", { cookie, key: null })))[0].agentId, "agent-test-01");
+  // A signed-in approver sees which agent asked; a caller without a session does not.
+  assert.equal((await ok(await request("proposal", { cookie, key: null, body: { id: "21" } }))).agentId, "agent-test-01");
+  assert.equal("agentId" in await ok(await request("proposal", { body: { id: "21" } })), false);
 });
 
 for (const mode of ["success", "live key", "402", "exception"]) {
@@ -1939,7 +1944,7 @@ test("history requires a session, orders decisions and survives invalid stored a
   insert.run("no", JSON.stringify(payment.args), "rejected", "rejected", 3);
   insert.run("yes", JSON.stringify(payment.args), "redeemed", "passkey", 2);
   const rows = await ok(await history());
-  assert.deepEqual(rows.map(r => [r.id, r.decidedBy]), [[id, "Automatic: Payments rule"], ["broken", "expired"], ["no", "rejected"], ["yes", "you"]]);
+  assert.deepEqual(rows.map(r => [r.id, r.decidedBy]), [[id, "Automatic: Payments rule"], ["broken", "expired"], ["no", "rejected"], ["yes", "another approver"]]);
   assert.equal(rows[1].title, "Unknown action");
   assert.equal(rows[0].agentId, "legacy");
   assert.equal(rows[0].title, "Send a payment");
@@ -2432,4 +2437,108 @@ test("first payment is scoped to the receipt owner and case-insensitive recipien
   sql.prepare("INSERT INTO staging_sessions VALUES (?, 'other', ?, ?, NULL)").run(hash(other), Date.now(), Date.now() + 60000);
   assert.equal((await view(payment, "__Host-pg_session=" + other)).firstPayment, true);
   assert.equal((await view({ ...payment, args: { ...payment.args, recipient: "new@example.org" } })).firstPayment, true);
+});
+
+test("local seed refuses remote flags and non-local origins", async () => {
+  const { checkLocal } = await import("../scripts/seed-local.mjs");
+  assert.throws(() => checkLocal(["--remote"], "http://localhost:8787"), /Local only/);
+  for (const origin of [undefined, "https://example.org", "http://localhost:8787@example.org"])
+    assert.throws(() => checkLocal([], origin), /Local only/);
+});
+
+test("shared History details identify the deciding approver, limit fields and paginate seeded decisions", async (t) => {
+  const { sample, seedSql } = await import("../scripts/seed-local.mjs");
+  const { sql, request, cookie } = await policyAccount(t);
+  const now = Date.now();
+  const data = await sample(now);
+  const script = seedSql(data, now);
+  sql.exec(script);
+  sql.exec(script);
+  const get = (path, session = cookie) => request("history" + path, { method: "GET", cookie: session, key: null });
+  const path = "/" + data.history[0].id;
+  await refused(await get(path, null), 401, "unauthorized");
+  await refused(await get("/missing"), 404, "not_found");
+  await refused(await get("/" + data.pending[0].id), 404, "not_found");
+  await refused(await get("?before=1"), 400, "invalid_request");
+  await refused(await get("?beforeId=abc"), 400, "invalid_request");
+  const first = await get("");
+  assert.equal(first.headers.get("X-Has-More"), "true");
+  const list = await ok(first);
+  assert.equal(list.length, 30);
+  const last = list.at(-1);
+  const more = await ok(await get("?before=" + last.decidedAt + "&beforeId=" + last.id));
+  assert.equal(new Set([...list, ...more].map((r) => r.id)).size, 45);
+  assert.equal(list[0].decidedBy, "you");
+  const p = data.history[0];
+  sql.prepare("UPDATE staging_proposals SET token='secret-approval',token_taken_at=1 WHERE id=?").run(p.id);
+  const response = await get(path);
+  const body = await response.text();
+  for (const secret of [
+    "token",
+    "jti",
+    "challenge_id",
+    "secret-approval",
+    p.record.id + "-sample",
+    "seed-check-" + p.id,
+    p.hash,
+    "args",
+    "passkey",
+    "presence_id",
+    "result_json",
+  ])
+    assert.ok(!body.includes(secret), secret);
+  const detail = JSON.parse(body);
+  for (const key of [
+    "title",
+    "summary",
+    "risk",
+    "facts",
+    "status",
+    "agentId",
+    "agentName",
+    "createdAt",
+    "decidedAt",
+    "expiresAt",
+    "usedAt",
+    "requirePresence",
+    "presenceCompleted",
+    "record",
+    "actionFingerprint",
+    "decidedBy",
+  ])
+    assert.deepEqual(detail[key], p[key], key);
+  const rule = await ok(await get("/" + data.history[3].id));
+  assert.deepEqual(rule.rule, {
+    label: "Payments rule",
+    currentLabelOnly: false,
+    maxAmountMinor: 5000,
+    dailyLimitMinor: 10000,
+  });
+  assert.equal(rule.record.used, false);
+  for (const index of [1, 2]) {
+    const row = await ok(await get("/" + data.history[index].id));
+    assert.equal(row.decidedBy, data.history[index].status);
+    assert.equal(row.presenceCompleted, false);
+    assert.equal(row.record, null);
+  }
+  sql.exec(
+    "INSERT INTO staging_approvers VALUES ('other','Second reviewer',1,NULL); UPDATE approval_receipts SET approver_id='other'",
+  );
+  assert.equal((await ok(await get("")))[0].decidedBy, "Second reviewer");
+  assert.equal((await ok(await get(path))).decidedBy, "Second reviewer");
+  const second = randomBytes(32).toString("base64url");
+  sql.prepare("INSERT INTO staging_sessions VALUES (?, 'other', ?, ?, NULL)").run(hash(second), now, now + 60000);
+  const other = "__Host-pg_session=" + second;
+  assert.equal((await ok(await get(path, other))).decidedBy, "you");
+  assert.equal((await ok(await get("", other)))[0].decidedBy, "you");
+  sql.exec("UPDATE staging_proposals SET decided_at=1 WHERE status<>'pending'");
+  const tied = await ok(await get(""));
+  const older = await ok(await get("?before=1&beforeId=" + tied.at(-1).id));
+  assert.equal(new Set([...tied, ...older].map((row) => row.id)).size, 45);
+  sql.exec("DELETE FROM staging_policy_rules");
+  const legacy = await ok(await get("/" + data.history[3].id));
+  assert.equal(legacy.rule.currentLabelOnly, true);
+  assert.equal(legacy.rule.dailyLimitMinor, null);
+  sql.exec("UPDATE approval_receipts SET approver_id=NULL");
+  assert.equal((await ok(await get(path))).decidedBy, "another approver");
 });

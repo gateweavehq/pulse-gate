@@ -452,7 +452,7 @@ test("consent gates getUserMedia and nonce on every check and Cancel keeps the r
     assert.match(html, /Cancel/);
     assert.match(html, /<ul id="consent-summary"><li>Camera used only for this check<.*Video stays on this computer.*Required checks send pass or fail, step names and timing.*Continue.*<details><summary>Details.*id="consent-text"/s);
     const browser = require("node:fs").readFileSync("staging/assets/index.html", "utf8");
-    assert.match(browser, /id="camera-summary".*<details id="camera-details"><summary>Details<.*id="consent-text"/s);
+    assert.match(browser, /id="camera-summary".*<details id="camera-details"><summary>Camera and privacy terms<.*id="consent-text"/s);
     const copy = html.match(/id="consent-text">([^<]+)/)[1].replaceAll("&#x27;", "\u0027");
     assert.equal(copy, "The camera is used only for this check. Video is processed on this computer and never leaves it. The SmartSpectra software checks its license with Presage's servers; video and images never leave this computer. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names, sides, cue delays and reaction times, and completion time. You can cancel at any time.");
     assert.equal(copy, require("../shared/consent.cjs").consentText);

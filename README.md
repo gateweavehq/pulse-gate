@@ -30,6 +30,8 @@ npm run dev:local
 
 Once the Worker is ready, open the private invite printed by setup.
 Register a passkey on `http://localhost:8787` and keep that browser signed in.
+After signing in locally, run `npm run seed:local` to add sample requests, rules and history to local D1.
+Run it again to refresh the sample. It replaces only rows with IDs starting with `seed-`.
 
 **Terminal 2** links the companion to your passkey account and launches it.
 

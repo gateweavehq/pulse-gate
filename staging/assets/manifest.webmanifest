@@ -1,4 +1,5 @@
 {
+  "id": "/", "lang": "en",
   "name": "PulseGate Staging",
   "short_name": "PulseGate",
   "start_url": "/#pending",
