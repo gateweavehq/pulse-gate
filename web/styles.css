@@ -653,6 +653,33 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   display: none;
 }
 .approve-app #result-detail,
+.approve-app :is(#devices, #device-sheet) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.approve-app #device-list h3 {
+  margin: var(--lg) 0 var(--sm);
+}
+.approve-app .device-row {
+  border-top: 1px solid var(--border);
+  padding-block: var(--sm);
+}
+.approve-app .device-row small {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.approve-app :is(#devices, #device-sheet) .rule-actions button {
+  flex-basis: 6rem;
+}
+.approve-app #device-field:not([hidden]) {
+  display: block;
+  margin-top: var(--sm);
+}
+.approve-app #device-label {
+  margin-top: 4px;
+  width: 100%;
+}
 .approve-app #profile a {
   width: fit-content;
 }

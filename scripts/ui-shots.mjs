@@ -9,7 +9,7 @@ const site = process.env.SHOT_SITE || "site-staging";
 const output = process.env.SHOT_OUTPUT || "ui-shots";
 mkdirSync(output, { recursive: true });
 const now = Date.UTC(2026, 11, 15, 14, 32);
-const { pending, history, rules } = await sample(now);
+const { pending, history, rules, sessions, passkeys, companions } = await sample(now);
 const browser = await chromium.launch();
 const check = process.argv.includes("--check");
 const states = process.argv.includes("--empty")
@@ -43,6 +43,10 @@ const states = process.argv.includes("--empty")
       "history-rejected",
       "history-expired",
       "settings",
+      "settings-rename",
+      "settings-remove",
+      "settings-last",
+      "settings-unlink",
       "forgotten",
       "history-empty",
       "rules-empty",
@@ -87,6 +91,7 @@ async function capture(width, height, colorScheme) {
     if (state !== "rules-invalid") Object.assign(active[2], { dailyLimitMinor: 10, valid: true });
     if (state !== "rules-near") active[0].usedMinor = 1200;
     const replies = {
+      "/api/devices": { sessions, passkeys: state === "settings-last" ? passkeys.slice(0, 1) : passkeys, companions },
       "/api/session": { signedIn, name: "Local Judge" },
       "/api/session/start": { id: "sample", options: {} },
       "/api/pending": empty ? [] : pending,
@@ -147,7 +152,7 @@ async function capture(width, height, colorScheme) {
             ? "history"
             : state.startsWith("rules")
               ? "rules"
-              : state === "settings"
+              : state.startsWith("settings")
                 ? "settings"
                 : "";
     await page.goto("https://localhost/?view=" + state + "#" + hash);
@@ -155,6 +160,11 @@ async function capture(width, height, colorScheme) {
     if (state === "request-invite") await page.click("#auth summary");
     if (state === "offline") await page.evaluate(() => window.dispatchEvent(new Event("offline")));
     if (["passkey-failed", "rate-limited"].includes(state)) await page.click("#signin");
+    if (state.startsWith("settings")) await page.waitForSelector("#device-list button");
+    if (["settings-rename", "settings-remove", "settings-unlink"].includes(state)) {
+      const action = state.slice(9);
+      await page.locator("#device-list button").filter({ hasText: new RegExp("^" + action + "$", "i") }).first().click();
+    }
     if (state === "reject-sheet") await page.click("#reject");
     if (state === "rules-edit") await page.click("#rules button");
     await page.evaluate(async () => {
@@ -174,6 +184,12 @@ async function capture(width, height, colorScheme) {
       });
     if (check && state === "rules") assert.equal(await page.evaluate(() => window.scrollY), 0);
     await shot("");
+    if (state === "settings" || state === "settings-last") {
+      await page.locator("#devices").evaluate(el => el.scrollIntoView());
+      await shot("-devices");
+      await page.locator("#device-list h3").nth(1).evaluate(el => el.scrollIntoView());
+      await shot("-passkeys");
+    }
     if (["rules", "rules-near", "rules-invalid"].includes(state)) {
       await page.locator("#automatic").evaluate((el) => el.scrollIntoView());
       await shot("-limits");
@@ -211,6 +227,13 @@ try {
 
 async function verify(page, state, width) {
   const focus = () => page.evaluate(() => document.activeElement.id);
+  if (["settings-rename", "settings-remove", "settings-unlink"].includes(state)) {
+    assert.equal(await focus(), state === "settings-rename" ? "device-label" : "device-cancel");
+    assert.ok(await page.locator("#device-sheet").evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#device-sheet", { state: "hidden" });
+    assert.equal(await page.locator("#device-list button:focus").count(), 1);
+  }
   if (state === "home") {
     for (const link of await page.locator("footer a").all()) assert.ok((await link.boundingBox()).height >= 44);
   }
