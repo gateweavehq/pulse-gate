@@ -37,16 +37,24 @@
         <h1>Agents propose. <span>A live human approves.</span></h1>
         <p>PulseGate lets you review an AI agent’s proposed action and approve it with a passkey. The agent gets a single-use receipt for that exact action.</p>
         <div class="actions">
-          <a class="primary" href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner <span aria-hidden="true">↗</span><span class="sr-only"> goes to GitHub</span></a>
-          <a href="https://github.com/gateweavehq/pulse-gate#readme">Read the integration guide <span aria-hidden="true">↗</span><span class="sr-only"> goes to GitHub</span></a>
+          <a class="primary" href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner <span aria-hidden="true">↗</span><small>Opens a public GitHub issue</small></a>
+          <a href="https://github.com/gateweavehq/pulse-gate#readme">Read the integration guide <span aria-hidden="true">↗</span><span class="sr-only"> opens on GitHub</span></a>
         </div>
       </div>
       <section class="request" aria-labelledby="request-title">
-        <p class="caption">Example only. Nothing is sent.</p>
-        <h2 id="request-title">Send €4,900.00 <span>to vendor@gateweave.com</span></h2>
+        <p class="caption">Simulated payment. No money moves.</p>
+        <h2 id="request-title" tabindex="-1">Send €4,900.00 <span>to vendor@gateweave.com</span></h2>
+        <strong id="first-payment">First time paying this recipient</strong>
+        <div id="review" hidden>
+          <p>Four thousand nine hundred euros</p>
+          <p><strong>demo-agent</strong> wants to pay the vendor for an outstanding invoice.</p>
+          <p><strong>Why PulseGate asks</strong><br>This high-risk payment exceeds the €100 threshold for a live check. This example skips the camera and passkey.</p>
+          <p>Approval cannot be undone. Hold for 1.5 seconds with your finger, mouse, Space or Enter, then release.</p>
+        </div>
         <div class="actions">
           <button id="reject" type="button">Reject</button>
-          <button id="approve" class="approve" type="button">Approve</button>
+          <button id="review-payment" type="button" aria-controls="review">Review payment</button>
+          <button id="approve" class="approve" type="button" hidden>Hold to approve</button>
         </div>
         <div id="hold-message" role="status" aria-live="polite"></div>
         <button id="type-instead" type="button" aria-controls="typed-confirm" aria-expanded="false" hidden>Can't hold? Type the amount instead</button>
@@ -56,7 +64,7 @@
           <div id="approval-hint" role="status"></div>
           <button id="typed-approve" class="approve" type="button" disabled>Approve</button>
         </div>
-        <p id="state" role="status">Waiting for your decision.</p>
+        <p id="state" role="status" tabindex="-1">Waiting for your decision.</p>
         <div id="receipt" hidden>
           <h3>Simulated receipt</h3>
           <p>Send €4,900.00 to vendor@gateweave.com</p>
@@ -66,7 +74,9 @@
           </dl>
           <p id="countdown" role="timer"></p>
           <button id="redeem" type="button">Try redeeming again</button>
+          <p id="reuse-result" role="alert"></p>
         </div>
+        <button id="reset" type="button" hidden>Reset example</button>
       </section>
     </div>
     <!-- AGT-284: unhide when the demo video is recorded -->
@@ -87,17 +97,16 @@
       <p>Each Ed25519-signed receipt is bound to the action digest and the executor. It expires within 120 seconds. Change the amount or recipient, or try to use the same receipt twice, and PulseGate refuses redemption.</p>
     </section>
     <section class="section split" id="progress">
-      <h2>Status, 14 December 2026</h2>
+      <h2>Status</h2>
       <div>
-        <p><strong>Private staging since 13 December 2026.</strong> Approvers can use a passkey on a phone or computer. Web Push notifications on the phone open the waiting request.</p>
-        <p>Agents connect over MCP with per-agent keys. An approver’s payment rule can approve small amounts automatically. Mark an action <code>requireHuman</code> to require a person’s decision.</p>
-        <p><strong>Public approvals are not open yet.</strong> The desktop companion’s live-presence check is in testing. There are no published prices.</p>
+        <p><strong>Private staging.</strong> Phone approval uses a passkey. A push notification opens the request. Higher-risk actions also require a live check in the desktop companion.</p>
+        <p>Approvers can choose reject reasons and look up past decisions in History.</p>
+        <p><strong>Public approvals are not open yet.</strong></p>
       </div>
     </section>
     <section class="section split">
       <h2>What is verified</h2>
       <ul>
-        <li>297 automated tests passed on 2026-12-14.</li>
         <li>Signed receipts with a published JWKS</li>
         <li>MCP tools <code>request_payment_approval</code> and <code>get_approval_status</code></li>
         <li>Traces in Sentry follow a real model agent end to end, including model calls, token use, tool calls, the MCP server and the database.</li>
@@ -115,16 +124,16 @@
           <p>People who want to review an agent’s proposed payments and developers connecting agents to an approval process.</p>
         </details>
         <details>
-          <summary>How is a passkey different from live presence?</summary>
-          <p>A passkey verifies you when you approve. The desktop check in testing reads your pulse and simple movements from the camera to sense that a person is present. PulseGate does not use these signals to identify you.</p>
+          <summary>How is a passkey different from a live presence signal?</summary>
+          <p>A passkey verifies you when you approve. The desktop companion uses the camera to measure a live presence signal. PulseGate does not use that signal to identify you.</p>
         </details>
         <details>
           <summary>What happens with my camera?</summary>
-          <p>A passkey in your browser is enough to approve. The camera is only used by the optional presence check in the desktop companion, which you start yourself, and it never uses the microphone.</p>
+          <p>Some requests also require a live check. The desktop companion asks for consent before opening the camera every time. It never uses the microphone.</p>
         </details>
         <details>
           <summary>What data leaves my device?</summary>
-          <p>The service stores the request (action, arguments, summary, hash, status), any decision and receipt details, timestamps and your passkey's public credential. The companion does not send camera frames or pulse readings to the service. Push notices, diagnostics and the demo agent use outside providers, listed on the privacy page.</p>
+          <p>The service stores the request (action, arguments, summary, hash, status), any decision and receipt details, timestamps and your passkey's public credential. The companion does not send camera frames or raw readings to the service. Push notices, diagnostics and the demo agent use outside providers, listed on the privacy page.</p>
           <a href="/privacy">Privacy and camera use (draft)</a>
         </details>
         <details>
@@ -138,9 +147,9 @@
       </div>
     </section>
     <div class="closing">
-      <a class="primary" href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner <span aria-hidden="true">↗</span><span class="sr-only"> goes to GitHub</span></a>
+      <a class="primary" href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner <span aria-hidden="true">↗</span><small>Opens a public GitHub issue</small></a>
     </div>
   </main>
-  <footer>PulseGate by Gateweave <a href="/privacy">Privacy and camera use (draft)</a> <a href="https://github.com/gateweavehq/pulse-gate">GitHub repository <span aria-hidden="true">↗</span><span class="sr-only"> goes to GitHub</span></a></footer>
+  <footer>PulseGate by Gateweave <a href="/privacy">Privacy and camera use (draft)</a> <a href="https://github.com/gateweavehq/pulse-gate">GitHub repository <span aria-hidden="true">↗</span><span class="sr-only"> opens on GitHub</span></a></footer>
 </body>
 </html>

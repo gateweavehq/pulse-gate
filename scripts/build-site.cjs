@@ -19,7 +19,7 @@ for (const output of [site, staging]) {
   }
 }
 
-for (const file of ["index.html", "privacy.html", "example.js", "_headers", "robots.txt", "sitemap.xml"]) {
+for (const file of ["index.html", "privacy.html", "404.html", "example.js", "_headers", "robots.txt", "sitemap.xml"]) {
   fs.copyFileSync(path.join(root, "web", file), path.join(site, file));
 }
 fs.copyFileSync(path.join(root, "logo-wordmark.svg"), path.join(site, "logo-wordmark.svg"));

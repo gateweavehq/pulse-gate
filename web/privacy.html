@@ -31,7 +31,7 @@
   <main>
     <div class="hero">
       <h1>Privacy and camera use (draft)</h1>
-      <p>Draft. Last updated 14 December 2026. Not legal advice.</p>
+      <p>Draft for private staging. Not legal advice.</p>
     </div>
     <section class="section">
       <h2>Passkeys and live checks</h2>
@@ -39,9 +39,15 @@
     </section>
     <section class="section">
       <h2>The live check</h2>
-      <p>Every check and re-check asks for consent. Only Continue allows the companion to request a check code or open the camera. Cancel leaves the request pending. SmartSpectra processes video on this computer to measure a live presence signal using small changes in skin colour, facial landmarks and blinks when supported. This cannot identify you or tell how well you are. The approval service receives no frames or raw readings. The SmartSpectra software checks its license with Presage's servers; video and images never leave this computer. SmartSpectra telemetry is off. We request no insights and stop the software within 45 seconds to stay below the <a href="https://presagetech.com/docs/smartspectra-sdk/llm-insights.md">60-second automatic insight interval <span aria-hidden="true">↗</span><span class="sr-only"> goes to Presage</span></a>. We still need to verify the SDK’s network traffic before launch.</p>
-      <p>For required checks the linked companion sends the request ID, single-use code, method, live presence signal flag, completed step names, sides, cue delays and reaction times, completion time and attention result. An interrupted check reports a failure after a code has been issued. The companion shows the linked account name. Other approvers see only a generic waiting message. The service stores the account and device link, request and code details, accepted result and its hash. The service deletes check records when it records a decision or expiry. A scheduled cleanup also removes records for requests that expire without a decision. The receipt shares only the method, step names and verification time from the check. A modified client can misreport the result.</p>
-      <p>If lighting or frame rate prevents setup, the preview stays on for up to 45 seconds or until you retry or cancel. Processing stops. Otherwise the camera stops when the live check ends. Camera settings stay on this computer. Optional developer recording saves video, still frames and live presence signal logs locally. These logs include signal availability, timing, camera settings, processing status, validation codes and check events. PulseGate does not delete these files automatically.</p>
+      <p>The companion asks for consent before opening the camera every time, including on a retry. Only Continue allows it to open the camera or request a check code. You can cancel at any time. Cancel leaves the request pending.</p>
+      <p>SmartSpectra processes video on this computer to measure a live presence signal using small changes in skin colour, facial landmarks and blinks when supported. PulseGate does not use this signal to identify you. Video and images stay on this computer. The approval service receives no frames or raw readings.</p>
+      <p>The SmartSpectra SDK contacts Presage to validate its API key. Telemetry is off. We request no insights and stop the software within 45 seconds to stay below the <a href="https://presagetech.com/docs/smartspectra-sdk/llm-insights.md">60-second automatic insight interval <span aria-hidden="true">↗</span><span class="sr-only"> opens on Presage</span></a>. We still need to verify the SDK’s network traffic independently before launch.</p>
+      <h3>What leaves the computer</h3>
+      <p>For required checks, the linked companion sends the approval service the pass or fail result, completed step names and timing, including sides, cue delays, reaction times and completion time. It also sends the request ID, single-use code, method, live presence signal flag and attention result. If you choose head turns only, it sends that preference too. An interrupted check reports a failure after a code has been issued.</p>
+      <p>An accepted live check result is single-use and valid for up to 180 seconds from acceptance, or until the request expires if sooner. The approval receipt is separate. It expires 120 seconds after issue and can be redeemed only once.</p>
+      <p>The companion shows the linked account name. Other approvers see only a generic waiting message. The service stores the account and device link, request and code details, accepted result and its hash. The service deletes check records when it records a decision or expiry. A scheduled cleanup also removes records for requests that expire without a decision. The receipt shares only the method, step names and verification time from the check. A modified client can misreport the result.</p>
+      <p>If lighting or frame rate prevents setup, the preview stays on for up to 45 seconds or until you retry or cancel. Processing stops. Otherwise the camera stops when the live check ends. Camera settings stay on this computer.</p>
+      <p>Optional developer recording is off by default. Only when turned on does it save video, still frames and live presence signal logs locally on this computer. These logs include signal availability, timing, camera settings, processing status, validation codes and check events. PulseGate does not delete these files automatically.</p>
     </section>
     <section class="section">
       <h2>What the service stores</h2>

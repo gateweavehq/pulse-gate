@@ -88,9 +88,12 @@ test("approval manifest points to installable PNG icons in the built site", () =
   }
 });
 
-test("marketing status is dated and avoids public release and price claims", () => {
+test("marketing status lists features without dates, test counts, release or price claims", () => {
   const html = read("index.html");
-  assert.match(html, /<h2>Status, 14 December 2026<\/h2>/);
+  const status = html.match(/<h2>Status<\/h2>(.*?)<\/section>/s)[1];
+  for (const feature of ["live check", "Phone approval", "History", "reject reasons"]) assert.ok(status.includes(feature));
+  assert.doesNotMatch(status, /\d/);
+  assert.doesNotMatch(html, /\d+ (?:automated )?tests|2026-12-14|14 December 2026/i);
   assert.doesNotMatch(html, /available now|launched|general availability|pricing|\$|€\/month/i);
 });
 
@@ -131,67 +134,136 @@ test("demo section stays hidden until the video is recorded", () => {
   assert.match(read("index.html"), /<section\b[^>]*\shidden(?=\s|>)[^>]*>\s*<h2>See it in 60 seconds<\/h2>/);
 });
 
-test("homepage example shows a simulated receipt, refuses reuse and supports rejection", () => {
+test("built 404 is branded, noindex and links back to start", () => {
+  const html = read("404.html");
+  assert.match(html, /class="brand".*PulseGate/);
+  assert.match(html, /href="\/styles.css"/);
+  assert.match(html, /name="robots" content="noindex"/);
+  assert.match(html, /<h1>Page not found<\/h1>/);
+  assert.match(html, /href="\/">Back to start<\/a>/);
+});
+
+test("privacy separates live check validity from receipt expiry", () => {
+  const html = read("privacy.html");
+  assert.match(html, /accepted live check result[^.]*single-use[^.]*180 seconds/i);
+  assert.match(html, /approval receipt is separate. It expires 120 seconds/i);
+  assert.match(html, /consent before opening the camera every time.*Cancel leaves the request pending/);
+  assert.match(html, /contacts Presage to validate its API key/);
+  assert.match(html, /pass or fail result, completed step names and timing/);
+  assert.match(html, /developer recording is off by default/i);
+});
+
+function example() {
+  const nodes = new Map();
+  for (const [tag, id] of read("index.html").matchAll(/<[^>]+ id="([^"]+)"[^>]*>/g)) {
+    nodes.set(id, {
+      hidden: /\shidden\b/.test(tag), focus() {},
+      setAttribute(name, value) { this[name] = value; },
+      addEventListener(type, handler) { this[type] = handler; },
+    });
+  }
+  const node = id => nodes.get(id);
+  const clock = { now: 0 };
+  vm.runInNewContext(read("example.js"), {
+    window: {
+      addEventListener() {}, setTimeout(fn, ms) { clock.delay = ms; clock.complete = fn; },
+      clearTimeout() {}, clearInterval() {},
+    },
+    document: { addEventListener() {}, getElementById: node },
+    Date: { now: () => clock.now },
+    setInterval(handler, delay) { assert.equal(delay, 1000); clock.tick = handler; return 1; },
+    clearInterval(id) { if (id === 1) clock.tick = undefined; },
+  });
+  return { node, clock };
+}
+
+test("homepage shows the first-recipient warning and requires review and a 1.5 second hold", () => {
+  const html = read("index.html");
+  assert.match(html, /Send €4,900.00 .*to vendor@gateweave.com/);
+  assert.match(html, /id="first-payment">First time paying this recipient/);
+  assert.match(html, /id="review" hidden>.*Four thousand nine hundred euros.*demo-agent.*invoice.*Why PulseGate asks.*€100.*cannot be undone/s);
+  const { node, clock } = example();
+  const approve = node("approve");
+  assert.equal(node("first-payment").hidden, false);
+  for (const id of ["review", "approve", "type-instead", "reset"]) assert.equal(node(id).hidden, true);
+  approve.pointerdown({ button: 0 });
+  assert.equal(clock.delay, undefined);
+  node("review-payment").click();
+  assert.equal(node("review").hidden, false);
+  assert.equal(approve.hidden, false);
+  approve.click({ preventDefault() {} });
+  assert.equal(node("receipt").hidden, true);
+  approve.pointerdown({ button: 0 });
+  assert.equal(clock.delay, 1500);
+  approve.pointerup({});
+  assert.equal(node("receipt").hidden, true);
+  approve.keydown({ type: "keydown", key: " ", preventDefault() {} });
+  assert.equal(clock.delay, 1500);
+  clock.complete();
+  assert.equal(node("receipt").hidden, true);
+  approve.keyup({ key: " " });
+  assert.match(node("state").textContent, /^Approved/);
+});
+
+test("homepage locks both decisions until Reset example", () => {
+  assert.match(read("index.html"), /id="reset"[^>]*>Reset example/);
+  const { node, clock } = example();
+  node("review-payment").click();
+  node("approve").pointerdown({ button: 0 });
+  clock.complete();
+  node("approve").pointerup({});
+  node("reject").click();
+  assert.match(node("state").textContent, /^Approved/);
+  assert.equal(node("receipt").hidden, false);
+  for (const id of ["approve", "reject", "review-payment", "type-instead"]) assert.equal(node(id).hidden, true);
+  assert.equal(node("reset").hidden, false);
+  node("reset").click();
+  assert.equal(clock.tick, undefined);
+  assert.equal(node("receipt").hidden, true);
+  assert.equal(node("approve").hidden, true);
+  assert.equal(node("reject").hidden, false);
+  assert.equal(node("review-payment").hidden, false);
+  node("reject").click();
+  node("review-payment").click();
+  node("approve").click({ preventDefault() {} });
+  assert.equal(node("state").textContent, "Rejected. The agent receives no receipt.");
+  assert.equal(node("receipt").hidden, true);
+  for (const id of ["approve", "reject", "review-payment"]) assert.equal(node(id).hidden, true);
+  node("reset").click();
+  assert.equal(node("review-payment").hidden, false);
+});
+
+test("homepage example shows a simulated receipt and refuses reuse", () => {
   const html = read("index.html");
   assert.match(html, /<div id="receipt" hidden>\s*<h3>Simulated receipt<\/h3>/);
   assert.match(html, /id="state" role="status"/);
-  const nodes = new Map();
-  for (const [, id] of html.matchAll(/ id="([^"]+)"/g)) {
-    nodes.set(id, { setAttribute(name,value) { this[name] = value; }, addEventListener(type, handler) { this[type] = handler; } });
-  }
-  let now = -4000;
-  let tick;
-  let complete;
-  let delay;
-  const browser = {
-    window: { addEventListener() {}, setTimeout(fn, ms) { delay = ms; complete = fn; }, clearTimeout() {}, clearInterval() {} },
-    document: { addEventListener() {}, getElementById: id => nodes.get(id) },
-  };
-  vm.runInNewContext(read("example.js"), {
-    ...browser,
-    Date: { now: () => now },
-    setInterval(handler, delay) { assert.equal(delay, 1000); tick = handler; return 1; },
-    clearInterval(id) { if (id === 1) tick = undefined; },
-  });
+  const { node, clock } = example();
+  node("review-payment").click();
   // A release arriving before the overdue timer runs must still expire.
-  nodes.get("approve").pointerdown({ button: 0 });
-  assert.equal(delay, 1500);
-  complete();
-  assert.equal(delay, 4000);
-  now += delay;
-  nodes.get("approve").pointerup({});
-  assert.equal(nodes.get("approve").textContent, "Hold again to approve");
-  assert.equal(tick, undefined);
-  nodes.get("approve").pointerdown({ button: 0 });
-  complete();
-  nodes.get("approve").pointerup({});
-  assert.equal(nodes.get("receipt").hidden, false);
-  assert.match(nodes.get("state").textContent, /^Approved/);
-  assert.match(nodes.get("countdown").textContent, /expires in 120 s/);
-  nodes.get("redeem").click();
-  assert.equal(nodes.get("state").textContent, "Refused: this receipt was already used.");
-  now = 119000;
-  tick();
-  assert.match(nodes.get("countdown").textContent, /expires in 1 s$/);
-  now += 1000;
-  tick();
-  assert.equal(nodes.get("countdown").textContent, "Expired");
-  assert.equal(tick, undefined);
-  nodes.get("redeem").click();
-  assert.equal(nodes.get("state").textContent, "This receipt expired");
-  for (const id of ["approve", "reject"]) {
-    assert.equal(nodes.get(id).hidden, true);
-    nodes.get(id).click({ preventDefault() {} });
-    assert.equal(nodes.get("state").textContent, "This receipt expired");
-  }
-  vm.runInNewContext(read("example.js"), browser);
-  nodes.get("reject").click();
-  nodes.get("approve").pointerdown({ button: 0 });
-  complete();
-  nodes.get("approve").pointerup({});
-  assert.equal(nodes.get("state").textContent, "Rejected. The agent receives no receipt.");
-  assert.equal(nodes.get("receipt").hidden, true);
-  assert.equal(tick, undefined);
+  node("approve").pointerdown({ button: 0 });
+  clock.complete();
+  assert.equal(clock.delay, 4000);
+  clock.now += clock.delay;
+  node("approve").pointerup({});
+  assert.equal(node("approve").textContent, "Hold again to approve");
+  assert.equal(clock.tick, undefined);
+  node("approve").pointerdown({ button: 0 });
+  clock.complete();
+  node("approve").pointerup({});
+  assert.equal(node("receipt").hidden, false);
+  assert.match(node("countdown").textContent, /expires in 120 s/);
+  node("redeem").click();
+  assert.equal(node("reuse-result").textContent, "Refused: this receipt was already used.");
+  clock.now += 119000;
+  clock.tick();
+  assert.match(node("countdown").textContent, /expires in 1 s$/);
+  clock.now += 1000;
+  clock.tick();
+  assert.equal(node("countdown").textContent, "Expired");
+  assert.equal(clock.tick, undefined);
+  node("redeem").click();
+  assert.equal(node("reuse-result").textContent, "This receipt expired");
+  assert.match(node("state").textContent, /^Approved/);
 });
 
 test("built approval page fits safe areas and keeps decision buttons within reach", () => {
@@ -232,9 +304,13 @@ test("the built browser shell embeds the companion consent and documents the SDK
 test("external destinations, staging footer and accessible hold feedback ship in both builds", () => {
   for (const page of [read("index.html"), read("privacy.html")]) {
     assert.doesNotMatch(page, /—|>Private staging</);
-    const links = [...page.matchAll(/<a [^>]*href="https:\/\/[^"]+"[^>]*>(.*?)<\/a>/g)];
+    const links = [...page.matchAll(/<a [^>]*href="https:\/\/([^"]+)"[^>]*>(.*?)<\/a>/gs)];
     assert.ok(links.length);
-    for (const [, content] of links) assert.match(content, /aria-hidden="true">↗.*class="sr-only"> goes to [^<]+/);
+    for (const [, url, content] of links) {
+      assert.match(content, /aria-hidden="true">↗/);
+      if (url.includes("/issues/new")) assert.match(content, /<small>Opens a public GitHub issue<\/small>/);
+      else assert.ok(content.includes('class="sr-only"> opens on ' + (url.startsWith("github.com/") ? "GitHub" : "Presage")));
+    }
   }
   const html = read("index.html", staging);
   const footer=html.match(/<footer>(.*?)<\/footer>/s)[1];
@@ -283,14 +359,8 @@ test("both builds label typed confirmation and announce cancellations politely",
 });
 
 test("homepage accepts only the displayed payment digits for a simulated receipt", () => {
-  const nodes = new Map();
-  for (const [, id] of read("index.html").matchAll(/ id="([^"]+)"/g)) {
-    nodes.set(id, { focus() {}, setAttribute(name, value) { this[name] = value; }, addEventListener(type, fn) { this[type] = fn; } });
-  }
-  const node = id => nodes.get(id);
-  vm.runInNewContext(read("example.js"), {
-    window: { addEventListener() {} }, document: { addEventListener() {}, getElementById: node }, setInterval() {},
-  });
+  const { node } = example();
+  node("review-payment").click();
   assert.equal(node("type-instead").textContent, "Can't hold? Type the amount instead");
   node("type-instead").click({ preventDefault() {} });
   for (const value of ["49", "490000", "4900"]) {

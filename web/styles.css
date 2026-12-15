@@ -1293,6 +1293,8 @@ a { display: inline-flex; align-items: center; min-height: 44px; }
 .hero h1 span { color: #165c38; text-wrap: balance; }
 .hero .actions { align-items: center; column-gap: 22px; font-weight: 600; }
 .primary { background: var(--ink); color: white; padding: 13px 20px; border-radius: 8px; }
+.marketing .primary { flex-wrap: wrap; justify-content: center; gap: 0 6px; }
+.primary small { flex-basis: 100%; text-align: center; font-weight: 400; }
 .primary:hover { background: #165c38; }
 .request { margin-top: 28px; background: #fffcf6; border-color: #d6cdbc; box-shadow: 0 10px 28px #4632130a; }
 .caption, #state, footer { font-size: .95rem; }
@@ -1300,6 +1302,11 @@ a { display: inline-flex; align-items: center; min-height: 44px; }
 .request h2 { font-size: clamp(1.9rem, 4vw, 2.55rem); }
 .request h2 span { display: block; font: 500 1.1rem/1.5 "DM Sans", sans-serif; letter-spacing: normal; margin-top: 4px; }
 .request button { flex: 1; }
+#first-payment { display: inline-block; margin-top: 12px; padding: 4px 10px; border-radius: 6px; color: #784400; background: #ffedca; }
+.request .actions:has(#reject[hidden]) { display: none; }
+.request .actions button { flex-basis: 8rem; }
+.request #approve { flex-grow: 2; flex-basis: 13rem; }
+.request #type-instead, #reset { width: 100%; margin-top: 12px; }
 #state { text-align: center; }
 #receipt { border-top: 1px dashed #a09380; margin-top: 18px; padding-top: 18px; }
 #receipt h3 { margin: 0; color: #165c38; }
