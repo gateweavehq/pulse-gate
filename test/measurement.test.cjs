@@ -35,6 +35,8 @@ function continuousPulse(t, emit, bpm = 72) {
 }
 
 function renderer(t, signal, record) {
+  t.mock.getter(performance, "timeOrigin", () => 0);
+  t.mock.method(performance, "now", () => Date.now());
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 100 });
   const mock = { start: t.mock.fn(), stop: t.mock.fn() };
   const ui = new Controller({ mock, rng: () => 0, real: () => signal, record });

@@ -189,10 +189,11 @@ function turnClip(delay, returnDelay, start = 2100, right = false, hold = 1500) 
     let x = Math.max(0, Math.min(.08, (ms - start) / 33 * .01));
     if (ms > start + hold) x = Math.max(0, .08 - (ms - start - hold) / 33 * .01);
     const result = turn.observe(pose(right ? -x : x), ms, true);
-    if (result === "done") return true;
-    if (result && !["cue", "hold", "return"].includes(result)) return false;
+    if (result === "done") return "pass";
+    if (result === "anticipated_turn" || (result === "too_slow" && turn.awaitingReturn)) return "retry";
+    if (result && !["cue", "hold", "return"].includes(result)) return "fail";
   }
-  return false;
+  return "fail";
 }
 function eyeClip(delay, closeDelay, start = 500) {
   const step = new EyeStep();
@@ -201,16 +202,17 @@ function eyeClip(delay, closeDelay, start = 500) {
   for (let ms = 0; ms < 12000; ms += 33) {
     const closed = ms >= start && ms < start + 2500;
     step.observe(closed ? [.05,.05] : [.3,.3], ms, 1, true);
-    if (step.failure) return false;
-    if (step.reopened) return true;
+    if (step.failure === "too_slow") return "retry";
+    if (step.failure) return "fail";
+    if (step.reopened) return "pass";
   }
-  return false;
+  return "fail";
 }
 
-test("crafted fixed clips stay below 10% per step and 0.1% per matched plan", t => {
-  const { planDelays } = require("../dist/presencePlan");
-  assert.ok(turnClip(1600, 900));
-  assert.ok(eyeClip(2000, 2100, 2500));
+test("crafted fixed clips stay below 10% per initial step and 0.1% per matched plan with one retry", t => {
+  const { planDelays, delayCapMs } = require("../dist/presencePlan");
+  assert.equal(turnClip(1600, 900), "pass");
+  assert.equal(eyeClip(2000, 2100, 2500), "pass");
   let seed = 12345;
   const rng = () => {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
@@ -221,18 +223,31 @@ test("crafted fixed clips stay below 10% per step and 0.1% per matched plan", t 
   ]) {
     let turns = 0, middles = 0, plans = 0;
     const review = name === "review";
+    const plan = ["turn-left", middle, middle === "close-eyes" ? "turn-right" : "turn-left"];
+    const play = (action, { primary, secondary }) => action === "close-eyes"
+      ? eyeClip(primary, secondary, review ? 500 : 2500)
+      : turnClip(primary, secondary, review ? 2100 : 3200, action === "turn-right", review ? 1500 : 2300);
+    let recovered = 0;
     for (let i = 0; i < count; i++) {
-      const [a, b, c] = planDelays(["turn-left", middle, middle === "close-eyes" ? "turn-right" : "turn-left"], rng);
-      const turn = (pair, right) => turnClip(pair.primary, pair.secondary, review ? 2100 : 3200, right, review ? 1500 : 2300);
-      const first = turn(a, false);
-      const second = middle === "close-eyes" ? eyeClip(b.primary, b.secondary, review ? 500 : 2500) : turn(b, true);
-      turns += Number(first);
-      middles += Number(second);
-      plans += Number(first && second && turn(c, middle === "close-eyes"));
+      const schedule = planDelays(plan, rng);
+      const results = plan.map((action, step) => play(action, schedule[step]));
+      turns += Number(results[0] === "pass");
+      middles += Number(results[1] === "pass");
+      const miss = results.findIndex(result => result !== "pass");
+      if (miss === -1) {
+        plans++;
+      } else if (results[miss] === "retry") {
+        // Keep completed steps and redraw only the remaining schedule once.
+        const remaining = schedule.slice(0, miss).reduce((cap, pair) => cap - pair.primary - pair.secondary, delayCapMs);
+        const suffix = plan.slice(miss);
+        const redraw = planDelays(suffix, rng, remaining);
+        if (suffix.every((action, index) => play(action, redraw[index]) === "pass")) recovered++;
+      }
     }
-    t.diagnostic(`${name} /${count}: turn ${turns}, ${middle} ${middles}, matched plan ${plans}`);
+    t.diagnostic(`${name} /${count}: turn ${turns}, ${middle} ${middles}, matched plan ${plans} + ${recovered} after retry`);
     assert.ok(turns / count < .10 && middles / count < .10);
-    assert.ok(plans / count < .001);
+    if (!review) assert.ok(recovered > 0);
+    assert.ok((plans + recovered) / count < .001);
   }
 });
 

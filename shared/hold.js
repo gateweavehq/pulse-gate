@@ -1,6 +1,7 @@
 // Shared by the public example and the approval page. Keep passkey activation
 // on the matching release, even when the hold timer has already elapsed.
 window.approvalGesture = function approvalGesture(button, submit, prepare, releasedWhileWaiting) {
+  const readyMs = 4000;
   let required = false;
   let active;
 
@@ -13,6 +14,13 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     button.textContent = "Hold to approve";
     button.setAttribute("aria-label", instructions);
     button.setAttribute("data-holding", "false");
+  }
+
+  function expire(hold) {
+    if (active !== hold) return;
+    reset();
+    button.textContent = "Hold again to approve";
+    button.setAttribute("aria-label", button.textContent);
   }
 
   function start(event) {
@@ -33,6 +41,8 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
       if (hold.elapsed) arm();
     });
     active = hold;
+    button.textContent = "Hold to approve";
+    button.setAttribute("aria-label", instructions);
     button.setAttribute("data-holding", "true");
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       let ticks = 3;
@@ -43,6 +53,8 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     function arm() {
       if (button.hidden || button.disabled || document.hidden) return reset();
       hold.ready = true;
+      hold.expiresAt = Date.now() + readyMs;
+      hold.timer = window.setTimeout(() => expire(hold), readyMs);
       button.setAttribute("data-ready", "true");
       button.textContent = "Release to approve";
       button.setAttribute("aria-label", button.textContent);
@@ -61,6 +73,8 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
   const instructions = "Approve. Hold for 1.5 seconds with your finger, mouse, Space or Enter. Release to approve.";
   function release(event) {
     if (!active || event.key !== active.key || event.pointerId !== active.pointerId) return;
+    // A release can reach the event queue before a delayed expiry timer.
+    if (active.ready && Date.now() >= active.expiresAt) return expire(active);
     const { ready, elapsed } = active;
     reset();
     if (elapsed && !ready) return releasedWhileWaiting?.();

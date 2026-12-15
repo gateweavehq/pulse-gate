@@ -1205,3 +1205,34 @@ test("a held ring waits for the challenge before offering release", async () => 
   button.pointerup({ pointerId: 7, preventDefault() {} });
   assert.equal(prompts, 1);
 });
+
+test("approval readiness expires four seconds after arming and ignores a late release", async () => {
+  const { node, context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const button = node("approve");
+  let prompts = 0;
+  context.fetch = async () => Response.json({ id: "challenge", options: {} });
+  context.navigator.credentials.get = context.navigator.credentials.create = () => {
+    prompts++;
+    return new Promise(() => {});
+  };
+  const press = () => button.pointerdown({ type: "pointerdown", pointerId: 7, button: 0 });
+  const release = () => button.pointerup({ pointerId: 7, preventDefault() {} });
+  press();
+  await new Promise(resolve => setImmediate(resolve));
+  context.window.timer.callback();
+  assert.equal(button.textContent, "Release to approve");
+  const expiry = context.window.timer;
+  assert.equal(expiry.delay, 4000);
+  expiry.callback();
+  release();
+  assert.equal(prompts, 0);
+  assert.equal(button["data-ready"], "false");
+  assert.equal(button["data-holding"], "false");
+  assert.equal(button.textContent, "Hold again to approve");
+  assert.equal(button["aria-label"], button.textContent);
+  press();
+  context.window.timer.callback();
+  expiry.callback();
+  release();
+  assert.equal(prompts, 1);
+});

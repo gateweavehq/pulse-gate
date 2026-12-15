@@ -4,6 +4,12 @@ const { Controller } = require("../dist/ui/controller");
 
 const { mesh, countdown } = require("./eye-frames.cjs");
 
+// Match the arrival clock to the synthetic SDK epoch unless a test models latency.
+test.beforeEach(t => {
+  t.mock.getter(performance, "timeOrigin", () => 0);
+  t.mock.method(performance, "now", () => Date.now());
+});
+
 function hold(frame, ms = 1400, options = {}) {
   frame(1, options); frame(1000, options); frame(200, options);
   for (let i = 0; i < ms / 100 * 3; i++) frame(i % 3 === 2 ? 34 : 33, { detected: true, ...options });
@@ -52,6 +58,19 @@ test("an early turn restarts locally once and a second early turn fails", async 
   frame(500, { x: .58 });
   assert.equal(ui.snapshot().reason, "anticipated_turn");
   assert.equal(ui.snapshot().completed.length, 0);
+  assert.equal(ui.snapshot().phase, "idle");
+});
+
+test("completing a step does not replenish the check's restart", async t => {
+  const { ui, frame } = await setup(t, true, .4);
+  frame(0);
+  frame(500, { x: .58 });
+  frame(33);
+  turn(frame, .58);
+  assert.equal(ui.snapshot().completed.length, 1);
+  assert.equal(ui.snapshot().challenge, "turn-right");
+  frame(500, { x: .42 });
+  assert.equal(ui.snapshot().reason, "anticipated_turn");
   assert.equal(ui.snapshot().phase, "idle");
 });
 
@@ -407,8 +426,6 @@ test("closure cues tone and voice at 1000 ms and passes only on reopening", asyn
   });
   const { ui, frame } = await setup(t, true, 0);
   const start = Date.now();
-  t.mock.getter(performance, "timeOrigin", () => 0);
-  t.mock.method(performance, "now", () => Date.now());
   let opening = false;
   ui.subscribe(() => {
     const state = ui.snapshot();
@@ -634,10 +651,11 @@ test("one fixed replay passes fewer than 2 percent of 200 random plans", async t
     ui.selectReal(true);
     ui.start();
     await ui.continueCheck();
-    countdown(t, emit, { validationCode: 0, pulseBpm: null, landmarkTimestamp: 0 });
+    const origin = Date.now();
+    countdown(t, emit, { validationCode: 0, pulseBpm: null });
     for (const sample of recording) {
       t.mock.timers.tick(40);
-      emit(sample);
+      emit({ ...sample, landmarkTimestamp: origin * 1000 + sample.landmarkTimestamp });
     }
     const passed = ui.snapshot().phase === "verified";
     ui.close();
@@ -762,6 +780,23 @@ test("ordinary throttling gives a short retry message", async t => {
   sample(30);
   await Promise.resolve();
   assert.equal(ui.snapshot().notice, "PulseGate is busy. Try again in a moment.");
+});
+
+test("SDK offset clamps both ends and reports clamping only in debug mode", t => {
+  const { Tone } = require("../dist/ui/tone");
+  const log = t.mock.method(console, "debug", () => {});
+  for (const [gap, expected] of [[-10, 0], [0, 0], [400, 400], [500, 400]]) {
+    const tone = new Tone();
+    tone.observe(1000, 1600);
+    tone.observe(1000, 1000 + gap);
+    assert.equal(tone.play(2000, 2000), 2000 + expected);
+    assert.equal(log.mock.callCount(), 0);
+    assert.equal(tone.play(2000, 2000, true), 2000 + expected);
+    assert.deepEqual(log.mock.calls[0].arguments, [expected, 0]);
+    assert.equal(log.mock.callCount(), gap === expected ? 1 : 2);
+    if (gap !== expected) assert.match(log.mock.calls[1].arguments[0], /clamped/);
+    log.mock.resetCalls();
+  }
 });
 
 test("Web Audio output time maps onto the newest SDK capture before turn onset", async t => {

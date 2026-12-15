@@ -53,9 +53,9 @@ in an SDK packet can start a tone. The controller pairs that capture time
 Audio time S and uses getOutputTimestamp() to estimate when playback
 reaches the device, P = performanceTime + 1000 × (S − contextTime).
 The cue on the capture clock is captureMs + offset + max(0, P − arrivalMs).
-The offset is the smallest valid performance.timeOrigin + arrivalMs − captureMs
-seen in this session. Debug output at each cue gives the offset and browser
-output latency in milliseconds, in that order.
+The offset is the session minimum of performance.timeOrigin + arrivalMs − captureMs,
+clamped to 0–400 ms. Debug output at each cue gives the applied offset and
+browser output latency in milliseconds, in that order, and flags any clamping.
 Reactions use later SDK capture times minus that cue. Where output timestamps
 are unavailable, the companion estimates P from the start call and reported
 output latency. With no audio it uses the visual cue dispatch. This mapping
@@ -83,10 +83,11 @@ The close and return checks stay local. No extra timing fields are sent.
 The three-second countdown and three nominal 12-second steps share a
 39-second window. Allowing 3500 ms per step for reactions and movement
 leaves four seconds spare. Camera pauses and setup still count toward
-the 45-second SDK cap. Each step has one local restart on the same nonce
+the 45-second SDK cap. All three steps share one local restart per nonce
 for pre-cue face loss, drift timeout, an early turn or a late close or return.
-Retries redraw the remaining steps within the remaining delay budget.
-They do not extend the deadline. A terminal failure or interruption sends a low result.
+A restart redraws delays for the current and later steps within the remaining
+delay budget. It does not extend the deadline. A terminal failure or
+interruption sends a low result.
 Only the latest attempt for each device and proposal counts, even if the
 interruption report fails to arrive. Both ceremony checks and the receipt
 trigger require an active companion key still linked to the same account. Re-check after ten seconds or defer without deciding.
@@ -113,8 +114,11 @@ adds roughly a 1150/5000 = 23% factor for a single fixed movement.
 Before conditioning on the cap, that suggests about 6.3% per turn and 8.1%
 per eye step, or 0.032% for two turns and an eye step given the correct plan.
 The cap correlates delays. The crafted-clip tests sample capped schedules
-with fixed transitions. Retries, frame sampling, jitter and movement shape
-can change the actual rates. A lucky recording can still pass.
+with fixed transitions and one restart on an eligible timing miss. In 20,000
+seeded trials per matched plan, the retimed turn–eye–turn clip passed 12 times
+(0.060%, including 8 after a restart). The all-turn clip passed 16 times
+(0.080%, including 7 after a restart). These are sample rates. Frame sampling,
+jitter and movement shape can change the actual rates.
 
 A single guessed plan matches with probability 1/10 per nonce. Five nonces
 per device and proposal in two minutes give about 1 − 0.9⁵ = 41% chance
@@ -125,9 +129,10 @@ verification remains required.
 
 For guarded approvals the browser fetches the challenge when the hold begins.
 The 1.5-second timer only arms the button. A matching pointerup or keyup
-starts WebAuthn synchronously. If the challenge is still loading, the user
-must hold again. Releasing early cancels the gesture and an unused challenge
-can be reused on the same page until expiry.
+starts WebAuthn synchronously within four seconds of “Release to approve”.
+After that the ring resets and the user must hold again. Releasing while
+the challenge is still loading also requires another hold. Releasing early
+cancels the gesture. The page can reuse an unused challenge until expiry.
 
 ## Passkey assertion verification
 

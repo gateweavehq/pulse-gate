@@ -139,11 +139,12 @@ test("homepage example shows a simulated receipt, refuses reuse and supports rej
   for (const [, id] of html.matchAll(/ id="([^"]+)"/g)) {
     nodes.set(id, { setAttribute(name,value) { this[name] = value; }, addEventListener(type, handler) { this[type] = handler; } });
   }
-  let now = 0;
+  let now = -4000;
   let tick;
   let complete;
+  let delay;
   const browser = {
-    window: { addEventListener() {}, setTimeout(fn, ms) { assert.equal(ms, 1500); complete = fn; }, clearTimeout() {}, clearInterval() {} },
+    window: { addEventListener() {}, setTimeout(fn, ms) { delay = ms; complete = fn; }, clearTimeout() {}, clearInterval() {} },
     document: { addEventListener() {}, getElementById: id => nodes.get(id) },
   };
   vm.runInNewContext(read("example.js"), {
@@ -152,6 +153,15 @@ test("homepage example shows a simulated receipt, refuses reuse and supports rej
     setInterval(handler, delay) { assert.equal(delay, 1000); tick = handler; return 1; },
     clearInterval(id) { if (id === 1) tick = undefined; },
   });
+  // A release arriving before the overdue timer runs must still expire.
+  nodes.get("approve").pointerdown({ button: 0 });
+  assert.equal(delay, 1500);
+  complete();
+  assert.equal(delay, 4000);
+  now += delay;
+  nodes.get("approve").pointerup({});
+  assert.equal(nodes.get("approve").textContent, "Hold again to approve");
+  assert.equal(tick, undefined);
   nodes.get("approve").pointerdown({ button: 0 });
   complete();
   nodes.get("approve").pointerup({});

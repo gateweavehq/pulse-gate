@@ -1,5 +1,3 @@
-import { SESSION_MS } from "../session";
-
 // Start the context from Continue so its output clock is running before the
 // first cue. A packet pairs its latest SDK capture (ms) with performance.now()
 // at arrival. Translate output time by that offset, never by a React render.
@@ -9,7 +7,7 @@ export class Tone {
 
   observe(frameMs: number, arrival: number) {
     const gap = performance.timeOrigin + arrival - frameMs;
-    if (gap >= 0 && gap <= SESSION_MS) this.offset = Math.min(this.offset, gap);
+    if (Number.isFinite(gap)) this.offset = Math.min(this.offset, gap);
   }
 
   prepare() {
@@ -25,9 +23,13 @@ export class Tone {
     const audio = this.audio;
     // Adding the minimum processing gap to the cue subtracts it from
     // the measured reaction. Keep any excess packet jitter conservative.
-    const offset = Number.isFinite(this.offset) ? this.offset : 0;
+    const raw = Number.isFinite(this.offset) ? this.offset : 0;
+    const offset = Math.max(0, Math.min(400, raw));
     const latency = (audio?.outputLatency ?? 0) * 1000;
-    if (debug) console.debug(offset, latency);
+    if (debug) {
+      console.debug(offset, latency);
+      if (offset !== raw) console.debug("SDK offset clamped");
+    }
     const cue = frameMs + offset;
     if (!audio) return cue;
     if (audio.state === "suspended") return cue + performance.now() - arrival;

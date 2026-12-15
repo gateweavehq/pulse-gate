@@ -348,7 +348,7 @@ export class Controller {
     this.stepTimer = setTimeout(this.countdown, Math.min(1000, remaining));
   };
   private prompt(fallback = false, restart = false) {
-    this.restarted = restart;
+    if (restart) this.restarted = true;
     const step = this.state.completed.length;
     this.plan ??= pickPlan(this.sources.rng);
     this.invalidSince = undefined;
@@ -623,6 +623,7 @@ export class Controller {
     this.firstGood = undefined;
     this.plan = undefined;
     this.schedule = [];
+    this.restarted = false;
     this.detect = undefined;
     this.pulseReady = false;
     this.recordingLog = [];
