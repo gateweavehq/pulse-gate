@@ -48,7 +48,7 @@ const catalog = {
   "payments.send": define("Send a payment", z.strictObject({ amountMinor, currency, recipient: email }), a => ({
     summary: `Send ${money(a.amountMinor)} to ${a.recipient}`,
     facts: [["Amount", money(a.amountMinor)], ["Recipient", a.recipient]],
-    consequence: `${money(a.amountMinor)} will be sent to ${a.recipient}. Test only — no money moves.`, risk: "high",
+    consequence: `${money(a.amountMinor)} will be sent to ${a.recipient}. Test only. No money moves.`, risk: "high",
   })),
   "payments.refund": define("Refund a charge", z.strictObject({
     amountMinor, currency,
@@ -66,7 +66,7 @@ const catalog = {
   }), a => ({
     summary: `Email '${a.subject}' to ${count(a.recipientsCount)} ${a.recipientsCount === 1 ? "recipient" : "recipients"}`,
     facts: [["To", a.to], ["Subject", a.subject], ["Recipients", count(a.recipientsCount)]],
-    consequence: "The message would be delivered to the listed audience. Test only — no email is sent.",
+    consequence: "The message would be delivered to the listed audience. Test only. No email is sent.",
     risk: a.recipientsCount > 1 ? "high" : "medium",
   })),
   "data.delete": define("Delete data", z.strictObject({
@@ -74,7 +74,7 @@ const catalog = {
   }), a => ({
     summary: `Delete ${count(a.count)} ${a.resource} in ${a.environment}`,
     facts: [["Resource", a.resource], ["Records", count(a.count)], ["Environment", a.environment]],
-    consequence: "This deletion cannot be undone. Test only — no records are deleted.", risk: a.environment === "production" ? "critical" : "high",
+    consequence: "This deletion cannot be undone. Test only. No records are deleted.", risk: a.environment === "production" ? "critical" : "high",
   })),
   "deploy.production": define("Deploy to production", z.strictObject({
     service: z.string().regex(/^[a-z0-9-]{1,40}$/).describe("1 to 40 lowercase letters, digits or hyphens"),
@@ -82,11 +82,11 @@ const catalog = {
   }), a => ({
     summary: `Deploy ${a.service} ${a.version} to production`,
     facts: [["Service", a.service], ["Version", a.version], ["Environment", "production"]],
-    consequence: "Live traffic would use the new version. Test only — no deployment runs.", risk: "high",
+    consequence: "Live traffic would use the new version. Test only. No deployment runs.", risk: "high",
   })),
   "access.grant": define("Grant access", z.strictObject({ user: email, role: z.enum(["viewer", "editor", "admin"]) }), a => ({
     summary: `Grant ${a.role} access to ${a.user}`, facts: [["User", a.user], ["Role", a.role]],
-    consequence: `${a.user} would gain ${a.role} permissions. Test only — access stays unchanged.`, risk: a.role === "admin" ? "critical" : "medium",
+    consequence: `${a.user} would gain ${a.role} permissions. Test only. Access stays unchanged.`, risk: a.role === "admin" ? "critical" : "medium",
   })),
 };
 

@@ -47,30 +47,171 @@ function turn(frame, x, options = {}) {
   frame(250, options);
 }
 
-test("an early turn restarts locally once and a second early turn fails", async t => {
+function renderApp(ui) {
+  return require("react-dom/server").renderToStaticMarkup(require("react").createElement(
+    require("../dist/ui/App").App, { controller: ui }));
+}
+
+for (const [choice, side] of [[.5, "left"], [.7, "right"]]) {
+  test(`only reveal ${side} on the playback frame`, async t => {
+    const { Tone } = require("../dist/ui/tone");
+    const { guidePrompt } = require("../dist/ui/Guide");
+    const play = t.mock.method(Tone.prototype, "play");
+    const { ui, frame } = await setup(t, true, choice);
+    frame(0);
+    frame(999);
+    assert.equal(play.mock.callCount(), 0);
+    assert.equal(ui.snapshot().turnNow, false);
+    assert.doesNotMatch(JSON.stringify(ui.snapshot()), /turn-left|turn-right/);
+    const before = renderApp(ui);
+    assert.doesNotMatch(before.replace(/<[^>]*>/g, " "), /\b(left|right)\b/i);
+    assert.doesNotMatch(before, /aria-label="[^"]*(left|right)|lucide-arrow-left|data-right=/i);
+    assert.equal(guidePrompt(ui.snapshot()), "Hold still. Wait for the tone.");
+    frame(1);
+    assert.equal(play.mock.callCount(), 1);
+    assert.equal(ui.snapshot().turnNow, true);
+    assert.equal(ui.snapshot().challenge, `turn-${side}`);
+    assert.equal(guidePrompt(ui.snapshot()), `Turn ${side}`);
+    const html = renderApp(ui);
+    assert.match(html, /Turn now/);
+    assert.match(html, /lucide-arrow-left/);
+    assert.match(html, new RegExp(`aria-live="assertive">Turn ${side}<`));
+  });
+}
+
+test("150 ms remains anticipated and the same turn retries automatically at 1500 ms", async t => {
   const { ui, frame } = await setup(t);
   frame(0);
-  frame(500, { x: .52 });
-  frame(500, { x: .58 });
-  assert.equal(ui.snapshot().phase, "waiting");
-  assert.equal(require("../dist/ui/Guide").guidePrompt(ui.snapshot()), "Wait for the tone");
-  frame(200);
-  frame(500, { x: .58 });
+  frame(1000);
+  frame(150, { x: .58 });
   assert.equal(ui.snapshot().reason, "anticipated_turn");
-  assert.equal(ui.snapshot().completed.length, 0);
-  assert.equal(ui.snapshot().phase, "idle");
+  assert.match(renderApp(ui), /You turned too soon/);
+  frame(1499);
+  assert.equal(ui.snapshot().reason, "anticipated_turn");
+  frame(1);
+  assert.equal(ui.snapshot().reason, null);
+  turn(frame, .58);
+  assert.equal(ui.snapshot().completed[0].action, "turn-left");
 });
 
-test("completing a step does not replenish the check's restart", async t => {
+test("a retry redraws the cue delay and ignores motion during feedback", async t => {
+  const { ui, frame } = await setup(t);
+  frame(0);
+  frame(1000);
+  frame(2100, { x: .58 });
+  assert.equal(ui.snapshot().reason, "too_slow");
+  const draws = [.25];
+  ui.sources.rng = () => draws.shift() ?? 0;
+  frame(1000, { x: .42 });
+  frame(500);
+  frame(1999);
+  assert.equal(ui.snapshot().turnNow, false);
+  frame(1);
+  assert.equal(ui.snapshot().turnNow, true);
+  frame(1900, { x: .58 });
+  frame(500, { x: .58 });
+  frame(250);
+  assert.deepEqual(ui.snapshot().completed[0], { action: "turn-left", side: "left", cueDelayMs: 2000, reactionMs: 1900 });
+});
+
+for (const reason of ["closed_early", "early_return"]) {
+  test(`${reason} retries the same step and cancel clears a pending retry`, async t => {
+    const eye = reason === "closed_early";
+    const { ui, frame } = await setup(t, true, eye ? 0 : .5);
+    const miss = () => {
+      frame(1);
+      frame(1000);
+      if (eye) frame(100, { detected: true });
+      else {
+        frame(200, { x: .58 });
+        frame(350);
+      }
+      assert.equal(ui.snapshot().reason, reason);
+      assert.equal(ui.snapshot().offerTurns, eye);
+      assert.equal(ui.snapshot().phase, "waiting");
+    };
+    miss();
+    t.mock.timers.tick(1500);
+    assert.equal(ui.snapshot().challenge, eye ? "close-eyes" : "turn");
+    miss();
+    ui.close();
+    t.mock.timers.tick(2000);
+    assert.equal(ui.snapshot().phase, "idle");
+    assert.equal(ui.snapshot().challenge, null);
+  });
+}
+
+test("a nonce expiring during feedback prevents a restart", async t => {
+  const { ui, sample, emit, signal } = await preflight(t, async () => ({
+    nonce: crypto.randomUUID(), plan: ["close-eyes", "turn-left", "turn-right"], expiresAt: Date.now() + 5000,
+  }));
+  sample(30);
+  await Promise.resolve();
+  countdown(t, emit, { validationCode: 0, pulseBpm: null });
+  const frame = left => emit({ fps: 30, validationCode: 0, frameWidth: 640, landmarks: mesh(left), landmarkTimestamp: Date.now() * 1000 });
+  frame(1);
+  t.mock.timers.tick(1000);
+  frame(.2);
+  assert.equal(ui.snapshot().reason, "closed_early");
+  assert.equal(ui.snapshot().phase, "idle");
+  t.mock.timers.tick(1500);
+  assert.equal(signal.stop.mock.callCount(), 1);
+  assert.equal(ui.snapshot().challenge, null);
+});
+
+test("the fourth timing miss ends the check with one Try again button", async t => {
+  const { ui, frame } = await setup(t);
+  for (let i = 0; i < 4; i++) {
+    frame(1);
+    frame(1000);
+    frame(250, { x: .42 });
+    assert.equal(ui.snapshot().reason, "wrong_side");
+    if (i < 3) {
+      assert.equal(ui.snapshot().phase, "waiting");
+      assert.doesNotMatch(renderApp(ui), /Try again/);
+      t.mock.timers.tick(1500);
+    }
+  }
+  assert.equal(ui.snapshot().phase, "idle");
+  assert.equal(renderApp(ui).match(/Try again/g)?.length, 1);
+});
+
+test("automatic retries stop at the SDK cap even after delayed nonce issuance", async t => {
+  let issue;
+  const { ui, signal, sample, emit } = await preflight(t, () => new Promise(resolve => { issue = resolve; }));
+  sample(30);
+  t.mock.timers.tick(38000);
+  issue({ nonce: crypto.randomUUID(), plan: ["turn-left", "turn-right", "close-eyes"] });
+  await Promise.resolve();
+  countdown(t, emit, { validationCode: 0, pulseBpm: null });
+  const frame = x => emit({ fps: 30, validationCode: 0, frameWidth: 640, landmarks: mesh(1, 1, x), landmarkTimestamp: Date.now() * 1000 });
+  frame(.5);
+  t.mock.timers.tick(500);
+  frame(.58);
+  t.mock.timers.tick(1500);
+  assert.equal(ui.snapshot().promptedAt, 43000);
+  t.mock.timers.tick(1999);
+  assert.equal(signal.stop.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(ui.snapshot().phase, "idle");
+  assert.equal(signal.stop.mock.callCount(), 1);
+  t.mock.timers.tick(5000);
+  assert.equal(ui.snapshot().challenge, null);
+});
+
+test("completing a step does not replenish the check's retry budget", async t => {
   const { ui, frame } = await setup(t, true, .4);
   frame(0);
   frame(500, { x: .58 });
-  frame(33);
+  frame(1500);
   turn(frame, .58);
   assert.equal(ui.snapshot().completed.length, 1);
-  assert.equal(ui.snapshot().challenge, "turn-right");
-  frame(500, { x: .42 });
-  assert.equal(ui.snapshot().reason, "anticipated_turn");
+  assert.equal(ui.snapshot().challenge, "turn");
+  for (let i = 0; i < 3; i++) {
+    frame(500, { x: .42 });
+    assert.equal(ui.snapshot().reason, "anticipated_turn");
+    if (i < 2) frame(1500);
+  }
   assert.equal(ui.snapshot().phase, "idle");
 });
 
@@ -96,11 +237,13 @@ test("completed challenges wait for two seconds of fresh pulse", async t => {
   assert.equal(ui.snapshot().phase, "verified");
 });
 
-test("turn timeout explains the direction and retry returns to consent", async t => {
+test("turn timeout stays neutral and terminal retry returns to consent", async t => {
   const { ui } = await setup(t);
   t.mock.timers.tick(12000);
+  assert.equal(ui.snapshot().reason, "too_slow");
+  t.mock.timers.tick(30000);
   assert.equal(ui.snapshot().phase, "idle");
-  assert.match(ui.snapshot().notice, /left, then look back/);
+  assert.doesNotMatch(ui.snapshot().notice, /left|right/);
   ui.start();
   assert.equal(ui.snapshot().phase, "consent");
   assert.equal(ui.snapshot().real, true);
@@ -123,7 +266,7 @@ test("one bad frame keeps the eye step and sustained missing eye points replace 
   frame(33, { landmarks: [[.5, .4]] });
   assert.equal(ui.snapshot().challenge, "close-eyes");
   for (let i = 0; i < 10; i++) frame(100, { landmarks: [[.5, .4]] });
-  assert.equal(ui.snapshot().challenge, "turn-right");
+  assert.equal(ui.snapshot().challenge, "turn");
   assert.equal(ui.snapshot().fallback, true);
 });
 
@@ -132,7 +275,7 @@ test("fewer than ten frames after three seconds replaces only the missing step",
   t.mock.timers.tick(2999);
   assert.equal(ui.snapshot().challenge, "close-eyes");
   t.mock.timers.tick(1);
-  assert.equal(ui.snapshot().challenge, "turn-right");
+  assert.equal(ui.snapshot().challenge, "turn");
   assert.equal(ui.snapshot().fallback, true);
   assert.equal(ui.snapshot().completed.length, 0);
 });
@@ -142,12 +285,11 @@ test("early reopening explains when to open both eyes", async t => {
   assert.equal(ui.snapshot().promptedAt, 3000);
   hold(frame, 400);
   assert.equal(ui.snapshot().reason, "reopened_early");
-  assert.match(ui.snapshot().notice, /second tone/);
-  assert.equal(ui.snapshot().phase, "idle");
+  assert.match(ui.snapshot().retryMessage, /second tone/);
+  assert.equal(ui.snapshot().phase, "waiting");
   assert.equal(ui.snapshot().attention, "ok");
-  const html = require("react-dom/server").renderToStaticMarkup(require("react").createElement(
-    require("../dist/ui/App").App, { controller: ui }));
-  assert.match(html, /Try again/);
+  t.mock.timers.tick(1500);
+  assert.equal(ui.snapshot().challenge, "close-eyes");
 });
 
 test("ten ordinary blinks stay ok, even with many adjacent positive samples", async t => {
@@ -260,10 +402,10 @@ test("real check waits for acceptance and sends only completed steps and presenc
       { action: "turn-right", side: "right", cueDelayMs: 1000, reactionMs: 300 },
       { action: "turn-left", side: "left", cueDelayMs: 1000, reactionMs: 300 },
     ] } });
-  resolve({ expiresAt: Date.now() + 45000 });
+  resolve({ expiresAt: Date.now() + 180000 });
   await Promise.resolve();
   assert.equal(ui.snapshot().phase, "verified");
-  assert.equal(ui.snapshot().remaining, 45000);
+  assert.equal(ui.snapshot().remaining, 180000);
 });
 
 test("two seconds of continuous detected closure pauses immediately", async t => {
@@ -310,7 +452,7 @@ test("consent gates getUserMedia and nonce on every check and Cancel keeps the r
     assert.match(html, /Cancel/);
     assert.match(html, /<ul id="consent-summary"><li>Camera used only for this check<.*Video stays on this computer.*Required checks send pass or fail, step names and timing.*Continue.*<details><summary>Details.*id="consent-text"/s);
     const browser = require("node:fs").readFileSync("staging/assets/index.html", "utf8");
-    assert.match(browser, /Camera used only for this check.*<details id="camera-details"><summary>Details<.*id="consent-text"/s);
+    assert.match(browser, /id="camera-summary".*<details id="camera-details"><summary>Details<.*id="consent-text"/s);
     const copy = html.match(/id="consent-text">([^<]+)/)[1].replaceAll("&#x27;", "\u0027");
     assert.equal(copy, "The camera is used only for this check. Video is processed on this computer and never leaves it. The SmartSpectra software checks its license with Presage's servers; video and images never leave this computer. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names, sides, cue delays and reaction times, and completion time. You can cancel at any time.");
     assert.equal(copy, require("../shared/consent.cjs").consentText);
@@ -376,12 +518,12 @@ test("missing second-step eye points preserves the first turn and prompts the op
   frame(33, { landmarks: [[.5, .4]] });
   assert.equal(ui.snapshot().challenge, "close-eyes");
   for (let i = 0; i < 10; i++) frame(100, { landmarks: [[.5, .4]] });
-  assert.equal(ui.snapshot().challenge, "turn-right");
+  assert.equal(ui.snapshot().challenge, "turn");
   assert.deepEqual(ui.snapshot().completed, completed);
   const { guidePrompt } = require("../dist/ui/Guide");
-  assert.equal(guidePrompt(ui.snapshot()), "Turn right at the tone");
+  assert.equal(guidePrompt(ui.snapshot()), "Hold still. Wait for the tone.");
   frame(1000);
-  assert.equal(guidePrompt(ui.snapshot()), "Now");
+  assert.equal(guidePrompt(ui.snapshot()), "Turn right");
   frame(200, { x: .42 });
   assert.equal(guidePrompt(ui.snapshot()), "Hold until the next tone");
   frame(500, { x: .42 });
@@ -432,7 +574,13 @@ test("closure cues tone and voice at 1000 ms and passes only on reopening", asyn
     if (state.openEyes && !opening) Guide({ state, reduced: false });
     opening = state.openEyes;
   });
-  frame(0); frame(1000); frame(299);
+  frame(0); frame(999);
+  assert.equal(ui.snapshot().closing, false);
+  assert.deepEqual(events, []);
+  frame(1);
+  assert.equal(ui.snapshot().closing, true);
+  assert.deepEqual(events, [["tone", 1000]]);
+  frame(299);
   for (let i = 0; i < 33; i++) frame(i === 0 ? 1 : i % 3 === 0 ? 34 : 33, { detected: true });
   assert.deepEqual(events, [["tone", 1000], ["tone", 2300], ["Open your eyes", 2300]]);
   assert.equal(ui.snapshot().completed.length, 0);
@@ -464,7 +612,7 @@ test("no reopening fails three seconds after the cue even when frames stop", asy
   t.mock.timers.tick(2899);
   assert.equal(ui.snapshot().challenge, "close-eyes");
   t.mock.timers.tick(1);
-  assert.equal(ui.snapshot().notice, "Open your eyes as soon as you hear the second tone.");
+  assert.equal(ui.snapshot().retryMessage, "Open your eyes at the second tone.");
   assert.equal(ui.snapshot().completed.length, 0);
   assert.equal(ui.snapshot().attention, "ok");
 });
@@ -554,7 +702,7 @@ test("the SDK session cap stops a pending nonce request below the insight interv
   const { SESSION_MS } = require("../dist/session");
   const { ui, sample, signal } = await preflight(t, () => new Promise(() => {}));
   sample(30);
-  t.mock.timers.tick(44999);
+  t.mock.timers.tick(require("../dist/session").SESSION_MS - 1);
   assert.equal(signal.stop.mock.callCount(), 0);
   t.mock.timers.tick(1);
   assert.equal(signal.stop.mock.callCount(), 1);
@@ -683,6 +831,10 @@ test("selected virtual camera is refused before a nonce unless both debug flags 
     [true, false, "DroidCam", false],
     [true, true, "fake_device_0", true],
     [false, false, "USB camera", true],
+    [false, false, "OBSBOT Tiny 2", true],
+    [false, false, "Community Camera", true],
+    ...["OBS Virtual Camera", "OBS-Camera", "ManyCam", "Snap Camera", "e2eSoft VCam",
+      "Unity Video Capture", "OBSBOT Virtual Camera", "Fake Camera"].map(label => [false, false, label, false]),
   ]) {
     const window = {};
     const events = new (require("node:events").EventEmitter)();
@@ -738,7 +890,7 @@ test("idle failed preview releases the camera at 45 seconds", async t => {
   sample(12, 5);
   t.mock.timers.tick(6000);
   assert.match(ui.snapshot().notice, /^Too dark/);
-  t.mock.timers.tick(44999);
+  t.mock.timers.tick(require("../dist/session").SESSION_MS - 1);
   assert.equal(signal.stop.mock.callCount(), 0);
   t.mock.timers.tick(1);
   assert.equal(signal.stop.mock.callCount(), 1);
@@ -842,7 +994,7 @@ test("a pre-cue face loss restarts locally with the same nonce and completed ste
   t.mock.timers.tick(1001);
   assert.equal(ui.snapshot().reason, "face_lost");
   sample(30);
-  assert.equal(ui.snapshot().challenge, "turn-left");
+  assert.equal(ui.snapshot().challenge, "turn");
   assert.equal(ui.snapshot().reason, null);
   assert.equal(startPresence.mock.callCount(), 1);
   assert.equal(finish.mock.callCount(), 0);
@@ -876,7 +1028,7 @@ test("mid-step low fps shows neutral guidance and its own failure code", async t
 });
 
 for (const eye of [true, false]) {
-  test(`late ${eye ? "closure" : "return"} restarts locally once, then fails`, async t => {
+  test(`late ${eye ? "closure" : "return"} retries three times, then fails`, async t => {
     const { ui, frame } = await setup(t, true, eye ? 0 : .5);
     const miss = () => {
       frame(33);
@@ -885,20 +1037,24 @@ for (const eye of [true, false]) {
         frame(250, { x: .58 });
         frame(500, { x: .58 });
       }
-      frame(1301);
+      frame(2001);
     };
-    miss();
-    assert.equal(ui.snapshot().phase, "waiting");
-    assert.equal(ui.snapshot().completed.length, 0);
+    for (let i = 0; i < 3; i++) {
+      miss();
+      assert.equal(ui.snapshot().phase, "waiting");
+      assert.equal(ui.snapshot().reason, "too_slow");
+      assert.equal(ui.snapshot().completed.length, 0);
+      t.mock.timers.tick(1500);
+    }
     miss();
     assert.equal(ui.snapshot().phase, "idle");
     assert.equal(ui.snapshot().reason, "too_slow");
-    assert.match(ui.snapshot().notice, /If you use Bluetooth headphones, try the computer's speakers\./);
+    assert.match(ui.snapshot().notice, /too long/);
   });
 }
 
 for (const early of [true, false]) {
-  test(`${early ? "early turn" : "late return"} keeps the nonce until the second miss`, async t => {
+  test(`${early ? "early turn" : "late return"} keeps the nonce until the fourth miss`, async t => {
     const nonce = crypto.randomUUID();
     const { ui, startPresence, sample, emit } = await preflight(t, async () =>
       ({ nonce, plan: ["turn-left", "turn-right", "close-eyes"] }));
@@ -916,12 +1072,15 @@ for (const early of [true, false]) {
       frame(early ? 199 : 200, .58);
       if (!early) {
         frame(500, .58);
-        frame(1301);
+        frame(2001);
       }
     };
-    miss();
-    assert.equal(ui.snapshot().phase, "waiting");
-    assert.equal(finish.mock.callCount(), 0);
+    for (let i = 0; i < 3; i++) {
+      miss();
+      assert.equal(ui.snapshot().phase, "waiting");
+      assert.equal(finish.mock.callCount(), 0);
+      t.mock.timers.tick(1500);
+    }
     miss();
     assert.equal(startPresence.mock.callCount(), 1);
     assert.equal(finish.mock.callCount(), 1);
@@ -952,7 +1111,33 @@ test("a late closure can recover without repeating the previous turn", async t =
   turn(frame, .58);
   frame(33);
   frame(1000);
-  frame(1301);
+  frame(2001);
+  t.mock.timers.tick(1500);
   hold(frame);
   assert.deepEqual(ui.snapshot().completed.map(step => step.action), ["turn-left", "close-eyes"]);
+});
+
+test("switching during an eye retry stops the camera and requires new consent and preflight", async t => {
+  const { ui, sample, emit, startPresence, signal } = await preflight(t, async () => ({
+    nonce: crypto.randomUUID(), plan: ["close-eyes", "turn-left", "turn-right"],
+  }));
+  const finish = t.mock.method(ui.sources.presence, "finishPresence");
+  sample(30);
+  await Promise.resolve();
+  countdown(t, emit, { validationCode: 0, pulseBpm: null });
+  const frame = left => emit({ fps: 30, validationCode: 0, frameWidth: 640, landmarks: mesh(left), landmarkTimestamp: Date.now() * 1000 });
+  frame(1);
+  t.mock.timers.tick(1000);
+  frame(.2);
+  assert.match(renderApp(ui), /Wearing glasses\? Switch to head turns/);
+  ui.switchToTurns();
+  t.mock.timers.tick(2000);
+  assert.equal(finish.mock.calls[0].arguments[0].result.attention, "low");
+  assert.equal(ui.snapshot().phase, "consent");
+  assert.equal(signal.stop.mock.callCount(), 1);
+  assert.equal(signal.start.mock.callCount(), 1);
+  await ui.continueCheck();
+  assert.equal(startPresence.mock.callCount(), 1);
+  sample(30);
+  assert.deepEqual(startPresence.mock.calls[1].arguments, [startPresence.mock.calls[0].arguments[0], true]);
 });

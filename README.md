@@ -61,7 +61,7 @@ The public Worker ([worker/index.ts](worker/index.ts)) still returns HTTP 503
 for challenge, verification, redemption and key discovery.
 
 The staging Worker ([worker/staging.mts](worker/staging.mts)) runs the full
-passkey flow. The presence tier needs migration 0012, a companion key
+passkey flow. The presence tier needs migrations through 0014, a companion key
 linked to the enrolled approver and that approver’s signed-in browser.
 See [agent handoff](staging/README.md#agent-handoff). Agents can propose EUR test payments and
 collect a single-use receipt after browser approval.
@@ -106,13 +106,21 @@ the claim before single-use redemption.
    request pending. Only after Continue does the companion open the camera. It waits up to
    six seconds for a forward-facing view at 24 fps or more before requesting
    a single-use nonce for a required live check. It checks for a live presence signal and prompts
-   you through three timed steps. For a turn, follow the arrow at the first
-   tone and face forward again at the second. For an eye step, close both
-   eyes at the first tone and open them at the second.
+   you through three timed steps. Hold still until the tone. For a turn,
+   the arrow appears at the first tone. Follow it, then face forward at the
+   second tone. For an eye step, close both eyes at the first tone and open
+   them at the second. You have up to two seconds to start a turn, return
+   or close your eyes, allowing for audio latency and time to reach the turn
+   threshold. Reopen within 1.3 seconds. After a timing miss, the same step
+   repeats automatically up to three times across the check, time permitting.
+   The check stops after 45 seconds at most.
    The companion sends step names, sides, cue delays and reaction times as
    step metadata. Low attention pauses the
    check. Re-check after ten seconds or defer and leave the proposal pending.
-   An accepted check gives up to 60 seconds to open the approval page locally or scan
+   Choose **Head turns only (better with glasses)** near Start check to skip
+   eye closure. Switching after an eye timing miss starts a new consent step.
+   The companion remembers this choice on this computer.
+   An accepted check gives up to 180 seconds (until the proposal expires at the latest) to open the approval page locally or scan
    the QR code on a phone signed in to the named account, review the action and approve with a passkey.
    When asked to hold, wait for “Release to approve” and lift your finger
    or release Space or Enter to start the passkey prompt.

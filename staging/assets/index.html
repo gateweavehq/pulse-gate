@@ -30,9 +30,9 @@
     </section>
     <div id="auth">
       <div id="account" hidden>
-        <button id="signin" class="approve">Sign in with passkey</button>
-        <button id="remembered" hidden>Use the remembered passkey</button>
-        <button id="show-invite" aria-controls="enrollment" aria-expanded="false">I have an invite</button>
+        <button id="signin" class="approve" type="button">Sign in with passkey</button>
+        <button id="remembered" hidden type="button">Use the remembered passkey</button>
+        <button id="show-invite" aria-controls="enrollment" aria-expanded="false" type="button">I have an invite</button>
       </div>
       <form id="enrollment" hidden>
         <label for="invite">Invite code or link</label>
@@ -67,7 +67,7 @@
       <section id="inbox" hidden aria-label="Waiting requests">
         <h1>Requests</h1>
         <p id="waiting"></p>
-        <div id="skeleton" aria-label="Loading requests"><div></div><div></div><div></div></div>
+        <div id="skeleton" role="status" aria-label="Loading requests"><div></div><div></div><div></div></div>
         <div id="requests"></div>
         <div id="empty" hidden>
           <svg class="illustration" aria-hidden="true" viewBox="0 0 200 160">
@@ -78,13 +78,13 @@
           <h2>No requests waiting.</h2>
           <p>You'll get a notification when an agent asks.</p>
         </div>
-        <button id="practice" class="approve" hidden>Try a practice request</button>
+        <button id="practice" class="approve" hidden type="button">Try a practice request</button>
       </section>
       <p id="choose" hidden>Select a request to review its details.</p>
       <section id="review" aria-labelledby="title" hidden>
-        <button id="back"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></svg>Requests</button>
+        <button id="back" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></svg>Requests</button>
         <div class="panel">
-          <h2 id="title" tabindex="-1"></h2>
+          <h2 id="title" tabindex="-1">Review request</h2>
           <span id="risk" class="risk"></span>
           <p id="amount-words"></p>
           <dl id="facts"></dl>
@@ -94,11 +94,11 @@
           <p id="why"></p>
           <p id="consequences"></p>
           <div id="camera-consent" hidden>
-            <ul id="camera-summary"><li>Camera used only for this check</li><li>Video stays on this computer</li><li>Required checks send pass or fail, step names and timing</li></ul>
+            <ul id="camera-summary"><!-- consent summary --></ul>
             <details id="camera-details"><summary>Details</summary><p id="consent-text"></p></details>
           </div>
           <div id="delete-confirm" hidden>
-            <label id="delete-label" for="delete-target"></label>
+            <label id="delete-label" for="delete-target">Resource name</label>
             <input id="delete-target" aria-describedby="approval-hint" autocorrect="off" autocapitalize="off" autocomplete="off" spellcheck="false">
           </div>
           <p id="expiry" role="timer" aria-label="Time remaining"></p>
@@ -113,17 +113,17 @@
           </div>
         </div>
         <div class="action-bar">
-          <button id="reject">Reject</button>
-          <button id="approve" class="approve">Approve</button>
-          <button id="redeem" hidden>Run simulated action</button>
-          <button id="again" hidden>Review another test action</button>
+          <button id="reject" type="button">Reject</button>
+          <button id="approve" class="approve" type="button">Approve</button>
+          <button id="redeem" hidden type="button">Run simulated action</button>
+          <button id="again" hidden type="button">Review another test action</button>
         </div>
       </section>
     </div>
     <section class="panel" id="passkey-recovery" aria-labelledby="passkey-recovery-title" hidden>
       <h2 id="passkey-recovery-title">Open in your browser</h2>
       <p>Use the browser where you registered your passkey.</p>
-      <button id="retry-passkey">Try again</button>
+      <button id="retry-passkey" type="button">Try again</button>
       <p id="passkey-recovery-detail"></p>
       <div id="approval-recovery-link" hidden>
         <label for="approval-recovery-url">Approval link</label>
@@ -168,7 +168,7 @@
       </details>
     </div>
     <dialog id="sheet" aria-labelledby="sheet-title">
-      <div id="grip"><h2 id="sheet-title"></h2></div>
+      <div id="grip"><h2 id="sheet-title">Approval rule</h2></div>
       <form id="rule-form" hidden novalidate>
         <div class="rule-actions" id="presets"></div>
         <div id="limits">
@@ -187,7 +187,7 @@
     <section id="history" hidden>
       <h1>History</h1>
       <p>Recent decisions by you and your rules</p>
-      <div id="filters" aria-label="Filter history"></div>
+      <section id="filters" aria-label="Filter history"></section>
       <ul id="decisions"></ul>
     </section>
     <section id="options" hidden>
@@ -199,26 +199,26 @@
       <div id="profile" class="panel">
         <h2>Account</h2>
         <p id="passkey-info"></p>
-        <button id="signout" hidden>Sign out</button>
+        <button id="signout" hidden type="button">Sign out</button>
       </div>
       <p id="install-hint" hidden>For approval alerts, choose Share → Add to Home Screen.
         <button id="dismiss-hint" type="button">Dismiss</button>
       </p>
       <div id="alerts" class="panel" hidden>
         <div><strong>Approval alerts</strong><div id="alert-info"></div></div>
-        <button id="alert-switch" role="switch" aria-label="Approval alerts" aria-checked="false"></button>
+        <button id="alert-switch" role="switch" aria-label="Approval alerts" aria-checked="false" type="button"></button>
       </div>
     </section>
-    <div id="update" role="status" hidden>A new version is ready <button id="reload">Reload</button></div>
+    <div id="update" role="status" hidden>A new version is ready <button id="reload" type="button">Reload</button></div>
     <div id="spinner" role="status" aria-label="Refreshing" hidden></div>
     <p id="status" role="status" tabindex="-1"></p>
     <div id="snack" hidden>
       <span id="notice" aria-live="polite"></span>
-      <button id="undo" hidden>Undo</button>
-      <button id="dismiss" aria-label="Dismiss">×</button>
+      <button id="undo" hidden type="button">Undo</button>
+      <button id="dismiss" aria-label="Dismiss" type="button">×</button>
     </div>
-    <footer><a href="https://pulse.gateweave.com/privacy">Privacy <span aria-hidden="true">↗</span><span class="sr-only"> opens a new site</span></a>
-      <a href="https://github.com/gateweavehq/pulse-gate/issues/new">Contact <span aria-hidden="true">↗</span><span class="sr-only"> opens a new site</span></a></footer>
+    <footer><a href="https://pulse.gateweave.com/privacy">Privacy <span aria-hidden="true">↗</span><span class="sr-only"> goes to the PulseGate website</span></a>
+      <a href="https://github.com/gateweavehq/pulse-gate/issues/new">Contact <span aria-hidden="true">↗</span><span class="sr-only"> goes to GitHub</span></a></footer>
   </main>
 </body>
 </html>

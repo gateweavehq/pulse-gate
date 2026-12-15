@@ -10,7 +10,8 @@ const messages = {
   invite_refused: "This invite is unavailable. Request a new invite.",
   enroll_passkey_first: "Sign in with a passkey registered to this account.",
   enrollment_expired: "Registration expired. Register the passkey again.",
-  presence_required: "Complete a live check in your linked companion, then try again.",
+  presence_expired: "Your live check expired. Run it again on your computer, then approve here.",
+  presence_required: "Step 1: run the live check on your computer. Step 2: approve here.",
   approval_unavailable: "This action is no longer available. Review a new test action.",
   receipt_expired: "This receipt expired",
   receipt_refused: "This receipt was already used or could not be verified.",
@@ -209,7 +210,7 @@ async function api(endpoint, body) {
   }
   if (offline) throw new Error("Offline, cannot approve.");
   if (!response.ok) {
-    if (result.error === "approval_unavailable") proposal = undefined;
+    if (["approval_unavailable", "presence_expired", "presence_required"].includes(result.error)) proposal = undefined;
     if (result.error === "receipt_refused" || result.error === "receipt_expired") token = undefined;
     if (result.error === "unauthorized") {
       signedIn = false;
@@ -1208,7 +1209,7 @@ async function begin() {
   byId("title").textContent = proposal.summary;
   byId("risk").textContent = "High";
   byId("summary").textContent = proposal.summary;
-  byId("consequences").textContent = "€4,900.00 will be sent to vendor@gateweave.com. Test only — no money moves.";
+  byId("consequences").textContent = "€4,900.00 will be sent to vendor@gateweave.com. Test only. No money moves.";
   byId("review").hidden = false;
   byId("status").textContent = "";
   byId("title").focus();
@@ -1259,7 +1260,7 @@ const approval = handle("approve", async typed => {
   proposal = undefined;
   vibrate();
   if (proposalId) return finishDecision(true);
-  announce("Approved — the single-use receipt is ready.");
+  announce("Approved. The single-use receipt is ready.");
 });
 
 handle("reject", async () => {

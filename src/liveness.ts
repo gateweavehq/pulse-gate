@@ -2,13 +2,13 @@ import { secondaryWindow, timing, type Action } from "./presencePlan";
 import type { SignalSample } from "./types";
 
 export const instructions = {
+  turn: "Hold still. Wait for the tone.",
   "close-eyes": "Close your eyes at the tone, open them at the next tone.",
   "turn-left": "Turn left at the tone",
   "turn-right": "Turn right at the tone",
 };
 export { pickPlan, type Action } from "./presencePlan";
-export const STEP_MS = 12_000;
-export const COUNTDOWN_MS = 3000;
+export { STEP_MS, COUNTDOWN_MS } from "./presencePlan";
 
 function centre(s: Partial<SignalSample>) {
   const points = s.landmarks;
@@ -41,7 +41,7 @@ export class TurnStep {
   reactionMs?: number;
   get holding() { return this.driftSince !== undefined; }
 
-  constructor(private action: Exclude<Action, "close-eyes">, private delay: number,
+  constructor(readonly action: Exclude<Action, "close-eyes">, private delay: number,
     initial: Partial<SignalSample>, start: number | undefined, private nextIsTurn: boolean,
     private returnDelay: number) {
     this.baseline = centre(initial);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
-import { consentText } from "../shared/consent.cjs";
+import { consentSummary, consentText } from "../shared/consent.cjs";
 import vm from "node:vm";
 
 const site = new URL("../site/", import.meta.url);
@@ -219,6 +219,9 @@ test("staging sets light and dark theme colors and uses two columns on desktop",
 
 test("the built browser shell embeds the companion consent and documents the SDK interval", () => {
   assert.ok(read("app.js", staging).includes(JSON.stringify(consentText)));
+  const summary = read("index.html", staging).match(/id="camera-summary">(.+?)<\/ul>/)[1];
+  assert.equal(summary, consentSummary.map(line => `<li>${line}</li>`).join(""));
+  assert.doesNotMatch(read("app.js", staging), /—/);
   for (const text of [read("privacy.html"), readFileSync("PRIVACY.md", "utf8"), readFileSync("README.md", "utf8")]) {
     assert.match(text, /telemetry is off/i);
     assert.match(text, /request[s]? no insights.*45 seconds.*60-second/s);
@@ -228,10 +231,10 @@ test("the built browser shell embeds the companion consent and documents the SDK
 
 test("external destinations, staging footer and accessible hold feedback ship in both builds", () => {
   for (const page of [read("index.html"), read("privacy.html"), read("index.html", staging)]) {
-    assert.doesNotMatch(page, />Private staging</);
-    const links = [...page.matchAll(/<a href="https:\/\/[^"]+"[^>]*>(.*?)<\/a>/g)];
+    assert.doesNotMatch(page, /—|>Private staging</);
+    const links = [...page.matchAll(/<a [^>]*href="https:\/\/[^"]+"[^>]*>(.*?)<\/a>/g)];
     assert.ok(links.length);
-    for (const [, content] of links) assert.match(content, /aria-hidden="true">↗.*class="sr-only"> opens a new site/);
+    for (const [, content] of links) assert.match(content, /aria-hidden="true">↗.*class="sr-only"> goes to [^<]+/);
   }
   const html = read("index.html", staging);
   assert.match(html, /<footer>.*Privacy.*Contact.*<\/footer>/s);

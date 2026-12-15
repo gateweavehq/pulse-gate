@@ -178,9 +178,9 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
   return {
     pending: () => cached.filter(p => p.expiresAt > Date.now()),
     status, watch,
-    async startPresence(id: unknown) {
+    async startPresence(id: unknown, turnsOnly?: unknown) {
       if (!cached.some(p => p.id === id && p.requirePresence)) throw new Error("Unknown proposal");
-      return post("presence/start", { id });
+      return post("presence/start", turnsOnly === true ? { id, turnsOnly } : { id });
     },
     async finishPresence(input: unknown) {
       const { id, nonce, result } = input as { id: string; nonce: string; result: PresenceResult };
