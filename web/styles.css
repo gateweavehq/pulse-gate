@@ -1308,6 +1308,34 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   }
   #approve[data-holding=true][data-ready=true]::before { animation: none; --progress: 360deg; }
 }
+#recipient-check label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+  padding-block: 8px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+#recognise-recipient {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 2px 0;
+  padding: 0;
+  accent-color: var(--accent, #165c38);
+}
+#wrong-recipient {
+  max-width: 100%;
+  padding-inline: 4px;
+  border-color: transparent;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+#recipient-help { margin-top: 8px; font-size: .95rem; }
+#review:has(#recognise-recipient:checked) #recipient-help { visibility: hidden; }
+
 /* Marketing only */
 .marketing { max-width: 1184px; overflow-wrap: anywhere; }
 .mast { justify-content: space-between; }

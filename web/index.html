@@ -46,10 +46,15 @@
         <h2 id="request-title" tabindex="-1">Send €4,900.00 <span>to vendor@gateweave.com</span></h2>
         <strong id="first-payment">First time paying this recipient</strong>
         <div id="review" hidden>
+          <div id="recipient-check" hidden>
+            <label for="recognise-recipient"><input id="recognise-recipient" type="checkbox" autocomplete="off">I recognise this recipient and expected this payment</label>
+            <button id="wrong-recipient" class="quiet" type="button">I don't recognise them</button>
+          </div>
           <p>Four thousand nine hundred euros</p>
           <p><strong>demo-agent</strong> wants to pay the vendor for an outstanding invoice.</p>
           <p><strong>Why PulseGate asks</strong><br>This high-risk payment exceeds the €100 threshold for a live check. This example skips the camera and passkey.</p>
           <p>Approval cannot be undone. Hold for 1.5 seconds with your finger, mouse, Space or Enter, then release.</p>
+          <div id="recipient-help" hidden>Confirm you recognise the recipient to approve.</div>
         </div>
         <div class="actions">
           <button id="review-payment" type="button" aria-controls="review">Review payment</button>
