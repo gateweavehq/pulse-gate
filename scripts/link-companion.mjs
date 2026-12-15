@@ -14,8 +14,17 @@ export function commandArgs(args, platform) {
   return args;
 }
 
+export function commandInvocation(command, args, platform) {
+  // Avoid DEP0190 by passing the fully quoted Windows command without separate arguments.
+  if (platform === "win32") {
+    return { command: [command, ...commandArgs(args, platform)].join(" "), args: [], shell: true };
+  }
+  return { command, args, shell: false };
+}
+
 export function execute(args, platform = process.platform, run = execFileSync) {
-  const output = run("wrangler", commandArgs(args, platform), { shell: platform === "win32", encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const { command, args: argv, shell } = commandInvocation("wrangler", args, platform);
+  const output = run(command, argv, { shell, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   return parseResults(output);
 }
 

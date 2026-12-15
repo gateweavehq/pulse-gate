@@ -16,6 +16,17 @@ const migrations = readdirSync("migrations").sort().map(file => read(join("migra
 const roles = ["proposer", "companion", "executor"];
 const files = ["staging/.dev.vars", ".env", ".local-demo/judge.invite", ...roles.map(name => `.local-demo/${name}.key`)];
 
+function npxArgs(command, args, options) {
+  if (options.shell) {
+    assert.deepEqual(args, []);
+    assert.match(command, /^npx(?: "[^"]*")+$/);
+    return Array.from(command.matchAll(/"([^"]*)"/g), match => match[1]);
+  }
+  assert.equal(command, "npx");
+  assert.equal(options.shell, false);
+  return [...args];
+}
+
 function fixture(t) {
   const root = process.cwd();
   const dir = mkdtempSync(join(tmpdir(), "judge-"));
@@ -31,9 +42,8 @@ function fixture(t) {
   writeFileSync(".env", "SMARTSPECTRA_API_KEY=sdk-secret\nOTHER=keep");
   let migrated = false;
   function run(command, args, options) {
-    assert.equal(command, "npx");
     assert.deepEqual(options.stdio, ["ignore", "pipe", "pipe"]);
-    const argv = args.map(arg => arg.replace(/^"|"$/g, ""));
+    const argv = npxArgs(command, args, options);
     if (argv.includes("--version")) return "4.150.0";
     assert.ok(!argv.includes("--remote") && argv.includes("--local"));
     assert.equal(argv[argv.indexOf("--config") + 1], "staging/wrangler.local.jsonc");
@@ -55,6 +65,18 @@ function fixture(t) {
   t.mock.method(process.stdout, "write", chunk => { stdout += chunk; return true; });
   return { db, enroll, run, output: () => stdout, start: (...args) => { stdout = ""; setup(args, run); return stdout; } };
 }
+
+test("Windows quickstart passes no arguments alongside the shell command", t => {
+  const { run } = fixture(t);
+  const child = t.mock.fn(run);
+  setup([], child, "win32");
+  assert.ok(child.mock.callCount() >= 3);
+  for (const { arguments: [command, args, options] } of child.mock.calls) {
+    assert.equal(options.shell, true);
+    assert.deepEqual(args, []);
+    assert.match(command, /^npx "--yes" "wrangler@4\.150\.0" /);
+  }
+});
 
 test("refuses --remote before launching Wrangler", () => {
   for (const args of [["--remote"], ["--link", "--remote"], ["--remote=true"]]) {
@@ -214,10 +236,10 @@ test("Wrangler failures show the retry command including quoted SQL and hide chi
   for (const step of ["--version", "migrations", "execute", "invalid JSON"]) {
     let retry;
     assert.throws(() => setup([], (command, args, options) => {
-      const argv = args.map(arg => arg.replace(/^"|"$/g, ""));
+      const argv = npxArgs(command, args, options);
       if (!argv.includes(step === "invalid JSON" ? "execute" : step)) return run(command, args, options);
       if (argv.includes("--command")) argv.push(`"${argv.pop()}"`);
-      retry = [command, ...argv].join(" ");
+      retry = ["npx", ...argv].join(" ");
       if (step === "invalid JSON") return "private child output";
       throw Error("private child output");
     }), error => {

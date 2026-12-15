@@ -6,7 +6,7 @@ import { parseEnv } from "node:util";
 import { agentKeyId, keyHash } from "../shared/agent-key.mjs";
 import { agentInsert, generateAgentKey } from "./agent-key.mjs";
 import { generateInvite, inviteInsert } from "./approver-invite.mjs";
-import { commandArgs, linkDevice, parseResults } from "./link-companion.mjs";
+import { commandInvocation, linkDevice, parseResults } from "./link-companion.mjs";
 
 const config = "staging/wrangler.local.jsonc";
 const origin = "http://localhost:8787";
@@ -93,7 +93,7 @@ function provision(query) {
   configureCompanion(keys.companion);
 }
 
-export function setup(argv, run = execFileSync) {
+export function setup(argv, run = execFileSync, platform = process.platform) {
   if (argv.length && (argv.length !== 1 || argv[0] !== "--link")) {
     throw Error("Local only. --remote is forbidden. Usage: node scripts/local-demo.mjs [--link]");
   }
@@ -108,15 +108,16 @@ export function setup(argv, run = execFileSync) {
     if (/^CLOUDFLARE_(API_TOKEN|ACCOUNT_ID|API_KEY)$/i.test(name)) delete env[name];
   }
   function wrangler(args, message) {
-    const command = ["--yes", "wrangler@4.150.0", ...args];
+    const npxArgs = ["--yes", "wrangler@4.150.0", ...args];
     try {
-      const output = run("npx", commandArgs(command, process.platform), {
-        env, shell: process.platform === "win32", encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      const { command, args: argv, shell } = commandInvocation("npx", npxArgs, platform);
+      const output = run(command, argv, {
+        env, shell, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
       });
       if (args.includes("--json")) return parseResults(output);
     } catch {
       // Only show our fixed arguments and generated SQL, never child output or errors.
-      const retry = command.map(arg => /\s/.test(arg) ? `"${arg}"` : arg).join(" ");
+      const retry = npxArgs.map(arg => /\s/.test(arg) ? `"${arg}"` : arg).join(" ");
       throw Error(`${message} Retry by hand:\nnpx ${retry}`);
     }
   }
