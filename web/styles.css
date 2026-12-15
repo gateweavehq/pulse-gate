@@ -1314,6 +1314,17 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   border-radius: 50%;
   box-shadow: 0 0 0 2px black;
 }
+.approve-app #live-oval.ready { border-color: #44eb89; }
+.approve-app #live-status { font-size: 1.25rem; font-weight: 650; }
+.approve-app #live-warning {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 8px;
+  color: white;
+  background: #000c;
+  text-align: center;
+  font-size: 1.15rem;
+}
 .approve-app #live-arrow {
   position: absolute;
   inset: 0;

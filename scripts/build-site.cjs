@@ -39,6 +39,12 @@ for (const file of ["index.html", "beta.html", "beta.js", "privacy.html", "404.h
 fs.copyFileSync(path.join(root, "logo-wordmark.svg"), path.join(site, "logo-wordmark.svg"));
 fs.cpSync(path.join(root, "staging/assets"), staging, { recursive: true });
 
+const vision = path.join(root, "node_modules/@mediapipe/tasks-vision");
+for (const file of ["vision_bundle.mjs", "wasm/vision_wasm_internal.js", "wasm/vision_wasm_internal.wasm",
+  "wasm/vision_wasm_nosimd_internal.js", "wasm/vision_wasm_nosimd_internal.wasm"]) {
+  fs.copyFileSync(path.join(vision, file), path.join(staging, "vision", path.basename(file)));
+}
+
 // Bundle the same consent copy into the existing offline shell script.
 const { consentSummary, consentText } = require("../shared/consent.cjs");
 const page = path.join(staging, "index.html");

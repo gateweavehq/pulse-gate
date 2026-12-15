@@ -1,7 +1,7 @@
 import { median, TurnStep } from "./steps.mjs";
 
-export function failure(reason, frames = 0, faceCoverage = 0) {
-  return { pass: false, reason, steps: [], liveSignal: false, faceCoverage, frames };
+export function failure(reason, frames = 0, stats = { faceCoverage: 0, covered: 0, total: 0, perSec: [] }) {
+  return { pass: false, reason, steps: [], liveSignal: false, ...stats, frames };
 }
 
 // Match TurnStep's horizontal coordinate for both pixel and normalized landmarks.
@@ -68,26 +68,35 @@ export function collector({ plan, cues, duration }, origin) {
       const [cue] = cues;
       const [action] = plan;
       const samples = [];
-      let outside = 0, visible = 0;
+      const bins = new Set();
+      const coveredBins = new Set();
+      const perSec = Array(Math.ceil(frames / 30)).fill(0);
       for (let i = 0; i < frames; i++) {
         const sample = faces.get(i);
-        if (sample) samples.push(sample);
+        if (sample) {
+          samples.push(sample);
+          perSec[Math.floor(i / 30)]++;
+        }
         const ms = (i * 1000) / 30;
         if (ms >= cue.first && ms < cue.end) continue;
-        outside++;
-        if (sample) visible++;
+        // Remove the turn interval before binning the remaining timeline.
+        const bin = Math.floor((ms < cue.first ? ms : ms - (cue.end - cue.first)) / 250);
+        bins.add(bin);
+        if (sample) coveredBins.add(bin);
       }
-      const faceCoverage = outside ? visible / outside : 0;
-      if ((frames * 1000) / 30 < duration - 500) return failure("too_short", frames, faceCoverage);
+      const total = bins.size, covered = coveredBins.size;
+      const faceCoverage = total ? covered / total : 0;
+      const stats = { faceCoverage, covered, total, perSec };
+      if ((frames * 1000) / 30 < duration - 500) return failure("too_short", frames, stats);
       if (plan.length !== 1 || !["turn-left", "turn-right"].includes(action)) {
-        return failure("processing_error", frames, faceCoverage);
+        return failure("processing_error", frames, stats);
       }
       const reactionMs = detect(action, cue, samples) ?? null;
       const steps = [{ action, detected: reactionMs !== null, reactionMs }];
-      const reason = faceCoverage < 0.6 ? "no_face"
+      const reason = faceCoverage < 0.7 ? "no_face"
         : reactionMs === null ? "step_missed:" + action
         : !liveSignal ? "no_live_signal" : null;
-      return { pass: reason === null, reason, steps, liveSignal, faceCoverage, frames };
+      return { pass: reason === null, reason, steps, liveSignal, ...stats, frames };
     },
   };
 }

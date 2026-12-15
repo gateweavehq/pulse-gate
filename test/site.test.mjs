@@ -12,7 +12,9 @@ execFileSync(process.execPath, ["scripts/build-site.cjs"], { cwd: new URL("../",
 
 for (const [host, output, required] of [
   ["marketing", site, ["example.js", "logo-wordmark.svg", "fonts/inter-LICENSE.txt", "fonts/plus-jakarta-sans-LICENSE.txt"]],
-  ["staging", staging, ["app.js", "sw.js", "staging/sw.js", "fonts/dm-sans.woff2",
+  ["staging", staging, ["app.js", "vision/vision_bundle.mjs", "vision/blaze_face_short_range.tflite",
+    "vision/vision_wasm_internal.js", "vision/vision_wasm_internal.wasm",
+    "vision/vision_wasm_nosimd_internal.js", "vision/vision_wasm_nosimd_internal.wasm", "sw.js", "staging/sw.js", "fonts/dm-sans.woff2",
     "fonts/fraunces.woff2", "fonts/dm-sans-LICENSE.txt", "fonts/fraunces-LICENSE.txt"]],
 ]) {
   test(host + " root page and its assets are present in the deployment", () => {
@@ -41,7 +43,7 @@ for (const [host, output, required] of [
 
 test("each matching path serves a single copy of each expected header", () => {
   const base = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-  const paths = [[site, "/"], [site, "/privacy"], [staging, "/"], [staging, "/styles.css"], [staging, "/app.js"],
+  const paths = [[site, "/"], [site, "/privacy"], [staging, "/"], [staging, "/vision/vision_bundle.mjs"], [staging, "/styles.css"], [staging, "/app.js"],
     [staging, "/sw.js"], [staging, "/staging/sw.js"]];
   for (const [output, path] of paths) {
     const headers = {};
@@ -62,7 +64,8 @@ test("each matching path serves a single copy of each expected header", () => {
       }
     }
     assert.deepEqual(headers, {
-      "content-security-policy": [base + (output === staging ? "; worker-src 'self'; manifest-src 'self'" : "")],
+      "content-security-policy": [(output === staging && path === "/"
+        ? base.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'") : base) + (output === staging ? "; worker-src 'self'; manifest-src 'self'" : "")],
       "permissions-policy": [`camera=${output === staging ? "(self)" : "()"}, microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)`],
       "referrer-policy": ["no-referrer"],
       "x-content-type-options": ["nosniff"],

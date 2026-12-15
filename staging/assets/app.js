@@ -421,6 +421,8 @@ function syncLive(state) {
 }
 
 function stopCapture(attempt) {
+  attempt.closeGuide?.();
+  attempt.closeGuide = null;
   for (const timer of attempt.timers) clearTimeout(timer);
   if (attempt.recorder?.state === "recording") attempt.recorder.stop();
   attempt.stream?.getTracks().forEach(track => track.stop());
@@ -471,6 +473,127 @@ function speakLive(text, volume = 1) {
   }
 }
 
+function judgeFraming(box, frame, luminance) {
+  if (!box) return "Put your face in the oval";
+  if (box.width < frame.width * 0.3) return "Move closer";
+  if (box.width > frame.width * 0.7) return "Move back a little";
+  const dx = (box.originX + box.width / 2 - frame.width / 2) / frame.width;
+  const dy = (box.originY + box.height / 2 - frame.height / 2) / frame.height;
+  if (Math.hypot(dx, dy) > 0.15) return "Center your face";
+  if (luminance.frame - luminance.face >= 60) return "Turn away from bright light behind you";
+  if (luminance.face < 60) return "Find more light";
+  return null;
+}
+
+function measureLight(ctx, video, box) {
+  const mean = (x, y, width, height) => {
+    ctx.drawImage(video, x, y, width, height, 0, 0, 32, 32);
+    const pixels = ctx.getImageData(0, 0, 32, 32).data;
+    let sum = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      sum += 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+    }
+    return sum / 1024;
+  };
+  return {
+    frame: mean(0, 0, video.videoWidth, video.videoHeight),
+    face: mean(box.originX, box.originY, box.width, box.height),
+  };
+}
+
+async function loadFaceDetector() {
+  const { FaceDetector, FilesetResolver } = await import("/vision/vision_bundle.mjs");
+  return FaceDetector.createFromOptions(await FilesetResolver.forVisionTasks("/vision"), {
+    baseOptions: { modelAssetPath: "/vision/blaze_face_short_range.tflite" },
+    runningMode: "VIDEO",
+  });
+}
+
+function guidePreview(attempt, video, start) {
+  const status = byId("live-status");
+  const oval = byId("live-oval");
+  const record = byId("live-record");
+  const warning = byId("live-warning");
+  let detector, animation, timeout;
+  let closed = false;
+  function close() {
+    closed = true;
+    if (timeout !== undefined) clearTimeout(timeout);
+    if (animation !== undefined) cancelAnimationFrame(animation);
+    try { detector?.close(); } catch {}
+    detector = null;
+  }
+  attempt.closeGuide = close;
+  function fallback() {
+    if (closed) return;
+    close();
+    if (attempt.started) return;
+    attempt.checks = undefined;
+    status.textContent = "Center your face in the oval";
+    oval.className = "";
+    record.disabled = false;
+    record.focus();
+  }
+  oval.className = "";
+  warning.hidden = true;
+  record.disabled = true;
+  status.textContent = "Loading face guide…";
+  if (!window.WebAssembly) return fallback();
+  timeout = setTimeout(fallback, 12000);
+  loadFaceDetector().then(loaded => {
+    if (closed) return loaded.close();
+    detector = loaded;
+    attempt.checks = attempt.found = 0;
+    clearTimeout(timeout);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 32;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    let last = -Infinity, previous, since, spoken, missing;
+    function check(now) {
+      if (closed) return;
+      animation = requestAnimationFrame(check);
+      if (attempt.started && !attempt.recording) return;
+      if (now - last < (attempt.recording ? 250 : 80)) return;
+      try {
+        const { detections } = detector.detectForVideo(video, now);
+        if (attempt.recording) {
+          attempt.checks++;
+          if (detections.length) attempt.found++;
+          const { first, end } = attempt.recording.cue;
+          const ms = now - attempt.recording.start;
+          if (detections.length || (ms >= first && ms < end)) missing = undefined;
+          else missing ??= now;
+          warning.hidden = missing === undefined || now - missing <= 1000;
+          return;
+        }
+        const box = detections.length === 1 && detections[0].boundingBox;
+        const frame = { width: video.videoWidth, height: video.videoHeight };
+        const hint = judgeFraming(box, frame, box && measureLight(ctx, video, box));
+        if (hint !== previous || now - last > 500) {
+          previous = hint;
+          since = now;
+          spoken = false;
+          status.textContent = hint ?? "Hold still";
+          oval.className = hint ? "" : "ready";
+        }
+        const elapsed = now - since;
+        record.disabled = !!hint || elapsed < 1000;
+        if (hint && !spoken && elapsed >= 2000) {
+          speakLive(hint);
+          spoken = true;
+        }
+        if (!hint && elapsed >= 1500) start();
+      } catch {
+        warning.hidden = true;
+        fallback();
+      } finally {
+        last = now;
+      }
+    }
+    animation = requestAnimationFrame(check);
+  }).catch(fallback);
+}
+
 function recordLive(attempt, schedule, mimeType) {
   const { plan, cues, duration } = schedule;
   const status = byId("live-status");
@@ -482,6 +605,7 @@ function recordLive(attempt, schedule, mimeType) {
     recorder.onerror = reject;
     recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType.split(";")[0] }));
     recorder.start();
+    if (attempt.checks !== undefined) attempt.recording = { start: performance.now(), cue: cues[0] };
     const clock = attempt.audio.currentTime;
     const at = (ms, fn) => attempt.timers.push(setTimeout(fn, ms));
     const arrow = byId("live-arrow");
@@ -503,6 +627,7 @@ function recordLive(attempt, schedule, mimeType) {
       announce(left ? "Get ready to turn left" : "Get ready to turn right");
     });
     at(first, () => {
+      byId("live-warning").hidden = true;
       arrow.className = left ? "active" : "right active";
       hold.style.animationDuration = (second - first) + "ms";
       hold.hidden = false;
@@ -557,18 +682,23 @@ async function startLive() {
     video.srcObject = attempt.stream;
     await video.play();
     signal.throwIfAborted();
-    status.textContent = "Center your face in the oval";
     byId("live-oval").hidden = false;
     const record = byId("live-record");
     record.hidden = false;
-    record.focus();
     await new Promise(resolve => {
-      record.onclick = resolve;
+      record.onclick = () => {
+        if (record.disabled || attempt.started) return;
+        attempt.started = true;
+        try { window.speechSynthesis?.cancel(); } catch {}
+        resolve();
+      };
+      guidePreview(attempt, video, record.onclick);
       signal.addEventListener("abort", resolve, { once: true });
     });
     signal.throwIfAborted();
     record.hidden = true;
-    byId("live-oval").hidden = true;
+    byId("live-oval").hidden = attempt.checks === undefined;
+    byId("live-oval").className = "";
     status.textContent = "Getting ready…";
     status.focus();
     await attempt.audio.resume();
@@ -588,6 +718,7 @@ async function startLive() {
     message = "The check could not finish. Try again.";
     const upload = () => fetch("/api/live/submit?nonce=" + encodeURIComponent(schedule.nonce), {
       method: "POST", body: clip, signal,
+      headers: attempt.checks ? { "X-Client-Face": (attempt.found / attempt.checks).toFixed(1) } : {},
     });
     let response = await upload();
     if (response.status === 503 && response.headers.get("Retry-After") === "1") {
@@ -603,7 +734,7 @@ async function startLive() {
       message = "Live check passed. Use your passkey to approve.";
       await pollReview();
     } else if (response.status === 429) message = "Too many checks. Wait two minutes before trying again.";
-    else if (result.reason === "no_face") message = "We lost your face. Hold the phone at arm's length with your face in the oval.";
+    else if (result.reason === "no_face") message = "We lost your face. Keep the phone steady at arm's length with your face in the oval, in even light.";
     else if (result.reason === "no_live_signal") message = "We couldn't read a live signal. Face a window or a lamp and hold still before and after the turn.";
     else if (result.reason?.startsWith("step_missed:")) message = "We didn't see the whole turn. Turn when you hear 'turn now', hold until 'look back', then face the camera.";
     else if (result.reason === "too_short") message = "The video was too short. Keep this page open during the check.";

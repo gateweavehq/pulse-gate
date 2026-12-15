@@ -15,7 +15,7 @@ const schedule = {
 
 function landmarksFor(i, timestamp, mode) {
   // 240 frames outside the turn and return window at 30 fps.
-  const missing = { boundary: 96, no_face: 120, gap: 24 }[mode] ?? 0;
+  const missing = { boundary: 68, no_face: 120, gap: 24 }[mode] ?? 0;
   if (i < missing || (mode === "gap" && i >= 217 && i < 267)) return [];
   if (typeof mode === "number" && i >= 180 && i < 216) return [];
   const onset = typeof mode === "number" ? mode : mode === "early" ? 33 : 400;
@@ -45,6 +45,10 @@ async function setup(t, mode, options = {}) {
       useCustomInput() {}
       start() {}
       sendFrame(i, width, height, stride, format, timestamp) {
+        if (Buffer.isBuffer(i)) {
+          options.onFrame(i);
+          i = i.readUInt16LE();
+        }
         if (mode === "processing_error") this.emit("error", 5, "private diagnostics");
         const landmarks = landmarksFor(i, timestamp, mode);
         this.emit("metrics", {
@@ -121,14 +125,14 @@ for (const mode of [
     const pass = ["pass", "boundary", "breathing"].includes(mode);
     assert.equal(result.reason, pass ? null : mode === "early" ? "step_missed:turn-left" : mode);
     assert.equal(result.pass, pass);
-    assert.deepEqual(Object.keys(result).sort(), ["faceCoverage", "frames", "liveSignal", "pass", "reason", "steps"]);
+    assert.deepEqual(Object.keys(result).sort(), ["covered", "faceCoverage", "frames", "liveSignal", "pass", "perSec", "reason", "steps", "total"]);
     for (const step of result.steps) assert.deepEqual(Object.keys(step).sort(), ["action", "detected", "reactionMs"]);
     if (pass)
       assert.deepEqual(
         result.steps.map((s) => s.reactionMs),
         [400],
       );
-    if (mode === "boundary") assert.equal(result.faceCoverage, 0.6);
+    if (mode === "boundary") assert.equal(result.faceCoverage, 23 / 32);
     if (mp4) {
       assert.match(ctx.file(), /^\/dev\/shm\//);
       assert.ok(!existsSync(ctx.file()));
@@ -165,7 +169,7 @@ test("browser turn needs no eye landmarks or blink evidence with glasses", async
 test("browser ignores lost landmarks during the hold and return", async t => {
   const ctx = await setup(t, "gap");
   const result = await (await ctx.post()).json();
-  assert.equal(result.faceCoverage, 0.9);
+  assert.equal(result.faceCoverage, 29 / 32);
   assert.equal(result.frames, 375);
   assert.equal(result.pass, true);
 });
@@ -273,7 +277,7 @@ for (const mode of ["decode", "stop", "destroy"]) {
     assert.equal((await response.json()).reason, "processing_error");
     assert.equal(response.headers.get("X-Live-Timeout"), "1");
     assert.equal(ctx.decoderSignal().aborted, true);
-    assert.equal(ctx.destroyed(), 1);
+    assert.equal(ctx.destroyed(), mode === "decode" ? 0 : 1);
     if (mode === "destroy") assert.equal(await exited.promise, 1);
     ctx.unblock();
     await new Promise(resolve => setImmediate(resolve));
@@ -321,5 +325,55 @@ test("container abort kills the ffmpeg process during decode", { timeout: 3000 }
   timers.get(75000)();
   assert.equal((await pending).status, 503);
   assert.equal(await killed, "SIGKILL");
-  assert.equal(ctx.destroyed(), 1);
+  assert.equal(ctx.destroyed(), 0);
 });
+
+for (const [name, skip, covered, reason] of [
+  ["alternate SDK frames", i => i % 2, 40, null],
+  ["40% missing bins", i => i < 120, 24, "no_face"],
+  ["70% coverage", i => i < 90, 28, null],
+  ["turn gap", i => i >= 217 && i < 267, 40, null],
+]) {
+  test("time coverage with " + name, () => {
+    const check = collector({ ...schedule, duration: 14500 }, 0);
+    for (let i = 0; i < 435; i++) {
+      if (skip(i)) continue;
+      check.add({
+        cardio: { pulseRate: [{ value: 77, stable: true }] },
+        face: { landmarks: landmarksFor(i, Math.round(i * 1e6 / 30), "pass") },
+      });
+    }
+    const result = check.result(435);
+    assert.equal(result.reason, reason);
+    assert.equal(result.pass, !reason);
+    assert.equal(result.covered, covered);
+    assert.equal(result.total, 40);
+    assert.equal(result.faceCoverage, covered / 40);
+    if (name === "alternate SDK frames") assert.deepEqual(result.perSec, [...Array(14).fill(15), 8]);
+  });
+}
+
+for (const mode of ["pass", "processing_error", "decode_error"]) {
+  test("decode finishes before sendFrame and buffers are wiped on " + mode, async t => {
+    const frames = [];
+    let finished = false;
+    let firstSend;
+    const ctx = await setup(t, mode, {
+      async *decoder() {
+        for (let i = 0; i < 375; i++) {
+          const frame = Buffer.alloc(2);
+          frame.writeUInt16LE(i);
+          frames.push(frame);
+          yield frame;
+          if (mode === "decode_error" && i === 10) throw new Error("decode");
+        }
+        finished = true;
+      },
+      onFrame() { firstSend ??= finished; },
+    });
+    const result = await (await ctx.post()).json();
+    assert.equal(firstSend, mode === "decode_error" ? undefined : true);
+    assert.equal(result.pass, mode === "pass");
+    assert.ok(frames.length && frames.every(frame => frame.readUInt16LE() === 0));
+  });
+}

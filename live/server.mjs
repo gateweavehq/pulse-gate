@@ -47,8 +47,9 @@ export async function* decode(bytes, file, signal) {
   });
   child.stdin.on("error", () => {}); // Early decoder exit is checked below.
   child.stdin.end(file ? undefined : bytes);
+  let frame;
   try {
-    let frame = Buffer.allocUnsafe(frameSize);
+    frame = Buffer.allocUnsafe(frameSize);
     let offset = 0;
     for await (const chunk of child.stdout) {
       let pos = 0;
@@ -65,6 +66,7 @@ export async function* decode(bytes, file, signal) {
     }
     if ((await closed) !== 0 || offset) throw new Error("decode");
   } finally {
+    frame?.fill(0);
     child.kill("SIGKILL");
     await closed;
   }
@@ -152,8 +154,12 @@ export function liveServer({
       job.signal.addEventListener("abort", () => reject(job.signal.reason), { once: true });
     });
     let file;
+    // One active job, capped by ffmpeg at 690 RGB frames (607 MiB).
+    const frames = [];
     let destruction;
     function reset() {
+      for (const frame of frames) if (Buffer.isBuffer(frame)) frame.fill(0);
+      frames.length = 0;
       // A deadline can interrupt stopAsync or an already pending destroy.
       return destruction ??= Promise.resolve().then(() => job.sdk?.destroy());
     }
@@ -179,9 +185,14 @@ export function liveServer({
         job.signal.throwIfAborted();
       }
       try {
+        for await (const frame of decoder(bytes, file, job.signal)) {
+          frames.push(frame);
+          job.signal.throwIfAborted();
+        }
+        job.signal.throwIfAborted();
         const result = await analyze(
           schedule,
-          decoder(bytes, file, job.signal),
+          frames,
           sdkModule ?? createRequire(import.meta.url)("@smartspectra/node-sdk"),
           drain,
           job,

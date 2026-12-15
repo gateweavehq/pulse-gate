@@ -249,8 +249,26 @@ confirmation. No live keys, test cards only, amount bound in action hash.
 
 ## Optional browser live check
 
-After consent, the camera opens a mirrored preview with an oval. Start requests
-a nonce and begins recording. The Worker uses the first 32 random UUID bits
+After consent, the camera opens a mirrored preview with an oval. The staging
+site serves MediaPipe Tasks Vision, its WebAssembly loaders and BlazeFace
+short-range model locally. The guide checks about 12 times a second for
+one face spanning 30% to 70% of the frame width. Its center must be within
+0.15 of the oval center in normalized frame coordinates. The guide samples
+the face and full frame at 32 by 32 pixels. A frame at least 60 points
+brighter than the face suggests backlight. Otherwise a mean face luminance
+below 60 on a 0 to 255 scale suggests low light.
+
+The guide speaks a hint once after two unchanged seconds. Good framing
+turns the oval green, enables Start after one second and starts the check
+after 1.5 continuous seconds. Missing WebAssembly, a load failure or a
+12-second load timeout leaves a manual Start button. Either start requests
+a nonce and begins recording. During recording, about four checks a second
+contribute to a local count. More than one second without a face outside
+the turn and return window triggers a silent reminder. Only the one-decimal
+share of checks with a face accompanies the clip in the `X-Client-Face`
+header. This untrusted value has no effect on the verdict.
+
+The Worker uses the first 32 random UUID bits
 to choose one left or right turn. After a two-second countdown the voice
 says “Look at the camera”. Separate UUID bits vary the steady interval
 from 4.5 to 5 seconds. Two seconds before the first tone, a dim arrow
@@ -264,7 +282,14 @@ seconds, for a total of 15.5 to 16 seconds.
 
 D1 binds this timeline to the proposal, digest and account. The Worker spends
 the nonce before forwarding a bounded clip to a single-session SmartSpectra
-process. The container checks for anticipation before the first tone.
+process. The container finishes ffmpeg decoding before starting the SDK
+so they do not compete for CPU. At most 690 RGB frames occupy about
+607 MiB for the single active job, well within 12 GiB on standard-4.
+Process memory avoids relying on the capacity of the shared tmpfs mount.
+The server paces frames at 30 fps with increasing timestamps and clears
+the frame buffers on success, failure or timeout.
+
+The container checks for anticipation before the first tone.
 A shift of 5% of frame width toward the requested side from the initial
 position fails. The median horizontal face position in the last 500 ms
 before the tone sets the baseline. Drift at the tone can reach 4% of
@@ -274,13 +299,17 @@ within two seconds of that tone. The detector uses the last visible
 hold position at the second tone. An early return during a landmark gap
 around that tone can go unseen.
 
-At least 60% of frames outside the turn and return window must show a
-face. For a browser pass, `attention: "ok"` rests only on the timed turn
+The server removes the time from the first tone through the return window
+and groups the remaining timeline into 250 ms bins. At least 70% of bins
+must contain a landmark sample. A gap during the turn still matters for
+turn detection. For a browser pass, `attention: "ok"` rests only on the timed turn
 and return and a live presence signal from a stable pulse or breathing
 sample. There is no eyes step or blink assessment.
 
-The Worker logs the final verdict reason, rounded coverage, frame count and
-device class. A container pass that fails acceptance logs `not_accepted`. A current pass enters the hashed presence and passkey transaction as
+The Worker logs the final verdict reason, rounded time coverage, frame count,
+device class, covered and total bins (`bins`), landmark frame counts for
+each second including the turn (`perSec`, 0 to 30), and the local share
+(`clientFace` or `na`). A container pass that fails acceptance logs `not_accepted`. A current pass enters the hashed presence and passkey transaction as
 `smartspectra-server`. Receipts carry the one turn or all three step names
 for an older accepted result. A single turn offers less replay resistance
 than three steps. The browser knows the timeline and can fabricate footage.

@@ -2344,7 +2344,7 @@ test("browser cues guard and prime speech, show the arrow and give specific retr
     "Turn now and hold",
     "Look back at the camera", "Hold still"]) assert.ok(js.includes(text));
   for (const [reason, message] of [
-    ["no_face", "We lost your face. Hold the phone at arm's length with your face in the oval."],
+    ["no_face", "We lost your face. Keep the phone steady at arm's length with your face in the oval, in even light."],
     ["step_missed:", "We didn't see the whole turn. Turn when you hear 'turn now', hold until 'look back', then face the camera."],
     ["no_live_signal", "We couldn't read a live signal. Face a window or a lamp and hold still before and after the turn."],
     ["too_short", "The video was too short. Keep this page open during the check."],
@@ -2430,6 +2430,7 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
     assert.equal(starts, i - 1);
     assert.equal(node("live-status").textContent, "Center your face in the oval");
     assert.equal(node("live-record").hidden, false);
+    assert.equal(node("live-record").disabled, false);
     node("live-record").onclick();
     await flush();
     assert.deepEqual(tones.splice(0), cues.flatMap(c => [c.first / 1000, c.second / 1000]));
@@ -2475,4 +2476,144 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
     assert.equal(node("live-copy").hidden, i === 3);
   }
   assert.equal(node("live-option").hidden, true);
+});
+
+test("judgeFraming names one problem at a time at the size, position and lighting limits", async () => {
+  const { context } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const frame = { width: 100, height: 200 };
+  const judge = (width, dx = 0, dy = 0, face = 100, background = 100) =>
+    context.judgeFraming({ width, height: 80, originX: 50 - width / 2 + dx, originY: 60 + dy },
+      frame, { face, frame: background });
+  assert.equal(context.judgeFraming(null, frame), "Put your face in the oval");
+  assert.equal(judge(29), "Move closer");
+  assert.equal(judge(30), null);
+  assert.equal(judge(70), null);
+  assert.equal(judge(71), "Move back a little");
+  assert.equal(judge(40, 15), null);
+  assert.equal(judge(40, -16), "Center your face");
+  assert.equal(judge(40, 0, 30), null);
+  assert.equal(judge(40, 0, 31), "Center your face");
+  assert.equal(judge(40, 0, 0, 59), "Find more light");
+  assert.equal(judge(40, 0, 0, 60, 119), null);
+  assert.equal(judge(40, 0, 0, 60, 120), "Turn away from bright light behind you");
+});
+
+async function guidedPage(unavailable = false) {
+  const { context, node } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const spoken = [], requests = [], timers = new Map();
+  let next, now = 0, detections, closed = 0;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const face = { boundingBox: { width: 50, height: 50, originX: 25, originY: 25 } };
+  const tick = async (ms, count = 1) => {
+    detections = Array(count).fill(face);
+    now = ms;
+    next(ms);
+    await flush();
+  };
+  Object.assign(node("live-preview"), { play: async () => {}, videoWidth: 100, videoHeight: 100 });
+  Object.assign(context.window, {
+    WebAssembly, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
+    speechSynthesis: { speak: cue => spoken.push(cue.text), cancel() {} },
+  });
+  context.navigator.mediaDevices = { getUserMedia: async () => ({ getTracks: () => [] }) };
+  context.document.createElement = () => ({ getContext: () => ({
+    drawImage() {}, getImageData: () => ({ data: new Uint8Array(4096).fill(110) }),
+  }) });
+  Object.assign(context, {
+    AbortController, Blob, performance: { now: () => now },
+    requestAnimationFrame(fn) { next = fn; return 1; },
+    cancelAnimationFrame() { next = null; },
+    setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
+    clearTimeout(ms) { timers.delete(ms); },
+    async loadFaceDetector() {
+      if (unavailable) throw new Error("offline");
+      return { detectForVideo: () => ({ detections }), close() { closed++; } };
+    },
+    MediaRecorder: class {
+      static isTypeSupported() { return true; }
+      start() { this.state = "recording"; }
+      stop() { this.state = "inactive"; this.ondataavailable({ data: "original clip" }); this.onstop(); }
+    },
+    AudioContext: class {
+      currentTime = 0;
+      async resume() {}
+      close() {}
+      createGain() { return { gain: {}, connect() {} }; }
+      createOscillator() { return { connect() {}, start() {}, stop() {} }; }
+    },
+    async fetch(url, init) {
+      requests.push({ url, init });
+      if (url === "/api/live/start") return Response.json({
+        nonce: "guide", plan: ["turn-left"], duration: 16000,
+        cues: [{ start: 2000, prepare: 5000, first: 7000, second: 9500, end: 11500 }],
+      });
+      return Response.json({ pass: false, reason: "no_face" });
+    },
+  });
+  const done = node("live-start").onclick();
+  await flush();
+  return { node, spoken, requests, tick, flush, button: node("live-record"), async finish() {
+    timers.get(16000)();
+    await done;
+    assert.equal(closed, unavailable ? 0 : 1);
+  } };
+}
+
+test("face guide waits for good framing and speaks a stable hint only after two seconds", async () => {
+  const { node, tick, requests, spoken, button, finish } = await guidedPage();
+  for (let t = 0; t < 2000; t += 100) await tick(t, 2);
+  assert.equal(node("live-status").textContent, "Put your face in the oval");
+  assert.deepEqual(spoken, ["Ready"]);
+  assert.ok(button.disabled);
+  button.onclick();
+  await tick(2000, 0);
+  assert.deepEqual(spoken, ["Ready", "Put your face in the oval"]);
+  assert.equal(requests.length, 0);
+  for (let t = 2100; t <= 3100; t += 100) await tick(t);
+  assert.equal(button.disabled, false);
+  await tick(3200, 0);
+  assert.equal(button.disabled, true);
+  for (let t = 3300; t < 4300; t += 100) await tick(t);
+  assert.ok(button.disabled);
+  await tick(4300);
+  assert.equal(button.disabled, false);
+  assert.equal(node("live-oval").className, "ready");
+  button.onclick();
+  await tick(4400);
+  assert.equal(requests.length, 1);
+  await finish();
+});
+
+test("face guide auto-starts at 1.5 seconds and sends only the original clip and one-decimal clientFace", async () => {
+  const { node, tick, requests, spoken, finish } = await guidedPage();
+  for (let t = 0; t < 1500; t += 100) await tick(t);
+  assert.equal(requests.length, 0);
+  await tick(1500);
+  assert.equal(requests.length, 1);
+  await tick(1800);
+  await tick(2100, 0);
+  await tick(3100, 0);
+  assert.ok(node("live-warning").hidden);
+  await tick(3400, 0);
+  assert.equal(node("live-warning").hidden, false);
+  await tick(8500, 0);
+  await tick(10500, 0);
+  assert.ok(node("live-warning").hidden);
+  assert.deepEqual(spoken, ["Ready"]);
+  await finish();
+  assert.deepEqual(requests.map(r => r.url), ["/api/live/start", "/api/live/submit?nonce=guide"]);
+  assert.deepEqual(Object.keys(JSON.parse(requests[0].init.body)), ["id"]);
+  const upload = requests[1].init;
+  assert.equal(await upload.body.text(), "original clip");
+  assert.deepEqual({ ...upload.headers }, { "X-Client-Face": "0.2" });
+});
+
+test("face guide falls back to manual Start on detector load failure", async () => {
+  const { button, requests, flush, finish } = await guidedPage(true);
+  assert.equal(requests.length, 0);
+  assert.equal(button.disabled, false);
+  button.onclick();
+  await flush();
+  await finish();
+  assert.deepEqual(Object.keys(requests[1].init.headers), []);
 });

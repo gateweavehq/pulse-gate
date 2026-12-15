@@ -102,10 +102,11 @@ async function setup(t, beforeApprovers) {
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
   async function request(route, { method = "POST", body = {}, raw, contentType = "application/json", key = env.STAGING_ACCESS_KEY,
-    cookie, ip, userAgent, headerOrigin = origin, urlOrigin = origin } = {}) {
+    cookie, ip, userAgent, clientFace, headerOrigin = origin, urlOrigin = origin } = {}) {
     const path = route.startsWith("/") ? route : api + route;
     const headers = { Origin: headerOrigin, "Content-Type": contentType };
     if (headerOrigin === null) delete headers.Origin;
+    if (clientFace) headers["X-Client-Face"] = clientFace;
     if (userAgent) headers["User-Agent"] = userAgent;
     if (ip) headers["CF-Connecting-IP"] = ip;
     if (cookie) headers.Cookie = cookie;
@@ -2856,11 +2857,12 @@ test("browser verdict log has only a safe reason, rounded coverage, frame count 
     ["Android 16", "android", "step_missed:turn-right", "step_missed:turn-right"],
     ["Other 123", "desktop", "id=123 nonce=secret", "processing_error"],
   ]) {
-    enable(false, () => Response.json({ pass: !reason, reason, faceCoverage: 0.863, frames: 375, pulse: 79 }));
+    enable(false, () => Response.json({ pass: !reason, reason, faceCoverage: 0.863, frames: 375, pulse: 79,
+      covered: 28, total: 32, perSec: [30,29,21,25,25,17,0,1,0,2,29,30,15] }));
     const { nonce } = await ok(await start());
-    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", userAgent }));
+    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", userAgent, clientFace: "0.8" }));
     assert.deepEqual(log.mock.calls.at(-1).arguments, [
-      `live_check verdict reason=${expected} coverage=0.9 frames=375 ua=${ua}`,
+      `live_check verdict reason=${expected} coverage=0.9 frames=375 ua=${ua} bins=28/32 perSec=30,29,21,25,25,17,0,1,0,2,29,30,15 clientFace=0.8`,
     ]);
   }
   assert.equal(log.mock.callCount(), 3);
@@ -2876,14 +2878,14 @@ test("browser logs only after acceptance and reports not_accepted on a lost race
   const verdict = () => Response.json({ pass: true, faceCoverage: 1, frames: 480 });
   enable(true, verdict);
   assert.equal((await submit((await ok(await start())).nonce)).status, 200);
-  assert.deepEqual(events, [["live_check verdict reason=pass coverage=1.0 frames=480 ua=desktop", 1]]);
+  assert.deepEqual(events, [["live_check verdict reason=pass coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na", 1]]);
   const { nonce } = await ok(await start());
   enable(true, () => {
     sql.prepare("DELETE FROM staging_presence WHERE id = ?").run(nonce);
     return verdict();
   });
   assert.equal((await submit(nonce)).status, 409);
-  assert.deepEqual(events.slice(1), [["live_check verdict reason=not_accepted coverage=1.0 frames=480 ua=desktop", 1]]);
+  assert.deepEqual(events.slice(1), [["live_check verdict reason=not_accepted coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na", 1]]);
 });
 
 test("browser legacy three-step server row still binds its receipt claim", async t => {
@@ -3076,4 +3078,20 @@ test("browser live busy response cannot refund a newer limit window", async t =>
   const { nonce } = await ok(await start());
   assert.equal((await submit(nonce)).status, 503);
   assert.equal(sql.prepare("SELECT attempts FROM live_limits").get().attempts, 2);
+});
+
+test("browser verdict rejects extra fields and invalid counts", async t => {
+  const { start, enable, request, cookie } = await liveAccount(t);
+  const log = t.mock.method(console, "log", () => {});
+  enable(false, () => Response.json({
+    pass: false, reason: "no_face", faceCoverage: 0.4, frames: 30,
+    covered: "2 id=private", total: 4, perSec: [31], pulse: 80, extra: "private",
+  }));
+  const { nonce } = await ok(await start());
+  await ok(await request("live/submit?nonce=" + nonce, {
+    cookie, raw: "clip", contentType: "video/mp4", clientFace: "0.9 id=private",
+  }));
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    ["live_check verdict reason=no_face coverage=0.4 frames=30 ua=desktop bins=0/0 perSec= clientFace=na"],
+  ]);
 });
