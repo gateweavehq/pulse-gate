@@ -92,6 +92,12 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   .request h2 { letter-spacing: -.04em; }
 }
 
+/* Status icons: SVG masks in currentColor, never font glyphs. */
+.approve-app {
+  --icon-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='M12 11v6M12 7.5h.01'/%3E%3C/svg%3E");
+  --icon-warn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2 21h20L12 3z'/%3E%3Cpath d='M12 10v5M12 18h.01'/%3E%3C/svg%3E");
+  --icon-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 12.5 5 5L20 6.5'/%3E%3C/svg%3E");
+}
 .approve-app {
   --surface: #fff;
   --tint: #e3eee6;
@@ -203,7 +209,14 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   margin-block: var(--md);
 }
 .approve-app :is([role="status"], [role="alert"], #first-payment, #reauth, .rule-warning):not(:empty)::before {
-  content: "ⓘ";
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.15em;
+  content: "";
+  background: currentColor;
+  -webkit-mask: var(--status-icon, var(--icon-info)) center / contain no-repeat;
+  mask: var(--status-icon, var(--icon-info)) center / contain no-repeat;
   margin-right: 8px;
   font-weight: 700;
 }
@@ -211,12 +224,12 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   color: var(--danger);
   background: var(--error);
 }
-.approve-app :is([role="alert"], .rule-warning):not(:empty)::before {
-  content: "⚠";
+
+.approve-app :is([role="alert"], .rule-warning):not(:empty) {
+  --status-icon: var(--icon-warn);
 }
-.approve-app :is(#copied, .done [role="status"], .approved strong, #notice):not(:empty)::before {
-  content: "✓";
-  margin-right: 8px;
+.approve-app :is(#copied, .done [role="status"], .approved strong, #notice):not(:empty) {
+  --status-icon: var(--icon-check);
 }
 .approve-app #first-payment:not(:empty) {
   background: var(--badge);
@@ -645,7 +658,14 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
 }
 .approve-app #result.rejected #outcome::before,
 .approve-app #result.expired #outcome::before {
-  content: "ⓘ";
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.15em;
+  content: "";
+  background: currentColor;
+  -webkit-mask: var(--status-icon, var(--icon-info)) center / contain no-repeat;
+  mask: var(--status-icon, var(--icon-info)) center / contain no-repeat;
   margin-right: 8px;
 }
 .approve-app #refresh-error:not([hidden]) {
@@ -1091,7 +1111,14 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
 }
 .approve-app #status[role="alert"]:not(:empty)::before,
 .approve-app #sheet-status[role="alert"]:not(:empty)::before {
-  content: "⚠";
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.15em;
+  content: "";
+  background: currentColor;
+  -webkit-mask: var(--icon-warn) center / contain no-repeat;
+  mask: var(--icon-warn) center / contain no-repeat;
 }
 .approve-app #result-time {
   display: block;
@@ -1111,7 +1138,14 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   color: #fff;
 }
 .approve-app .section-info::before {
-  content: "ⓘ";
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.15em;
+  content: "";
+  background: currentColor;
+  -webkit-mask: var(--status-icon, var(--icon-info)) center / contain no-repeat;
+  mask: var(--status-icon, var(--icon-info)) center / contain no-repeat;
   margin-right: 8px;
 }
 .approve-app #always-list :is(.rule-warning, .section-info) {
