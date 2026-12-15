@@ -657,6 +657,10 @@ const handler = {
     if (url.pathname === "/staging/" || url.pathname === "/staging/index.html") {
       return new Response(null, { status: 301, headers: { Location: "/" } });
     }
+    // The privacy page lives on the public site; the footer links there too.
+    if (url.pathname === "/privacy" || url.pathname === "/privacy.html") {
+      return new Response(null, { status: 301, headers: { Location: "https://pulse.gateweave.com/privacy" } });
+    }
     const legacy = url.pathname.startsWith("/staging/api/") || url.pathname.startsWith("/staging/agents/") || url.pathname === "/staging/mcp";
     const pagePath = legacy ? "/staging/" : "/";
     if (legacy) {

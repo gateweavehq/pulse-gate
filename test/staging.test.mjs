@@ -165,6 +165,16 @@ test("legacy page URLs redirect permanently to root without a query or fragment"
   }
 });
 
+test("staging privacy paths redirect to the public privacy page", async t => {
+  const { request } = await setup(t);
+  for (const path of ["/privacy", "/privacy.html"]) {
+    const response = await request(path, { method: "GET" });
+    assert.equal(response.status, 301);
+    assert.equal(response.headers.get("Location"), "https://pulse.gateweave.com/privacy");
+  }
+  assert.equal((await request("/privacy/other", { method: "GET" })).status, 404);
+});
+
 test("legacy socket alias forwards an authenticated upgrade", async t => {
   const { env } = await setup(t);
   const response = await staging.fetch(new Request(origin + "/staging/agents/approver/staging", {
