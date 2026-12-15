@@ -36,7 +36,13 @@ const failures = {
 };
 type Failure = keyof typeof failures;
 
-const initial = () => ({
+const turnsKey = "pulsegate.turnsOnly";
+function savedTurnsOnly() {
+  try { return globalThis.localStorage?.getItem(turnsKey) === "1"; } catch { return false; }
+}
+
+const initial = (turnsOnly = savedTurnsOnly()) => ({
+  turnsOnly, offerTurns: false,
   stableAt: null as number | null,
   attention: "ok" as "ok" | "low", retryAt: 0,
   phase: "idle" as GateState, real: false, available: false, unavailable: true,
@@ -135,6 +141,7 @@ export class Controller {
   }
   review(proposal: Pick<StagingProposal, "id" | "requirePresence">, highValue = !!proposal.requirePresence) {
     this.close();
+    this.update({ offerTurns: false });
     this.proposal = proposal;
     this.reviewedAt = Date.now();
     this.needsReview = highValue;
@@ -150,6 +157,17 @@ export class Controller {
       this.update({ remaining });
     }, 250);
   }
+  setTurnsOnly(turnsOnly: boolean) {
+    try { globalThis.localStorage?.setItem(turnsKey, turnsOnly ? "1" : "0"); } catch { /* session only */ }
+    this.update({ turnsOnly, offerTurns: false });
+  }
+  switchToTurns = () => {
+    const real = this.state.real;
+    this.close();
+    this.setTurnsOnly(true);
+    this.selectReal(real);
+    this.start();
+  };
   selectReal(real: boolean) {
     if (this.state.phase === "idle" || this.state.phase === "approved" || this.state.phase === "rejected") {
       if (this.state.previewOnly) this.close();
@@ -199,6 +217,7 @@ export class Controller {
     this.failCheck(notice);
   }
   private timingMiss(reason: Exclude<Failure, "face_lost" | "low_light" | "low_fps">) {
+    if (this.state.challenge === "close-eyes") this.update({ offerTurns: true });
     const pauseMs = 1500;
     if (this.retries >= 3 || Date.now() + pauseMs >= this.capAt) return this.failStep(reason);
     clearTimeout(this.stepTimer);
@@ -258,7 +277,7 @@ export class Controller {
   }
   private async requestNonce(session: symbol, id: string) {
     try {
-      const result = await this.sources.presence!.startPresence(id);
+      const result = await this.sources.presence!.startPresence(id, this.state.turnsOnly);
       if ("limited" in result) {
         if (this.session === session) {
           this.failCheck(result.limited ? "Too many live checks. Wait two minutes, then try again."
@@ -336,7 +355,7 @@ export class Controller {
       } }).then(({ expiresAt }) => {
         if (this.session !== session) return;
         this.session = undefined;
-        this.openDecision(Math.min(expiresAt, completedAt + 60_000));
+        this.openDecision(expiresAt);
       }).catch(() => this.presenceFailed(session));
       return;
     }
@@ -365,7 +384,7 @@ export class Controller {
     if (Date.now() >= this.capAt) return this.failCheck(tooLong);
     if (restart) this.retries++;
     const step = this.state.completed.length;
-    this.plan ??= pickPlan(this.sources.rng);
+    this.plan ??= pickPlan(this.sources.rng, this.state.turnsOnly);
     this.invalidSince = undefined;
     this.eyeDue = undefined;
     clearTimeout(this.eyeTimer);
@@ -474,7 +493,7 @@ export class Controller {
     clearTimeout(this.eyeTimer);
     this.log(`Completed ${challenge} in ${((Date.now() - this.started - promptedAt) / 1000).toFixed(1)}s`);
     this.detect = undefined;
-    this.update({ challenge: null, turnNow: false, completed: [...completed, { action: challenge, side: sideOf(challenge), cueDelayMs: this.delay, reactionMs }] });
+    this.update({ challenge: null, offerTurns: false, turnNow: false, completed: [...completed, { action: challenge, side: sideOf(challenge), cueDelayMs: this.delay, reactionMs }] });
     if (this.state.completed.length < 3) this.prompt();
     else {
       this.active?.holdCrop?.(false);
@@ -645,7 +664,7 @@ export class Controller {
     this.recordingLog = [];
     this.endsAt = this.started + 15_000;
     this.deadline = setTimeout(this.expireMeasurement, 15_000);
-    this.update({ ...initial(), phase: "waiting", budget: 15_000, remaining: 15_000, available, unavailable, real, recordEnabled, wasReal: real, starting: real });
+    this.update({ ...initial(this.state.turnsOnly), phase: "waiting", budget: 15_000, remaining: 15_000, available, unavailable, real, recordEnabled, wasReal: real, starting: real });
     this.log(real ? "Real check started" : "Mock check started");
     this.clock = setInterval(() => this.update({ elapsed: Date.now() - this.started, remaining: Math.max(0, this.endsAt - Date.now()) }), 250);
     const sample = (s: SignalSample) => { if (this.session === session) this.onSample(s); };

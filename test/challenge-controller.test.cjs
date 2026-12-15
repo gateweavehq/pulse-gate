@@ -127,6 +127,7 @@ for (const reason of ["closed_early", "early_return"]) {
         frame(350);
       }
       assert.equal(ui.snapshot().reason, reason);
+      assert.equal(ui.snapshot().offerTurns, eye);
       assert.equal(ui.snapshot().phase, "waiting");
     };
     miss();
@@ -401,10 +402,10 @@ test("real check waits for acceptance and sends only completed steps and presenc
       { action: "turn-right", side: "right", cueDelayMs: 1000, reactionMs: 300 },
       { action: "turn-left", side: "left", cueDelayMs: 1000, reactionMs: 300 },
     ] } });
-  resolve({ expiresAt: Date.now() + 45000 });
+  resolve({ expiresAt: Date.now() + 180000 });
   await Promise.resolve();
   assert.equal(ui.snapshot().phase, "verified");
-  assert.equal(ui.snapshot().remaining, 45000);
+  assert.equal(ui.snapshot().remaining, 180000);
 });
 
 test("two seconds of continuous detected closure pauses immediately", async t => {
@@ -1110,4 +1111,29 @@ test("a late closure can recover without repeating the previous turn", async t =
   t.mock.timers.tick(1500);
   hold(frame);
   assert.deepEqual(ui.snapshot().completed.map(step => step.action), ["turn-left", "close-eyes"]);
+});
+
+test("switching during an eye retry stops the camera and requires new consent and preflight", async t => {
+  const { ui, sample, emit, startPresence, signal } = await preflight(t, async () => ({
+    nonce: crypto.randomUUID(), plan: ["close-eyes", "turn-left", "turn-right"],
+  }));
+  const finish = t.mock.method(ui.sources.presence, "finishPresence");
+  sample(30);
+  await Promise.resolve();
+  countdown(t, emit, { validationCode: 0, pulseBpm: null });
+  const frame = left => emit({ fps: 30, validationCode: 0, frameWidth: 640, landmarks: mesh(left), landmarkTimestamp: Date.now() * 1000 });
+  frame(1);
+  t.mock.timers.tick(1000);
+  frame(.2);
+  assert.match(renderApp(ui), /Wearing glasses\? Switch to head turns/);
+  ui.switchToTurns();
+  t.mock.timers.tick(2000);
+  assert.equal(finish.mock.calls[0].arguments[0].result.attention, "low");
+  assert.equal(ui.snapshot().phase, "consent");
+  assert.equal(signal.stop.mock.callCount(), 1);
+  assert.equal(signal.start.mock.callCount(), 1);
+  await ui.continueCheck();
+  assert.equal(startPresence.mock.callCount(), 1);
+  sample(30);
+  assert.deepEqual(startPresence.mock.calls[1].arguments, [startPresence.mock.calls[0].arguments[0], true]);
 });

@@ -11,7 +11,7 @@ import { Confirmation } from "./Confirmation";
 import { StagingConfirmation, useStagingQueue } from "./StagingConfirmation";
 import { instructions } from "../liveness";
 import { Camera } from "./Camera";
-import { Controller, request, running, type Snapshot } from "./controller";
+import { type Controller, request, running, type Snapshot } from "./controller";
 
 function CheckDetails({ state: s }: { state: Snapshot }) {
   const rows = [
@@ -62,7 +62,7 @@ export function App({ controller, staging = false }: { controller: Controller; s
         {s.previewOnly && <Button variant="outline" onClick={controller.close}>Cancel</Button>}
         {active || busy ? <Button variant="outline" onClick={controller.close}>Cancel</Button>
           : !paused && !consent && <Button onClick={() => controller.start()} disabled={blocked} className="start"><Play />{s.timedOut ? "Try again" : "Start check"}</Button>}</div>
-      {consent && <div className="consent" role="group" aria-label="Camera consent">
+      {consent && <fieldset className="consent" aria-label="Camera consent">
         <ul id="consent-summary"><li>Camera used only for this check</li><li>Video stays on this computer</li><li>Required checks send pass or fail, step names and timing</li></ul>
         {!s.real && <p>This simulation uses no camera and sends no result.</p>}
         {s.real && s.recordEnabled && <p>Developer recording is on. Video, stills and check logs will be saved on this computer until you delete them.</p>}
@@ -73,11 +73,17 @@ export function App({ controller, staging = false }: { controller: Controller; s
         <details><summary>Details<ChevronDown className="chevron" /></summary>
           <p id="consent-text">{consentText}</p>
         </details>
-      </div>}
+      </fieldset>}
       {!paused && !active && !consent && <div className="camera-option"><div><label id="camera-label" htmlFor="real">Use real camera measurement</label>
         <p id="camera-cost">Up to {SESSION_MS / 1000} seconds · uses one measurement credit</p></div>
         <Switch id="real" aria-labelledby="camera-label" aria-describedby="camera-cost" checked={s.real}
           disabled={!s.available || active || verified || busy || paused} onCheckedChange={value => controller.selectReal(value)} /></div>}
+      {!active && !consent && !busy && !verified && <div className="camera-option">
+        <label htmlFor="turns-only">Head turns only (better with glasses)</label>
+        <Switch id="turns-only" checked={s.turnsOnly} onCheckedChange={value => controller.setTurnsOnly(value)} />
+      </div>}
+      {s.offerTurns && !s.turnsOnly && (active || s.phase === "idle") &&
+        <Button variant="outline" onClick={controller.switchToTurns}>Wearing glasses? Switch to head turns</Button>}
       {s.error && <Alert variant="destructive"><CircleAlert /><AlertDescription>{s.notice}</AlertDescription></Alert>}
       <div role="status" aria-live="polite" aria-atomic="true">
         {!s.error && <span className={s.notice ? undefined : "sr-only"}>{s.notice || status}</span>}

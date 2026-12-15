@@ -125,3 +125,21 @@ test("reduced motion keeps static cues, sound waves and mute control", t => {
   assert.match(render(controller), /aria-live="assertive">Turn right<.*data-cue="true"/);
   assert.match(render(controller), /data-right="true"/);
 });
+
+test("glasses option persists and switching after a miss returns to consent", t => {
+  const values = new Map();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true,
+    value: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) } });
+  t.after(() => original ? Object.defineProperty(globalThis, "localStorage", original) : delete globalThis.localStorage);
+  const ui = new Controller({ mock: {} });
+  assert.match(render(ui), /Head turns only \(better with glasses\)/);
+  ui.update({ offerTurns: true });
+  assert.match(render(ui), /Wearing glasses\? Switch to head turns/);
+  ui.switchToTurns();
+  assert.equal(ui.snapshot().phase, "consent");
+  const next = new Controller({ mock: {} });
+  assert.equal(next.snapshot().turnsOnly, true);
+  next.setTurnsOnly(false);
+  assert.equal(new Controller({ mock: {} }).snapshot().turnsOnly, false);
+});

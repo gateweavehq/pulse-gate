@@ -27,10 +27,18 @@ and signs receipts with `practice: true`.
 
 A provisioned companion key maps to one enrolled approver. The Worker issues
 a random record ID as a nonce bound to that device, approver, proposal and
-digest for at most 120 seconds. A device can have up to five unexpired
-records per proposal. New starts prune expired records. A conditional update spends it once. A low
-submission spends it without an accepted result. An accepted result is valid
-for up to 60 seconds from acceptance, capped by nonce and proposal expiry.
+digest for at most 120 seconds while unfinished. Each device can start three
+nonces per proposal in a rolling two-minute window, counted from issuance.
+A conditional update spends a nonce once. A low submission spends it without
+an accepted result. Acceptance starts a separate 180-second handoff window
+capped by proposal expiry. The companion shows the server deadline.
+
+New starts prune expired records once their proposals are no longer pending
+or have expired. Retaining attempt order prevents an older pass from becoming
+current when a newer unfinished nonce expires. For a pending proposal, the
+approver gets HTTP 409 with `presence_expired` for their expired accepted
+result or `presence_required` when they lack one. An unavailable proposal
+still returns `approval_unavailable`.
 
 The companion pauses if review took under three seconds for a required check
 or the €240 local example, or the face disappears for over one second.
@@ -39,14 +47,20 @@ step, adjacent SDK blink detections up to 500 ms apart trigger a pause at
 1.5 seconds. Runs longer than 500 ms also count toward the existing 60%
 limit at completion or timeout.
 
-The Worker returns one of ten three-step plans with the nonce. The first
-32 random bits of the UUID select the plan, so finish can reconstruct it
-without storing another field. A plan has at most one eye closure and no
-identical consecutive turns. The companion checks the selected camera label
+By default the Worker returns one of ten three-step plans with the nonce.
+A plan has at most one eye closure and no identical consecutive turns.
+The locally saved “Head turns only (better with glasses)” setting sends
+`turnsOnly: true` at start. This selects the existing all-turn family, either
+left–right–left or right–left–right, with the same random cue delays.
+After an eye timing miss, switching ends the attempt and returns to consent
+for a fresh check. Migration 0013 stores the mode with the nonce. Finish
+reconstructs the plan from that mode and the first 32 random UUID bits.
+The Worker adds `plan: "turns"` to accepted turns-only results before hashing.
+The companion checks the selected camera label
 before requesting a nonce. Device labels are a heuristic and can be changed.
 
 The companion draws two Web Crypto delays per step and rejects the whole
-schedule if the six delays total more than 21,500 ms. This samples uniformly
+schedule if the six delays total more than 21,300 ms. This samples uniformly
 among schedules within the cap. Only the newest capture
 in an SDK packet can start a tone. The controller pairs that capture time
 (in ms) with performance.now() on arrival. It starts the oscillator at Web
@@ -104,7 +118,7 @@ trigger require an active companion key still linked to the same account. Re-che
 
 The WebAuthn challenge is base64url SHA-256 of canonical JSON
 `["pulsegate-presence-v1", challengeId, actionDigest, recordId, resultHash]`.
-The result hash uses the same encoding over the canonical submitted result.
+The result hash uses the same encoding over the canonical stored result.
 The fresh challenge ID permits a new ceremony after abandonment. Finish
 recomputes the binding for the same account and record. Migration 0012
 guards the receipt insert alongside 0003, checking ownership, digest,
@@ -132,10 +146,21 @@ the clip on each retry, keeps completed steps and ignores the wall-clock
 cap. It tracks increases against these seeded counts. Actual results depend
 on sampling, jitter, motion and time available.
 
-A single guessed plan matches with probability 1/10 per nonce. Five nonces
-per device and proposal in two minutes give about 1 − 0.9⁵ = 41% chance
-of at least one match. The plan is visible to the client, so a clip selector
-can avoid guessing. The timing checks do not stop a live operator, real-time
+For a clip selector matching the issued plan, the measured per-nonce rates
+including retries are about 3–4%. Assuming independent attempts at rate p,
+the chance of at least one pass in n starts is 1 − (1 − p)ⁿ.
+
+| Matched clip | One nonce | Three starts in two minutes | Previous five starts |
+| --- | ---: | ---: | ---: |
+| Turn–eye–turn | 3.045% | 8.86% | 14.33% |
+| All-turn (including turns-only) | 4.09% | 11.77% | 18.84% |
+
+These estimates assume time for all starts. A single fixed guess matches
+the default plan with probability 1/10 per nonce, or 27.1% over three starts
+versus 41.0% over five. With turns-only the corresponding match probabilities
+are 1/2 per nonce and 87.5% over three. Matching still requires passing timing.
+The client sees the plan and can select a matching clip.
+The timing checks do not stop a live operator, real-time
 synthesis or a modified client reporting invented results. Passkey user
 verification remains required.
 

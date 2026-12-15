@@ -13,9 +13,12 @@ const plans: Plan[] = [
   [L, E, R], [L, E, L], [R, E, L], [R, E, R], [R, L, R],
 ];
 
+const turnPlans = plans.filter(plan => !plan.includes(E));
+
 const random = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
-export function pickPlan(rng = random): Plan {
-  return [...plans[Math.floor(rng() * plans.length)]];
+export function pickPlan(rng = random, turnsOnly = false): Plan {
+  const choices = turnsOnly ? turnPlans : plans;
+  return [...choices[Math.floor(rng() * choices.length)]];
 }
 
 export const sideOf = (action: Action) => action === E ? null : action === L ? "left" : "right";

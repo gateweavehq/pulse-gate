@@ -10,7 +10,8 @@ const messages = {
   invite_refused: "This invite is unavailable. Request a new invite.",
   enroll_passkey_first: "Sign in with a passkey registered to this account.",
   enrollment_expired: "Registration expired. Register the passkey again.",
-  presence_required: "Complete a live check in your linked companion, then try again.",
+  presence_expired: "Your live check expired. Run it again on your computer, then approve here.",
+  presence_required: "Step 1: run the live check on your computer. Step 2: approve here.",
   approval_unavailable: "This action is no longer available. Review a new test action.",
   receipt_expired: "This receipt expired",
   receipt_refused: "This receipt was already used or could not be verified.",
@@ -209,7 +210,7 @@ async function api(endpoint, body) {
   }
   if (offline) throw new Error("Offline, cannot approve.");
   if (!response.ok) {
-    if (result.error === "approval_unavailable") proposal = undefined;
+    if (["approval_unavailable", "presence_expired", "presence_required"].includes(result.error)) proposal = undefined;
     if (result.error === "receipt_refused" || result.error === "receipt_expired") token = undefined;
     if (result.error === "unauthorized") {
       signedIn = false;

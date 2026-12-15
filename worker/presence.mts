@@ -6,7 +6,11 @@ import { pickPlan, sideOf, timing } from "../src/presencePlan.js";
 
 // The first 32 bits of a v4 UUID are random. Reconstruct the issued plan
 // from the stored nonce without trusting a client-supplied plan.
-const issuedPlan = (nonce: string) => pickPlan(() => Number.parseInt(nonce.slice(0, 8), 16) / 2 ** 32);
+const issuedPlan = (nonce: string, turnsOnly: boolean) =>
+  pickPlan(() => Number.parseInt(nonce.slice(0, 8), 16) / 2 ** 32, turnsOnly);
+
+const nonceMs = 120_000;
+const handoffMs = 180_000;
 
 const REACTION_TOLERANCE_MS = 20;
 const step = z.strictObject({
@@ -24,6 +28,7 @@ const pass = z.strictObject({
   challenge: z.tuple([step, step, step]), completedAt: z.number().int().positive(),
   attention: z.literal("ok"),
 });
+const storedPass = pass.extend({ plan: z.literal("turns").optional() });
 const result = z.discriminatedUnion("attention", [pass, pass.extend({
   attention: z.literal("low"), liveSignal: z.boolean(), challenge: z.array(step).max(3),
 })]);
@@ -41,51 +46,64 @@ export async function presenceOperation(db: PolicyDatabase, agentId: string, bod
     JOIN staging_approvers a ON a.id = d.approver_id AND a.revoked_at IS NULL
     WHERE s.id = ? AND s.require_presence = 1 AND s.status = 'pending' AND s.expires_at > ?`;
   if (start) {
-    await db.prepare("DELETE FROM staging_presence WHERE expires_at <= ?").bind(now).run();
+    const turnsOnly = body.turnsOnly === true;
+    // Keep the latest attempt through proposal expiry, both to explain expiry
+    // and to prevent an older pass resurfacing when a newer nonce times out.
+    await db.prepare(`DELETE FROM staging_presence WHERE expires_at <= ?
+      AND NOT EXISTS (SELECT 1 FROM staging_proposals s WHERE s.id = staging_presence.proposal_id
+        AND s.status = 'pending' AND s.expires_at > ?)`).bind(now, now).run();
     const nonce = crypto.randomUUID();
     const created = await db.prepare(`INSERT INTO staging_presence
-      (id, proposal_id, action_hash, agent_id, approver_id, created_at, expires_at)
-      SELECT ?, s.id, s.action_hash, d.agent_id, a.id, ?, min(s.expires_at, ?) ${scope}
+      (id, proposal_id, action_hash, agent_id, approver_id, created_at, expires_at, turns_only)
+      SELECT ?, s.id, s.action_hash, d.agent_id, a.id, ?, min(s.expires_at, ?), ? ${scope}
         AND (SELECT count(*) FROM staging_presence r
-          WHERE r.proposal_id = s.id AND r.agent_id = d.agent_id AND r.expires_at > ?) < 5
+          WHERE r.proposal_id = s.id AND r.agent_id = d.agent_id AND r.created_at > ?) < 3
       RETURNING id AS nonce, expires_at AS expiresAt,
         (SELECT name FROM staging_approvers WHERE id = staging_presence.approver_id) AS approverName`)
-      .bind(nonce, now, now + 120_000, agentId, body.id, now, now).first();
-    if (created) return { ...created, plan: issuedPlan(nonce) };
+      .bind(nonce, now, now + nonceMs, Number(turnsOnly), agentId, body.id, now, now - nonceMs).first();
+    if (created) return { ...created, plan: issuedPlan(nonce, turnsOnly) };
     const eligible = await db.prepare(`SELECT 1 ${scope}`).bind(agentId, body.id, now).first();
     return eligible ? "limit" : null;
   }
   const parsed = submission.safeParse(body);
   if (!parsed.success) return null;
   const { nonce, result: check } = parsed.data;
-  const plan = issuedPlan(nonce);
+  const issued = await db.prepare(`SELECT turns_only FROM staging_presence
+    WHERE id = ? AND proposal_id = ? AND agent_id = ? AND used_at IS NULL AND expires_at > ?`)
+    .bind(nonce, body.id, agentId, now).first<{ turns_only: number }>();
+  if (!issued) return null;
+  const plan = issuedPlan(nonce, !!issued.turns_only);
   if (check.challenge.some((step, i) => step.action !== plan[i])) return null;
   if (check.completedAt > now + 5000 || check.completedAt < now - 60_000) return null;
   const accepted = check.attention === "ok";
   // A low result spends the nonce, leaving no accepted result to sign.
-  const resultHash = accepted ? await hash(check) : null;
+  const record = issued.turns_only ? { ...check, plan: "turns" } : check;
+  const resultHash = accepted ? await hash(record) : null;
   const saved = await db.prepare(`UPDATE staging_presence SET used_at = ?, result_json = ?, result_hash = ?,
-      expires_at = min(expires_at, ?)
+      expires_at = CASE WHEN ? = 0 THEN expires_at ELSE min(?,
+        (SELECT expires_at FROM staging_proposals WHERE id = staging_presence.proposal_id)) END
     WHERE id = ? AND used_at IS NULL AND expires_at > ? AND created_at <= ?
       AND EXISTS (SELECT 1 FROM current_presence r WHERE r.id = staging_presence.id)
       AND (proposal_id, action_hash, agent_id, approver_id) IN (SELECT s.id, s.action_hash, d.agent_id, a.id ${scope})
     RETURNING expires_at AS expiresAt`)
-    .bind(now, accepted ? canonicalJSON(check) : null, resultHash,
-      now + (accepted ? 60_000 : 120_000), nonce, now, check.completedAt + 5000, agentId, body.id, now).first();
+    .bind(now, accepted ? canonicalJSON(record) : null, resultHash, Number(accepted),
+      now + handoffMs, nonce, now, check.completedAt + 5000, agentId, body.id, now).first();
   return accepted ? saved : null;
 }
 
 export async function acceptedPresence(db: PolicyDatabase, proposal: string, digest: string, owner: string,
   challengeId: string, recordId?: string) {
   const row = await db.prepare(`SELECT id, result_json, result_hash, used_at, expires_at FROM current_presence
-    WHERE proposal_id = ? AND action_hash = ? AND approver_id = ? AND expires_at > ?
-      AND used_at IS NOT NULL AND result_hash IS NOT NULL AND (? IS NULL OR id = ?) ORDER BY used_at DESC, id DESC LIMIT 1`)
-    .bind(proposal, digest, owner, Date.now(), recordId ?? null, recordId ?? null)
+    WHERE proposal_id = ? AND action_hash = ? AND approver_id = ?
+      AND used_at IS NOT NULL AND result_hash IS NOT NULL AND (? IS NULL OR id = ?)
+    ORDER BY expires_at DESC, used_at DESC, id DESC LIMIT 1`)
+    .bind(proposal, digest, owner, recordId ?? null, recordId ?? null)
     .first<{ id: string; result_json: string; result_hash: string; used_at: number; expires_at: number }>();
   if (!row) return;
-  const check = result.safeParse(JSON.parse(row.result_json)).data;
+  if (row.expires_at <= Date.now()) return "expired" as const;
+  const check = storedPass.safeParse(JSON.parse(row.result_json)).data;
   if (!check) return;
-  if (check.attention !== "ok" || await hash(check) !== row.result_hash) return;
+  if (await hash(check) !== row.result_hash) return;
   const nonce = await hash(["pulsegate-presence-v1", challengeId, digest, row.id, row.result_hash]);
   return { id: row.id, hash: row.result_hash, nonce, expiresAt: row.expires_at,
     claim: { method: check.method, challenge: check.challenge.map(step => step.action), verifiedAt: row.used_at } };

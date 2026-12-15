@@ -16,7 +16,7 @@ The public Worker ([worker/index.ts](worker/index.ts)) still returns HTTP 503
 for challenge, verification, redemption and key discovery.
 
 The staging Worker ([worker/staging.mts](worker/staging.mts)) runs the full
-passkey flow. The presence tier needs migration 0012, a companion key
+passkey flow. The presence tier needs migrations through 0013, a companion key
 linked to the enrolled approver and that approver’s signed-in browser.
 See [agent handoff](staging/README.md#agent-handoff). Agents can propose EUR test payments and
 collect a single-use receipt after browser approval.
@@ -72,7 +72,10 @@ the claim before single-use redemption.
    The companion sends step names, sides, cue delays and reaction times as
    step metadata. Low attention pauses the
    check. Re-check after ten seconds or defer and leave the proposal pending.
-   An accepted check gives up to 60 seconds to open the approval page locally or scan
+   Choose **Head turns only (better with glasses)** near Start check to skip
+   eye closure. Switching after an eye timing miss starts a new consent step.
+   The companion remembers this choice on this computer.
+   An accepted check gives up to 180 seconds (until the proposal expires at the latest) to open the approval page locally or scan
    the QR code on a phone signed in to the named account, review the action and approve with a passkey.
    When asked to hold, wait for “Release to approve” and lift your finger
    or release Space or Enter to start the passkey prompt.

@@ -1528,3 +1528,17 @@ test("a queued scroll from before pointerdown cannot cancel a hold", async () =>
   page.release();
   assert.equal(page.prompts(), 1);
 });
+
+for (const [error, message] of [
+  ["presence_expired", "Your live check expired. Run it again on your computer, then approve here."],
+  ["presence_required", "Step 1: run the live check on your computer. Step 2: approve here."],
+  ["approval_unavailable", "This action is no longer available. Review a new test action."],
+]) {
+  test("approval hold explains " + error, async () => {
+    const page = await guardedPage();
+    page.context.fetch = async () => Response.json({ error }, { status: 409 });
+    await page.press();
+    assert.equal(page.node("status").textContent, message);
+    assert.equal(page.prompts(), 0);
+  });
+}

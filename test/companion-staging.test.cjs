@@ -170,6 +170,7 @@ test("linked companion sends only the presence allowlist over the authenticated 
     if (url.endsWith("/pending")) return Response.json([{ ...entry, approverName: "Alex" }]);
     if (url.endsWith("/status")) return Response.json({ status: "pending", approverName: "Alex", token: "private" });
     if (url.endsWith("/presence/start") && posts.length) {
+      assert.deepEqual(JSON.parse(options.body), posts.length === 1 ? { id, turnsOnly: true } : { id });
       return Response.json({ error: posts.length === 1 ? "busy" : "nonce_limit" }, { status: 429 });
     }
     posts.push([url, JSON.parse(options.body)]);
@@ -183,7 +184,7 @@ test("linked companion sends only the presence allowlist over the authenticated 
   assert.deepEqual(await client.status(id), { status: "pending", approverName: "Alex" });
   assert.equal(client.pending()[0].args, undefined);
   assert.equal((await client.startPresence(id)).nonce, nonce);
-  assert.deepEqual(await client.startPresence(id), { limited: false });
+  assert.deepEqual(await client.startPresence(id, true), { limited: false });
   const result = { method: "smartspectra", liveSignal: true, attention: "ok", completedAt: Date.now(),
     challenge: ["right", "left", "right"].map(side => ({ action: "turn-" + side, side, cueDelayMs: 1900, reactionMs: 420 })) };
   await client.finishPresence({ id, nonce, result: { ...result, pulseBpm: 72, trace: [1, 2],
