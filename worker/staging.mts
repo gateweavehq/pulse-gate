@@ -122,8 +122,11 @@ async function readSession(request: Request, env: Env) {
     .bind(keyHash(token), now).first<Session & { last_seen_at: number | null }>();
   const cutoff = now - 300_000;
   if (session && (session.last_seen_at === null || session.last_seen_at <= cutoff)) {
-    await env.DB.prepare(`UPDATE staging_sessions SET last_seen_at = ? WHERE token_hash = ?
-      AND (last_seen_at IS NULL OR last_seen_at <= ?)`).bind(now, session.token_hash, cutoff).run();
+    // Activity is informational: a failed write must never fail the request.
+    try {
+      await env.DB.prepare(`UPDATE staging_sessions SET last_seen_at = ? WHERE token_hash = ?
+        AND (last_seen_at IS NULL OR last_seen_at <= ?)`).bind(now, session.token_hash, cutoff).run();
+    } catch { /* Keep serving the request. */ }
   }
   return session;
 }
