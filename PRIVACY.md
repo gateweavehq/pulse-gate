@@ -1,6 +1,6 @@
 # Privacy and camera use
 
-Last updated 16 December 2026. This page is being reviewed by a lawyer before public launch. We announce changes on the [public page](https://pulse.gateweave.com/privacy) and update its date. Keep this summary in step with `web/privacy.html`.
+Last updated 15 December 2026. This page is being reviewed by a lawyer before public launch. We announce changes on the [public page](https://pulse.gateweave.com/privacy) and update its date. Keep this summary in step with `web/privacy.html`.
 
 PulseGate is for adults only. Do not use it if you are under 18.
 
@@ -17,7 +17,7 @@ PulseGate is for adults only. Do not use it if you are under 18.
 
 SmartSpectra processes video locally without audio to derive a live presence signal. It cannot identify you. We do not use biometrics for identification. The SDK requests `PULSE_RATE`, `FACE_LANDMARKS` and, when supported, `BLINKING`. The pulse rate is used only as a yes or no sign that a live person is present; it is not shown, saved or sent. Video and images stay on the computer. Presage validates the SDK key and may see your IP address. Telemetry is off. We request no insights and cap each SDK session at 45 seconds, below the [60-second automatic insight interval](https://presagetech.com/docs/smartspectra-sdk/llm-insights.md). Whether disabling telemetry stops automatic insights is undocumented. SDK traffic needs independent verification before launch.
 
-Setup checks face position and frame rate for up to six seconds. If lighting or frame rate prevents setup, processing stops. The preview can continue for up to 45 seconds or until retry or cancellation. Developer recording is off by default. It saves video, stills and logs locally until you delete them. Logs include signal availability, timing, camera settings, processing status, validation codes and check events. The companion saves head turn and voice preferences locally. If you choose head turns only, that choice is also sent with the check. The browser can remember a credential ID and whether it offered alerts until cleared.
+Setup checks face position and frame rate for up to six seconds. If lighting or frame rate prevents setup, processing stops. The preview can continue for up to 45 seconds or until retry or cancellation. Developer recording is off by default. When it is on, the consent screen says “Developer recording is on” before the camera starts. It saves video, stills and logs locally until you delete them. Logs include signal availability, timing, camera settings, processing status, validation codes and check events. The companion saves head turn and voice preferences locally. If you choose head turns only, that choice is also sent with the check. The browser can remember a credential ID and whether it offered alerts until cleared.
 
 For required checks the companion sends the request ID and, if selected, the head turns preference (`turnsOnly`) to get a code. It returns the ID, code and result. This includes the method, live presence signal flag, pass or fail, step names, sides, cue delays, reaction times and completion time. Passing takes three steps. Interrupting after code issue triggers an attempt to report failure with completed steps. No frames, raw readings, landmarks or blink samples go to the approval service.
 
