@@ -146,7 +146,7 @@ test("built 404 is branded, noindex and links back to start", () => {
 test("privacy separates live check validity from receipt expiry", () => {
   const html = read("privacy.html");
   assert.match(html, /accepted live check result[^.]*single-use[^.]*180 seconds/i);
-  assert.match(html, /approval receipt is separate. It expires 120 seconds/i);
+  assert.match(html, /approval receipt is separate\. It expires at most 120 seconds/i);
   assert.match(html, /consent before opening the camera every time.*Cancel leaves the request pending/);
   assert.match(html, /contacts Presage to validate its API key/);
   assert.match(html, /completed step names and timing[^.]*\. It also sends[^.]*the pass or fail result of the check/);
