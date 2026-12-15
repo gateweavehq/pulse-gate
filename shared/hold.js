@@ -139,6 +139,11 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     if (!required) return submitOnce(event);
     event.preventDefault();
   });
+  // A long press must not select the label or open the callout menu (iOS
+  // Safari ignores unprefixed user-select). Only matters while a hold is required.
+  for (const type of ["selectstart", "contextmenu"]) {
+    button.addEventListener(type, event => { if (required) event.preventDefault(); });
+  }
   button.addEventListener("keydown", start);
   button.addEventListener("pointerdown", start);
   const left = () => cancel("you left the button");
