@@ -52,16 +52,67 @@ function ipBucket(ip: string | null) {
   return [...head, ...Array(8 - head.length - tail.length).fill("0"), ...tail].slice(0, 4).join(":");
 }
 
+const MAIL_STEPS = [
+  "We approve seat holders by hand, in waves. A confirmed place is not yet a seat.",
+  "When your seat is approved, you get a single-use invite link. Open it within 72 hours.",
+  "Set up a passkey, then complete a live camera check with the Presage SmartSpectra SDK.",
+];
+
+/**
+ * The confirmation mail. Mail clients ignore stylesheets, so every style is inline and the layout
+ * is a table. It carries no image and no link other than its two signed ones.
+ */
+function confirmationMail(intro: string, footer: string, confirmUrl: string, leaveUrl: string) {
+  const text = [
+    intro,
+    "Confirm your email within 48 hours, or the place is released.",
+    "Confirm: " + confirmUrl,
+    "What happens next:\n" + MAIL_STEPS.map((step, i) => `${i + 1}. ${step}`).join("\n"),
+    "Nothing is charged during the beta.",
+    "Changed your mind? Leave: " + leaveUrl,
+    footer,
+    "PulseGate by Gateweave, Berlin. Privacy questions: privacy@gateweave.com",
+  ].join("\n\n");
+  const font = "font-family:Inter,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;";
+  const head = "font-family:'Plus Jakarta Sans',Inter,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;";
+  const href = (url: string) => url.replaceAll("&", "&amp;");
+  const steps = MAIL_STEPS.map((step, i) => `<tr>
+<td valign="top" style="${font}width:28px;padding:0 0 12px;"><span style="display:inline-block;width:22px;height:22px;line-height:22px;border-radius:11px;background:#e3eee6;color:#165c38;font-size:12px;font-weight:700;text-align:center;">${i + 1}</span></td>
+<td style="${font}padding:1px 0 12px;font-size:15px;line-height:22px;color:#182920;">${step}</td>
+</tr>`).join("");
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light"><title>Confirm your PulseGate beta signup</title></head>
+<body style="margin:0;padding:0;background:#f3f5f2;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">Confirm within 48 hours to keep your place.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f5f2;"><tr><td align="center" style="padding:32px 16px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;">
+<tr><td style="${head}padding:0 4px 16px;font-size:18px;font-weight:800;color:#182920;letter-spacing:-0.01em;">PulseGate <span style="font-weight:500;color:#555f58;">Founding Beta</span></td></tr>
+<tr><td style="background:#ffffff;border:1px solid #d8ded7;border-radius:16px;padding:32px 28px;">
+<h1 style="${head}margin:0 0 12px;font-size:24px;line-height:30px;font-weight:800;color:#182920;letter-spacing:-0.015em;">Confirm your email</h1>
+<p style="${font}margin:0 0 8px;font-size:16px;line-height:24px;color:#182920;">${intro}</p>
+<p style="${font}margin:0 0 24px;font-size:16px;line-height:24px;color:#555f58;">Confirm your email within 48 hours, or the place is released.</p>
+<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="border-radius:10px;background:#165c38;">
+<a href="${href(confirmUrl)}" style="${font}display:inline-block;padding:14px 28px;font-size:16px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px;">Confirm my email</a>
+</td></tr></table>
+<h2 style="${head}margin:32px 0 14px;font-size:16px;font-weight:700;color:#182920;">What happens next</h2>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${steps}</table>
+<p style="${font}margin:8px 0 0;padding:12px 14px;background:#e3eee6;border-radius:10px;font-size:14px;line-height:20px;color:#165c38;">Nothing is charged during the beta.</p>
+</td></tr>
+<tr><td style="${font}padding:20px 4px 0;font-size:13px;line-height:20px;color:#555f58;">
+<p style="margin:0 0 8px;">Changed your mind? <a href="${href(leaveUrl)}" style="color:#555f58;">Leave the beta list</a>.</p>
+<p style="margin:0 0 8px;">${footer}</p>
+<p style="margin:0;">PulseGate by Gateweave, Berlin. Privacy questions: privacy@gateweave.com</p>
+</td></tr>
+</table></td></tr></table>
+</body></html>`;
+  return { text, html };
+}
+
 async function sendConfirmation(env: Env, to: string, origin: string, id: string, confirm: string, leave: string) {
   const intro = "You signed up for the PulseGate Founding Beta.";
   const footer = "If you did not sign up, ignore this email; nothing happens without the confirm link.";
-  const links = [
-    ["Confirm", `${origin}/api/beta/confirm?id=${id}&t=${confirm}`],
-    ["Leave", `${origin}/api/beta/leave?id=${id}&t=${leave}`],
-  ];
-  const text = [intro, ...links.map(([label, url]) => label + ": " + url), footer].join("\n\n");
-  const html = [intro, ...links.map(([label, url]) => `<a href="${url.replaceAll("&", "&amp;")}">${label}</a>`), footer]
-    .map(line => `<p>${line}</p>`).join("");
+  const confirmUrl = `${origin}/api/beta/confirm?id=${id}&t=${confirm}`;
+  const leaveUrl = `${origin}/api/beta/leave?id=${id}&t=${leave}`;
+  const { text, html } = confirmationMail(intro, footer, confirmUrl, leaveUrl);
   if (!env.EMAIL) return false;
   try {
     await env.EMAIL.send({
