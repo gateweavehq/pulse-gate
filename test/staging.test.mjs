@@ -36,7 +36,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -1260,9 +1260,10 @@ test("a single-use invite admits exactly one racing enrollment", async t => {
   assert.deepEqual(await ok(await request("session", { method: "GET", cookie })), {
     signedIn: true, name: "Staging approver", keyPathEnabled: true,
   });
-  const rows = sql.prepare(`SELECT p.id, p.created_at FROM approval_passkeys p JOIN staging_approvers a ON a.id = p.approver_id
+  const rows = sql.prepare(`SELECT p.id, p.created_at, s.passkey_id FROM approval_passkeys p JOIN staging_approvers a ON a.id = p.approver_id
     JOIN staging_sessions s ON s.approver_id = a.id`).all();
   assert.deepEqual(rows.map(r => r.id), [credentialId]);
+  assert.equal(rows[0].passkey_id, credentialId);
   assert.ok(rows[0].created_at > 0);
 });
 
@@ -2122,16 +2123,16 @@ test("presence overrides matching policy on REST and both MCP tools, including t
   assert.equal((await at(9999)).autoApproved, true);
 });
 
-function authenticator(sql) {
+function authenticator(sql, id = credential.id) {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const { x, y } = publicKey.export({ format: "jwk" });
   const cose = isoCBOR.encode(new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(x, "base64url")], [-3, Buffer.from(y, "base64url")]]));
-  sql.prepare("UPDATE approval_passkeys SET public_key = ?, counter = 0").run(Buffer.from(cose).toString("base64url"));
+  sql.prepare("UPDATE approval_passkeys SET public_key = ?, counter = 0 WHERE id = ?").run(Buffer.from(cose).toString("base64url"), id);
   return challenge => {
     const data = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin }));
     const auth = Buffer.concat([createHash("sha256").update(rpID).digest(), Buffer.from([5, 0, 0, 0, 1])]);
     const signature = sign("sha256", Buffer.concat([auth, createHash("sha256").update(data).digest()]), privateKey);
-    return { type: "public-key", id: credential.id, rawId: credential.id, clientExtensionResults: {},
+    return { type: "public-key", id, rawId: id, clientExtensionResults: {},
       response: { clientDataJSON: data.toString("base64url"), authenticatorData: auth.toString("base64url"), signature: signature.toString("base64url") } };
   };
 }
@@ -2506,6 +2507,8 @@ test("shared History details identify the deciding approver, limit fields and pa
   const script = seedSql(data, now);
   sql.exec(script);
   sql.exec(script);
+  assert.equal(sql.prepare("SELECT passkey_id FROM staging_sessions WHERE token_hash = ?")
+    .get(hash(data.sessions[1].id)).passkey_id, data.passkeys[1].id);
   const devices = await ok(await request("devices", { method: "GET", cookie }));
   assert.equal(devices.sessions.length, 2);
   assert.equal(devices.passkeys.length, 2);
@@ -2716,8 +2719,76 @@ test("device labels strip controls and formatting and enforce length", async t =
   assert.equal((await ok(await devices())).passkeys.find(p => p.id === "spare").label, "My phone");
 });
 
+test("removing A from B revokes both A sessions and preserves B and legacy sessions", async t => {
+  const { sql, request, devices } = await deviceAccount(t);
+  async function login(key) {
+    const assertion = authenticator(sql, key);
+    const { id, options } = await ok(await request("session/start", { key: null }));
+    const response = await request("session/finish", { key: null, body: { id, response: assertion(options.challenge) } });
+    assert.deepEqual(await ok(response), { credentialId: key });
+    return response.headers.get("set-cookie").split(";")[0];
+  }
+  const secondA = await login(credential.id);
+  const b = await login("spare");
+  const legacy = "__Host-pg_session=" + "spare".repeat(10).slice(0, 43);
+  const list = cookie => devices(undefined, undefined, cookie);
+  await ok(await list(secondA));
+  await ok(await list(legacy));
+  const result = await devices("passkey/remove", { id: credential.id }, b);
+  assert.deepEqual(await ok(result), { ok: true });
+  assert.equal(result.headers.get("set-cookie"), null);
+  const removed = sql.prepare("SELECT revoked_at FROM approval_passkeys WHERE id = ?").get(credential.id);
+  const rows = sql.prepare("SELECT revoked_at FROM staging_sessions WHERE passkey_id = ?").all(credential.id);
+  assert.deepEqual(rows.map(row => row.revoked_at), [removed.revoked_at, removed.revoked_at]);
+  await refused(await list(), 401, "unauthorized");
+  await refused(await list(secondA), 401, "unauthorized");
+  await ok(await list(b));
+  await ok(await list(legacy));
+});
+
+test("removal skips other approvers and preserves earlier session revocations", async t => {
+  const { devices, sql } = await deviceAccount(t);
+  sql.prepare("UPDATE staging_sessions SET passkey_id = ?, revoked_at = CASE WHEN approver_id = 'other' THEN NULL ELSE 1 END WHERE passkey_id IS NULL")
+    .run(credential.id);
+  await ok(await devices("passkey/remove", { id: credential.id }));
+  assert.equal(sql.prepare("SELECT revoked_at FROM staging_sessions WHERE approver_id = 'other'").get().revoked_at, null);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_sessions WHERE revoked_at = 1").get().n, 1);
+});
+
+test("session update failure rolls back passkey removal", async t => {
+  const { devices, sql } = await deviceAccount(t);
+  sql.exec(`CREATE TRIGGER fail_revocation BEFORE UPDATE OF revoked_at ON staging_sessions
+    BEGIN SELECT RAISE(ABORT, 'session update failed'); END`);
+  await refused(await devices("passkey/remove", { id: credential.id }), 503, "staging_unavailable");
+  await ok(await devices());
+});
+
+test("removing the current passkey signs out and clears the session cookie", async t => {
+  const { devices } = await deviceAccount(t);
+  const result = await devices("passkey/remove", { id: credential.id });
+  assert.deepEqual(await ok(result), { ok: true, signedOut: true });
+  assert.match(result.headers.get("set-cookie"), /^__Host-pg_session=; .*Max-Age=0$/);
+  await refused(await devices(), 401, "unauthorized");
+});
+
+test("refusing the last passkey leaves sessions active", async t => {
+  const { devices, sql } = await deviceAccount(t);
+  sql.exec("UPDATE approval_passkeys SET revoked_at = 1 WHERE id = 'spare'");
+  await refused(await devices("passkey/remove", { id: credential.id }), 409, "last_passkey");
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM staging_sessions WHERE revoked_at IS NOT NULL").get().n, 0);
+  await ok(await devices());
+});
+
+test("a revoked passkey blocks an otherwise active session", async t => {
+  const { devices, sql } = await deviceAccount(t);
+  sql.prepare("UPDATE approval_passkeys SET revoked_at = 1 WHERE id = ?").run(credential.id);
+  await refused(await devices(), 401, "unauthorized");
+});
+
 test("racing removals soft revoke exactly one passkey and protect the last passkey", async t => {
   const { devices, sql } = await deviceAccount(t);
+  // Keep the racing caller signed in whichever passkey is removed first.
+  sql.exec("UPDATE staging_sessions SET passkey_id = NULL");
   const remove = id => devices("passkey/remove", { id });
   const results = await Promise.all([remove(credential.id), remove("spare")]);
   assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
