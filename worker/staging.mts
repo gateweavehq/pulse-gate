@@ -5,7 +5,7 @@ import { withSentry } from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
 import { autoApprovable, describeAction, maxPayment, needsLiveCheck, policyGuide, validateAction } from "./actions.mjs";
-import { presenceOperation, acceptedPresence, prunePresence } from "./presence.mjs";
+import { startBrowser, claimBrowser, releaseBrowser, acceptBrowser, presenceOperation, acceptedPresence, prunePresence } from "./presence.mjs";
 import { sandboxPayment } from "./stripe.mjs";
 import { serveMcp } from "./staging-mcp.mjs";
 import {
@@ -25,6 +25,7 @@ import { publicKey, readPushKeys, sendApprovalPush, validEndpoint } from "./push
 export { ApprovalLive, Approver };
 
 interface Env {
+  LIVE_CHECK?: DurableObjectNamespace;
   STRIPE_SANDBOX_KEY?: string;
   SENTRY_DSN?: string;
   CEREMONY_LIMITER?: RateLimit;
@@ -240,10 +241,10 @@ function changed(result: WriteResult): boolean {
   return result.success && result.meta.changes === 1;
 }
 
-async function boundedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | Response> {
+async function boundedBody(request: Request, limit = 16_384): Promise<Uint8Array<ArrayBuffer> | Response> {
   const reader = request.body?.getReader();
   if (!reader) return json({ error: "invalid_request" }, 400);
-  const buffer = new Uint8Array(16_384);
+  const buffer = new Uint8Array(limit);
   let total = 0;
   try {
     while (true) {
@@ -258,6 +259,55 @@ async function boundedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | 
     }
   } finally {
     reader.releaseLock();
+  }
+}
+
+async function submitBrowser(request: Request, env: Env, owner: string, nonce: string) {
+  const fail = (status: number) => json({ pass: false, reason: "processing_error" }, status);
+  const type = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (type !== "video/webm" && type !== "video/mp4") return fail(415);
+  const limit = 25 * 1024 * 1024;
+  if (Number(request.headers.get("content-length")) > limit) return fail(413);
+  const claim = await claimBrowser(env.DB, owner, nonce);
+  if (claim === "limit") return fail(429);
+  if (!claim) return fail(409);
+  const unavailable = async (timeout: boolean) => {
+    const response = fail(503);
+    const released = await releaseBrowser(env.DB, owner, nonce, claim, timeout);
+    if (released && claim.expiresAt > Date.now() + 1000) response.headers.set("Retry-After", "1");
+    return response;
+  };
+  let signal: AbortSignal | undefined;
+  try {
+    // Forward browser Blob uploads without allocating 25 MiB per request.
+    // For chunked clients enforce the same cap before starting a container.
+    const clip = request.headers.has("content-length") ? request.body : await boundedBody(request, limit);
+    if (!clip) return fail(400);
+    if (clip instanceof Response) return fail(clip.status);
+    const binding = env.LIVE_CHECK!;
+    const instance = binding.get(binding.idFromName("live"));
+    signal = AbortSignal.timeout(90_000);
+    const response = await instance.fetch("http://live/analyze", {
+      signal,
+      method: "POST", headers: { "Content-Type": type, "X-Live-Plan": claim.schedule }, body: clip,
+    });
+    if (response.status === 503) {
+      return unavailable(response.headers.has("X-Live-Timeout"));
+    }
+    if (!response.ok) return fail(503);
+    const result = await response.json<{ pass: boolean; reason: string }>();
+    if (result.pass === true) {
+      if (!await acceptBrowser(env.DB, owner, nonce, claim.schedule)) return fail(409);
+      return json({ pass: true, reason: null });
+    }
+    const reasons = ["no_face", "too_short", "processing_error", "no_live_signal",
+      "step_missed:turn-left", "step_missed:turn-right", "step_missed:close-eyes"];
+    return json({ pass: false, reason: reasons.includes(result.reason) ? result.reason : "processing_error" });
+  } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === "TimeoutError")) {
+      return unavailable(true);
+    }
+    return fail(503);
   }
 }
 
@@ -798,6 +848,11 @@ const handler = {
         if (url.pathname === "/api/devices") return await listDevices(env.DB, session);
         return await (url.pathname !== "/api/policy" ? history(env.DB, session, url) : listRules(env.DB, session, url.searchParams.get("overview") === "1"));
       }
+      const live = url.pathname.startsWith("/api/live/");
+      if (live && !env.LIVE_CHECK) return json({ error: "not_found" }, 404);
+      if (request.method === "HEAD" && url.pathname === "/api/live/start") {
+        return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+      }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
       const agentRoute = url.pathname.startsWith("/api/agent/");
       const agent = agentRoute && url.origin === env.STAGING_ORIGIN ? await agentFrom(request, env) : null;
@@ -815,6 +870,17 @@ const handler = {
         }
       }
       const session = agentRoute ? null : await readSession(request, env);
+      if (live) {
+        if (!session) return json({ error: "unauthorized" }, 401);
+        if (url.pathname === "/api/live/submit") {
+          return await submitBrowser(request, env, session.id, url.searchParams.get("nonce") ?? "");
+        }
+        if (url.pathname !== "/api/live/start") return json({ error: "not_found" }, 404);
+        const body = await readBody(request);
+        if (body instanceof Response) return body;
+        const issued = await startBrowser(env.DB, session.id, body);
+        return issued ? json(issued) : json({ error: "presence_refused" }, 409);
+      }
       if (!agentRoute && !ceremony && !session) {
         const key = migrationKey(env);
         if (!key || !matchesHash(bearer(request), keyHash(key))) return json({ error: "unauthorized" }, 401);

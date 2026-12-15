@@ -8,14 +8,14 @@ PulseGate is for adults only. Do not use it if you are under 18.
 
 - **Service (Art. 6(1)(b)).** We use approver accounts, public passkey credentials, sessions, rules, requests, decisions and receipts to provide approvals. Manual approval needs a browser passkey. Your rules can approve eligible actions automatically.
 - **Security (Art. 6(1)(f)).** Our legitimate interest is preventing abuse and keeping the service secure. We use IP addresses for rate limits and logs to investigate failures.
-- **Live check (Art. 6(1)(a) and, for any special-category data, Art. 9(2)(a)).** We rely on explicit consent. Every check and re-check starts with the consent screen. Only Continue allows camera access or a check code. Cancel refuses or withdraws consent and leaves the request pending. You cannot complete the check or approve a request that requires it without consent. You can still reject it.
+- **Live check (Art. 6(1)(a) and, for any special-category data, Art. 9(2)(a)).** We rely on explicit consent. Every check and re-check starts with the consent screen. In the desktop companion, only Continue allows camera access or a check code, and Cancel refuses or withdraws consent. In the browser, only Start the camera allows recording, and Not now refuses. Either way the request stays pending. You cannot complete the check or approve a request that requires it without consent. You can still reject it.
 - **Push (Art. 6(1)(a)).** We use your subscription with consent. Turn off alerts in PulseGate to withdraw.
 - **Sentry (Art. 6(1)(f)).** Optional performance traces and error reports serve our legitimate interest in finding slow or failing operations.
 - **Requested demos (Art. 6(1)(b)).** We use OpenRouter only when you start the optional AI agent. We use Stripe test mode for requested simulated payments when configured.
 
 ## Camera and sharing
 
-SmartSpectra processes video locally without audio to derive a live presence signal. It cannot identify you. We do not use biometrics for identification. The SDK requests `PULSE_RATE`, `FACE_LANDMARKS` and, when supported, `BLINKING`. The pulse rate is used only as a yes or no sign that a live person is present; it is not shown, saved or sent. Video and images stay on the computer. Presage validates the SDK key and may see your IP address. Telemetry is off. We request no insights and cap each SDK session at 45 seconds, below the [60-second automatic insight interval](https://presagetech.com/docs/smartspectra-sdk/llm-insights.md). Whether disabling telemetry stops automatic insights is undocumented. SDK traffic needs independent verification before launch.
+With the desktop companion, SmartSpectra processes video locally without audio to derive a live presence signal. It cannot identify you. We do not use biometrics for identification. The SDK requests `PULSE_RATE`, `FACE_LANDMARKS` and, when supported, `BLINKING`. The pulse rate is used only as a yes or no sign that a live person is present; it is not shown, saved or sent. Video and images stay on the computer. Presage validates the SDK key and may see your IP address. Telemetry is off. We request no insights and cap each SDK session at 45 seconds, below the [60-second automatic insight interval](https://presagetech.com/docs/smartspectra-sdk/llm-insights.md). Whether disabling telemetry stops automatic insights is undocumented. SDK traffic needs independent verification before launch.
 
 Setup checks face position and frame rate for up to six seconds. If lighting or frame rate prevents setup, processing stops. The preview can continue for up to 45 seconds or until retry or cancellation. Developer recording is off by default. When it is on, the consent screen says “Developer recording is on” before the camera starts. It saves video, stills and logs locally until you delete them. Logs include signal availability, timing, camera settings, processing status, validation codes and check events. The companion saves head turn and voice preferences locally. If you choose head turns only, that choice is also sent with the check. The browser can remember a credential ID and whether it offered alerts until cleared.
 
@@ -24,6 +24,12 @@ For required checks the companion sends the request ID and, if selected, the hea
 The companion shows the linked account name. Other approvers see a generic waiting message for your check. A passkey binds the result to the account and action. A modified client can misreport the result. The agent can collect a receipt once. Its check details are limited to method, step names and server verification time.
 
 Signed-in approvers share a queue and history that can include approver names. We store the action, arguments, summary, hash, timestamps, status, agent reason, decisions, rejection reasons or notes and receipt details. The requesting agent can see decisions and rejection details.
+
+## Optional browser camera check
+
+Each attempt asks for consent. **Not now** leaves the request pending. **Start the camera** records about 20 seconds of video of your face without sound. Our Cloudflare server runs the Presage SmartSpectra SDK in memory. MP4 may use a temporary file in RAM. We delete the clip right away and never store it. Only measurements without video may reach Presage. The SDK contacts Presage for authorization and models. Telemetry is off. We still need to verify that traffic independently.
+
+From the measurements we keep only pass or fail. We do not keep face points, blink samples, pulse or breathing readings, or reaction times. The service keeps an attempt counter and window start for rate limits. The check code, account, proposal, issued cues and timing follow the existing check cleanup rules. A pass replaces the cues with the accepted result and its hash. The approval receipt includes the method, step names and verification time. You still approve with a passkey.
 
 ## Storage and retention
 

@@ -63,7 +63,7 @@ test("each matching path serves a single copy of each expected header", () => {
     }
     assert.deepEqual(headers, {
       "content-security-policy": [base + (output === staging ? "; worker-src 'self'; manifest-src 'self'" : "")],
-      "permissions-policy": ["camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)"],
+      "permissions-policy": [`camera=${output === staging ? "(self)" : "()"}, microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)`],
       "referrer-policy": ["no-referrer"],
       "x-content-type-options": ["nosniff"],
       ...(path.endsWith("/sw.js") && { "cache-control": ["no-cache"] }),
@@ -141,6 +141,17 @@ test("built 404 is branded, noindex and links back to start", () => {
   assert.match(html, /name="robots" content="noindex"/);
   assert.match(html, /<h1>Page not found<\/h1>/);
   assert.match(html, /href="\/">Back to start<\/a>/);
+});
+
+test("browser consent qualifies Presage traffic and privacy descriptions distinguish processing paths", () => {
+  const consent = read("index.html", staging).split('id="live-copy"')[1].split("</div>")[0];
+  assert.match(consent, /Only measurements without video may reach Presage\. We still need to verify this traffic independently\./);
+  assert.match(consent, /may resend the same clip once/);
+  const html = read("privacy.html");
+  for (const tag of ['name="description"', 'property="og:description"']) {
+    const description = html.split(tag + ' content="')[1].split('"')[0];
+    assert.match(description, /desktop companion.*on your device.*browser.*in memory on our server/i);
+  }
 });
 
 test("privacy separates live check validity from receipt expiry", () => {

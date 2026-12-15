@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Privacy and camera use</title>
-  <meta name="description" content="How PulseGate uses your camera during a live check, what stays on your device, what the service stores and which providers receive data.">
+  <meta name="description" content="How PulseGate uses your camera during a live check: the desktop companion processes video on your device, and a browser check is processed in memory on our server. What the service stores and which providers receive data.">
   <link rel="canonical" href="https://pulse.gateweave.com/privacy">
   <meta property="og:title" content="Privacy and camera use">
-  <meta property="og:description" content="How PulseGate uses your camera during a live check, what stays on your device, what the service stores and which providers receive data.">
+  <meta property="og:description" content="How PulseGate uses your camera during a live check: the desktop companion processes video on your device, and a browser check is processed in memory on our server. What the service stores and which providers receive data.">
   <meta property="og:url" content="https://pulse.gateweave.com/privacy">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary">
@@ -47,10 +47,16 @@
     </section>
     <section class="section">
       <h2>Passkeys and live checks</h2>
-      <p>You approve manually with a passkey in your browser. Rules you set can approve eligible actions automatically. Some requests require a live check before you can approve them. You start it in the desktop companion, which is still in testing. It asks for video only, never the microphone.</p>
+      <p>You approve manually with a passkey in your browser. Rules you set can approve eligible actions automatically. Some requests require a live check before you can approve them. You start it in the desktop companion, which is still in testing, or, where offered, in your browser. It asks for video only, never the microphone.</p>
     </section>
     <section class="section">
-      <h2>The live check</h2>
+      <h2>Optional browser camera check</h2>
+      <p>If you choose this option, we ask for consent each time. Start the camera records about 20 seconds of video of your face without sound. Not now leaves the request pending.</p>
+      <p>The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. We delete the clip right away and never store it. Only measurements without video may reach Presage. The SDK contacts Presage for its license and models. Telemetry is off. We still need to verify this traffic independently.</p>
+      <p>We keep only pass or fail from the measurements. We also keep the request and check details described below, including a single-use code, step names and verification time. We do not keep readings, face points or reaction times from this check.</p>
+    </section>
+    <section class="section">
+      <h2>The desktop live check</h2>
       <p>The companion asks for consent before opening the camera every time, including on a retry. Only Continue allows it to open the camera or request a check code. You can refuse or withdraw consent during the check by choosing Cancel. Cancel leaves the request pending. Without consent you cannot complete the check or approve a request that requires it. You can still reject it.</p>
       <p>SmartSpectra processes video on this computer to measure a live presence signal from camera frames. To do this, the SDK estimates your pulse rate from small changes in the video. PulseGate uses it only as a yes or no sign that a live person is in front of the camera. The value is not shown, saved or sent. It also uses facial landmarks and, where supported, blinks. The signal checks presence. It cannot identify you. We do not use biometric data for identification. Video and images stay on this computer. The approval service receives no frames or raw readings.</p>
       <p>The SmartSpectra SDK contacts Presage to validate its API key. Presage may see your IP address during validation. Telemetry is off. We request no insights and stop the software within 45 seconds to stay below the <a href="https://presagetech.com/docs/smartspectra-sdk/llm-insights.md">60-second automatic insight interval <span class="ext" aria-hidden="true">↗&#xFE0E;</span><span class="sr-only"> opens on Presage</span></a>. The SDK documentation does not say whether turning off telemetry stops automatic insights. We still need to verify the SDK’s network traffic independently before launch.</p>

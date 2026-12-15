@@ -1,12 +1,13 @@
+import { instructions } from "../src/liveness.js";
 import { base64url } from "jose";
 import { z } from "zod";
 import { canonicalJSON } from "../shared/action.mjs";
 import type { PolicyDatabase } from "./issuance.js";
-import { COUNTDOWN_MS, pickPlan, secondaryMin, secondaryWindow, sideOf, timing } from "../src/presencePlan.js";
+import { COUNTDOWN_MS, planDelays, pickPlan, secondaryMin, secondaryWindow, sideOf, timing } from "../src/presencePlan.js";
 
 // The first 32 bits of a v4 UUID are random. Reconstruct the issued plan
 // from the stored nonce without trusting a client-supplied plan.
-const issuedPlan = (nonce: string, turnsOnly: boolean) =>
+export const issuedPlan = (nonce: string, turnsOnly: boolean) =>
   pickPlan(() => Number.parseInt(nonce.slice(0, 8), 16) / 2 ** 32, turnsOnly);
 
 const nonceMs = 120_000;
@@ -28,7 +29,13 @@ const pass = z.strictObject({
   challenge: z.tuple([step, step, step]), completedAt: z.number().int().positive(),
   attention: z.literal("ok"),
 });
-const storedPass = pass.extend({ plan: z.literal("turns").optional() });
+const storedPass = z.union([
+  pass.extend({ plan: z.literal("turns").optional() }),
+  z.strictObject({
+    method: z.literal("smartspectra-server"), liveSignal: z.literal(true), attention: z.literal("ok"),
+    completedAt: z.number().int(), challenge: z.array(z.strictObject({ action: step.shape.action })).length(3),
+  }),
+]);
 const result = z.discriminatedUnion("attention", [pass, pass.extend({
   attention: z.literal("low"), liveSignal: z.boolean(), challenge: z.array(step).max(3),
 })]);
@@ -120,4 +127,93 @@ export async function acceptedPresence(db: PolicyDatabase, proposal: string, dig
   const nonce = await hash(["pulsegate-presence-v1", challengeId, digest, row.id, row.result_hash]);
   return { id: row.id, hash: row.result_hash, nonce, expiresAt: row.expires_at,
     claim: { method: check.method, challenge: check.challenge.map(step => step.action), verifiedAt: row.used_at } };
+}
+
+// Unlike a companion, the recorder cannot observe when motion finishes.
+// Reserve time for motion between the two tones and for resetting after each pair.
+export function browserSchedule(nonce: string, turnsOnly: boolean) {
+  const plan = issuedPlan(nonce, turnsOnly);
+  const delays = planDelays(plan, undefined, 9000);
+  let cursor = COUNTDOWN_MS;
+  const cues = plan.map((action, i) => {
+    const { primary, secondary } = delays[i];
+    const eyes = action === "close-eyes";
+    const start = cursor;
+    const first = start + (eyes ? secondary : primary);
+    const second = first + 1200 + (eyes ? primary : secondary);
+    cursor = second + 2000;
+    return { start, first, second, end: cursor, instruction: instructions[action] };
+  });
+  return { plan, cues, duration: Math.max(20000, cursor + 300) };
+}
+
+export async function startBrowser(db: PolicyDatabase, owner: string, body: Record<string, unknown>) {
+  if (typeof body.id !== "string") return null;
+  const now = Date.now();
+  await prunePresence(db, now);
+  const nonce = crypto.randomUUID();
+  const turnsOnly = body.turnsOnly === true;
+  const schedule = browserSchedule(nonce, turnsOnly);
+  const row = await db.prepare(`INSERT INTO staging_presence
+    (id, proposal_id, action_hash, agent_id, approver_id, created_at, expires_at, turns_only, schedule)
+    SELECT ?, s.id, s.action_hash, 'browser-live', ?, ?, min(s.expires_at, ?), ?, ?
+    FROM staging_proposals s WHERE s.id = ? AND s.status = 'pending' AND s.require_presence = 1
+      AND s.expires_at > ? AND (SELECT count(*) FROM staging_presence
+        WHERE approver_id = ? AND agent_id = 'browser-live' AND created_at > ?) < 5
+    RETURNING expires_at AS expiresAt`)
+    .bind(nonce, owner, now, now + nonceMs, Number(turnsOnly), JSON.stringify(schedule),
+      body.id, now, owner, now - nonceMs).first();
+  return row && { nonce, ...row, ...schedule };
+}
+
+const activeBrowser = `id = ? AND agent_id = 'browser-live' AND approver_id = ?
+  AND EXISTS (SELECT 1 FROM current_presence r JOIN staging_proposals s ON s.id = r.proposal_id
+    JOIN staging_approvers a ON a.id = r.approver_id
+    WHERE r.id = staging_presence.id AND s.action_hash = r.action_hash AND s.require_presence = 1
+      AND s.status = 'pending' AND s.expires_at > ? AND a.revoked_at IS NULL)`;
+
+export async function claimBrowser(db: PolicyDatabase, owner: string, nonce: string) {
+  const now = Date.now();
+  // Charge before forwarding. Completing a proposal must not reset the limit.
+  const allowed = await db.prepare(`INSERT INTO live_limits VALUES (?, ?, 1)
+    ON CONFLICT(approver_id) DO UPDATE SET
+      attempts = CASE WHEN since <= ? THEN 1 ELSE attempts + 1 END,
+      since = CASE WHEN since <= ? THEN excluded.since ELSE since END
+    WHERE since <= ? OR attempts < 3 RETURNING since`)
+    .bind(owner, now, now - nonceMs, now - nonceMs, now - nonceMs).first<{ since: number }>();
+  if (!allowed) return "limit";
+  const row = await db.prepare(`UPDATE staging_presence SET used_at = ?
+    WHERE ${activeBrowser} AND expires_at > ? AND used_at IS NULL RETURNING schedule, expires_at AS expiresAt`)
+    .bind(now, nonce, owner, now, now).first<{ schedule: string; expiresAt: number }>();
+  return row && { ...row, since: allowed.since, claimedAt: now };
+}
+
+export async function releaseBrowser(db: PolicyDatabase, owner: string, nonce: string,
+  claim: { since: number; claimedAt: number }, timeout: boolean) {
+  // Release the nonce first. Refund the attempt only when the nonce was actually
+  // released, and only in the window we charged, so repeated timeouts cannot keep
+  // the shared container busy without ever spending an attempt.
+  const [released] = await db.batch([
+    db.prepare(`UPDATE staging_presence SET used_at = NULL, timeout_retried = timeout_retried + ?
+      WHERE id = ? AND approver_id = ? AND used_at = ? AND result_hash IS NULL AND expires_at > ?
+        AND (? = 0 OR timeout_retried = 0)`)
+      .bind(Number(timeout), nonce, owner, claim.claimedAt, Date.now(), Number(timeout)),
+    db.prepare(`UPDATE live_limits SET attempts = attempts - 1 WHERE approver_id = ? AND since = ? AND attempts > 0
+      AND EXISTS (SELECT 1 FROM staging_presence WHERE id = ? AND approver_id = ? AND used_at IS NULL AND result_hash IS NULL)`)
+      .bind(owner, claim.since, nonce, owner),
+  ]);
+  return released.meta.changes === 1;
+}
+
+export async function acceptBrowser(db: PolicyDatabase, owner: string, nonce: string, schedule: string) {
+  const now = Date.now();
+  const { plan } = JSON.parse(schedule) as ReturnType<typeof browserSchedule>;
+  const record = { method: "smartspectra-server", attention: "ok", liveSignal: true,
+    completedAt: now, challenge: plan.map(action => ({ action })) };
+  return db.prepare(`UPDATE staging_presence SET used_at = ?, result_json = ?, result_hash = ?, schedule = NULL,
+    expires_at = min(?, (SELECT expires_at FROM staging_proposals WHERE id = proposal_id))
+    WHERE ${activeBrowser} AND used_at < expires_at AND used_at >= ?
+      AND result_hash IS NULL AND schedule = ? RETURNING id`)
+    .bind(now, canonicalJSON(record), await hash(record), now + handoffMs,
+      nonce, owner, now, now - handoffMs, schedule).first();
 }

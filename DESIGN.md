@@ -246,3 +246,7 @@ answers 503 on the approval routes until a reviewed production release.
 ## Stripe test-mode demo
 Demo agent creates a Stripe test PaymentIntent; PulseGate approval gates
 confirmation. No live keys, test cards only, amount bound in action hash.
+
+## Optional browser live check
+
+With the staging Container binding, an approver session can request the same nonce-derived plan as the companion. A browser cannot see SDK feedback while recording, so the Worker draws paired delays with a nine-second budget and reserves 1.2 seconds for the first movement and two seconds for the return per step. D1 binds the fixed video timeline to the proposal, digest and account. The Worker spends the nonce before forwarding a bounded clip to a single-session SmartSpectra process. The container replays timestamped samples through the companion step detectors, checks attention, face coverage and a live signal, then destroys the SDK session. A still-current pass enters the existing hashed presence and passkey transaction as `smartspectra-server`. The browser supplies no verdict. Uploaded footage can still be fabricated.

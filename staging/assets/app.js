@@ -400,9 +400,183 @@ const presenceText = {
   done: "Step 2 of 2: Use your passkey to approve here.",
 };
 
+let liveAvailable;
+let liveAttempt;
+
+function syncLive(state) {
+  const option = byId("live-option");
+  const eligible = signedIn && (state === "needed" || state === "expired");
+  option.hidden = !eligible || !liveAvailable;
+  if (!eligible || liveAvailable !== undefined || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return;
+  liveAvailable = false;
+  fetch("/api/live/start", { method: "HEAD", cache: "no-store" })
+    .then(response => {
+      liveAvailable = response.status === 204;
+      if (liveAvailable) {
+        syncPresence();
+        if (reviewed) byId("consequences").textContent = consequenceText(reviewed);
+      }
+    })
+    .catch(() => { liveAvailable = undefined; });
+}
+
+function stopCapture(attempt) {
+  for (const timer of attempt.timers) clearTimeout(timer);
+  if (attempt.recorder?.state === "recording") attempt.recorder.stop();
+  attempt.stream?.getTracks().forEach(track => track.stop());
+  attempt.stream = null;
+  if (liveAttempt === attempt) byId("live-preview").srcObject = null;
+  if (attempt.audio) void attempt.audio.close();
+  attempt.audio = null;
+}
+
+function closeLive() {
+  if (liveAttempt) {
+    liveAttempt.abort.abort();
+    stopCapture(liveAttempt);
+    liveAttempt = null;
+  }
+  byId("live-dialog").close();
+  (byId("live-option").hidden ? byId("approve") : byId("live-option")).focus();
+}
+
+function showLiveConsent() {
+  byId("live-copy").hidden = false;
+  byId("live-preview").hidden = true;
+  byId("live-status").textContent = "";
+  byId("live-start").hidden = false;
+  byId("live-dismiss").textContent = "Not now";
+  byId("live-dialog").showModal();
+  byId("live-heading").focus();
+}
+
+function recordLive(attempt, schedule, mimeType) {
+  const { plan, cues, duration } = schedule;
+  const status = byId("live-status");
+  const chunks = [];
+  const recorder = new MediaRecorder(attempt.stream, { mimeType, videoBitsPerSecond: 2500000 });
+  attempt.recorder = recorder;
+  return new Promise((resolve, reject) => {
+    recorder.ondataavailable = event => chunks.push(event.data);
+    recorder.onerror = reject;
+    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType.split(";")[0] }));
+    recorder.start();
+    const clock = attempt.audio.currentTime;
+    const at = (ms, fn) => attempt.timers.push(setTimeout(fn, ms));
+    const say = (ms, text) => at(ms, () => { status.textContent = text; });
+    for (let n = 3; n; n--) say((3 - n) * 1000, "Face the camera. Starting in " + n);
+    cues.forEach(({ start, first, second, end, instruction }, i) => {
+      const eyes = plan[i] === "close-eyes";
+      say(start, (i + 1) + " of 3. " + instruction);
+      say(first, eyes ? "Close your eyes now." : (plan[i] === "turn-left" ? "Turn left" : "Turn right") + " now. Hold until the next tone.");
+      say(second, eyes ? "Open your eyes now." : "Face forward now.");
+      if (i === 2 && end < duration - 800) say(end, "Stay still while recording finishes.");
+      for (const ms of [first, second]) {
+        const tone = attempt.audio.createOscillator();
+        const volume = attempt.audio.createGain();
+        volume.gain.value = 0.15;
+        tone.connect(volume);
+        volume.connect(attempt.audio.destination);
+        tone.start(clock + ms / 1000);
+        tone.stop(clock + ms / 1000 + 0.14);
+      }
+    });
+    at(duration, () => stopCapture(attempt));
+  });
+}
+
+async function startLive() {
+  if (liveAttempt) return;
+  const attempt = { timers: [], abort: new AbortController() };
+  liveAttempt = attempt;
+  const { signal } = attempt.abort;
+  const id = proposalId;
+  const status = byId("live-status");
+  const video = byId("live-preview");
+  byId("live-copy").hidden = true;
+  byId("live-start").hidden = true;
+  byId("live-dismiss").textContent = "Cancel";
+  status.textContent = "Starting the camera…";
+  status.focus();
+  let passed = false;
+  let message = "Camera unavailable. Check your permissions and try again.";
+  try {
+    const mime = ["video/webm;codecs=vp8", "video/webm", "video/mp4"].find(type => MediaRecorder.isTypeSupported(type));
+    if (!mime) throw new Error();
+    attempt.audio = new AudioContext();
+    await attempt.audio.resume();
+    signal.throwIfAborted();
+    attempt.stream = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+    });
+    signal.throwIfAborted();
+    video.hidden = false;
+    video.srcObject = attempt.stream;
+    await video.play();
+    message = "Could not start the check. Try again in two minutes.";
+    const start = await fetch("/api/live/start", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }), signal,
+    });
+    if (!start.ok) throw new Error();
+    const schedule = await start.json();
+    signal.throwIfAborted();
+    message = "The recording failed. Try again.";
+    const clip = await recordLive(attempt, schedule, mime);
+    stopCapture(attempt);
+    signal.throwIfAborted();
+    video.hidden = true;
+    status.textContent = "Uploading and checking your video…";
+    message = "The check could not finish. Try again.";
+    const upload = () => fetch("/api/live/submit?nonce=" + encodeURIComponent(schedule.nonce), {
+      method: "POST", body: clip, signal,
+    });
+    let response = await upload();
+    if (response.status === 503 && response.headers.get("Retry-After") === "1") {
+      status.textContent = "Retrying the upload…";
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      signal.throwIfAborted();
+      response = await upload();
+    }
+    const result = await response.json();
+    passed = response.ok && result.pass === true;
+    if (passed) {
+      signal.throwIfAborted();
+      message = "Live check passed. Use your passkey to approve.";
+      await pollReview();
+    } else if (response.status === 429) message = "Too many checks. Wait two minutes before trying again.";
+    else if (result.reason === "no_face") message = "Keep your face in view for the whole check.";
+    else if (result.reason === "no_live_signal") message = "No live signal found. Try brighter, even light.";
+    else if (result.reason?.startsWith("step_missed:")) message = "A step was missed. Follow both tones for each step.";
+    else if (result.reason === "too_short") message = "The video was too short. Keep this page open during the check.";
+  } catch {
+    // Only display local copy, never camera or server error details.
+  } finally {
+    stopCapture(attempt);
+    if (liveAttempt === attempt) {
+      liveAttempt = null;
+      video.hidden = true;
+      status.textContent = message;
+      byId("live-copy").hidden = passed;
+      byId("live-start").hidden = passed;
+      byId("live-dismiss").textContent = passed ? "Continue" : "Not now";
+      status.focus();
+    }
+  }
+}
+
+byId("live-option").onclick = showLiveConsent;
+byId("live-start").onclick = startLive;
+byId("live-dismiss").onclick = closeLive;
+byId("live-dialog").oncancel = closeLive;
+window.addEventListener("pagehide", () => { if (liveAttempt) closeLive(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && liveAttempt?.audio) closeLive();
+});
+
 function syncPresence() {
   const state = proposalId ? presenceState(reviewed) : undefined;
   const panel = byId("presence-panel");
+  syncLive(state);
   panel.hidden = !state;
   if (!state) {
     byId("presence-steps").textContent = "";
@@ -420,7 +594,9 @@ function syncPresence() {
         "/#approve=" +
         proposalId,
     );
-  const text = presenceText[state];
+  const text = liveAvailable && state !== "done"
+    ? "Check here or open PulseGate on your computer and choose Start check."
+    : presenceText[state];
   if (byId("presence-steps").textContent !== text) byId("presence-steps").textContent = text;
 }
 
@@ -1744,6 +1920,7 @@ function focusRuleSection(id) {
 }
 
 async function route() {
+  if (byId("live-dialog").open) closeLive();
   if (deviceSheet.open) closeDeviceSheet();
   if (rejectSheet.open) rejectSheet.close();
   byId("push-link").hidden = true;
@@ -2162,7 +2339,7 @@ function consequenceText(item) {
     (item.waitingFor
       ? " " + accountHint
       : item.requirePresence && !item.presenceReady
-        ? " A live check on your computer comes first."
+        ? liveAvailable ? " A live check comes first." : " A live check on your computer comes first."
         : "")
   );
 }

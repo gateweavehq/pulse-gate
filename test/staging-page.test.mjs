@@ -2332,3 +2332,98 @@ test("Settings renders device labels literally, signs out other browsers and pro
   assert.deepEqual(calls.at(-2), ["/api/devices/companion/unlink", { agentId: "office" }]);
   assert.ok(find("No linked companions"));
 });
+
+test("browser camera is hidden on 404, waits for consent, follows server tones, stops before upload and retries", async () => {
+  const { context, node } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const dialog = node("live-dialog");
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  node("live-preview").play = async () => {};
+  let cameras = 0, stops = 0, starts = 0, pass = false;
+  const timers = new Map(), tones = [], uploads = [];
+  let firstUpload;
+  const cues = [3000, 8100, 13900].map(start => ({
+    start, first: start + 1081, second: start + 3124, end: start + 5000, instruction: "Turn left at the tone",
+  }));
+  Object.assign(context, {
+    AbortController, Blob,
+    setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
+    clearTimeout(ms) { timers.delete(ms); },
+    MediaRecorder: class {
+      static isTypeSupported(type) { return type === "video/mp4"; }
+      start() { this.state = "recording"; }
+      stop() { this.state = "inactive"; this.ondataavailable({ data: "test" }); this.onstop(); }
+    },
+    AudioContext: class {
+      currentTime = 0;
+      async resume() {}
+      close() {}
+      createGain() { return { gain: {}, connect() {} }; }
+      createOscillator() { return { connect() {}, start(at) { tones.push(at); }, stop() {} }; }
+    },
+  });
+  context.navigator.mediaDevices = {
+    async getUserMedia() {
+      cameras++;
+      return { getTracks: () => [{ stop() { stops++; } }] };
+    },
+  };
+  context.fetch = async () => new Response(null, { status: 404 });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  vm.runInContext("syncPresence()", context);
+  await flush();
+  assert.equal(node("live-option").hidden, true);
+  context.fetch = async (url, init) => {
+    if (init.method === "HEAD") return new Response(null, { status: 204 });
+    if (url === "/api/live/start") return Response.json({
+      plan: Array(3).fill("turn-left"), nonce: "nonce" + ++starts, cues, duration: 20000,
+    });
+    if (url.startsWith("/api/live/submit")) {
+      uploads.push([url, init.body.type, stops]);
+      if (uploads.length === 2) {
+        firstUpload = init.body;
+        return Response.json({ pass: false, reason: "processing_error" }, { status: 503, headers: { "Retry-After": "1" } });
+      }
+      pass = uploads.length === 3 && init.body === firstUpload;
+      return Response.json({ pass, reason: pass ? null : "no_face" });
+    }
+    if (url === "/api/proposal") return Response.json({ status: "pending", presenceReady: pass });
+    assert.fail(url);
+  };
+  vm.runInContext("liveAvailable = undefined; syncPresence()", context);
+  await flush();
+  assert.equal(node("live-option").hidden, false);
+  node("live-option").onclick();
+  assert.equal(dialog.open, true);
+  assert.equal(node("live-copy").hidden, false);
+  assert.equal(cameras, 0);
+  node("live-dismiss").onclick();
+  assert.equal(cameras, 0);
+  node("live-option").onclick();
+  for (let i = 1; i <= 2; i++) {
+    const done = node("live-start").onclick();
+    await flush();
+    assert.equal(cameras, i);
+    assert.deepEqual(tones.splice(0), cues.flatMap(c => [c.first / 1000, c.second / 1000]));
+    timers.get(0)();
+    assert.match(node("live-status").textContent, /Starting in 3/);
+    for (const cue of cues) {
+      timers.get(cue.first)();
+      assert.match(node("live-status").textContent, /Turn left now/);
+      timers.get(cue.second)();
+      assert.match(node("live-status").textContent, /Face forward/);
+    }
+    timers.get(20000)();
+    if (i === 2) {
+      await flush();
+      assert.match(node("live-status").textContent, /Retrying/);
+      assert.deepEqual(uploads[1], ["/api/live/submit?nonce=nonce2", "video/mp4", 2]);
+      timers.get(1000)();
+    }
+    await done;
+    assert.deepEqual(uploads.at(-1), ["/api/live/submit?nonce=nonce" + i, "video/mp4", i]);
+    assert.match(node("live-status").textContent, i === 1 ? /face in view/ : /passed/);
+    assert.equal(node("live-copy").hidden, i === 2);
+  }
+  assert.equal(node("live-option").hidden, true);
+});

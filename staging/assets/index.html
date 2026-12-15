@@ -108,9 +108,11 @@
           <p id="consequences"></p>
           <div id="presence-panel" hidden><strong id="presence-state" role="status"></strong>
             <p id="presence-steps"></p>
+            <button hidden type="button" id="live-option">Check with this device's camera</button>
             <a id="send-link" href="mailto:?subject=PulseGate">Email this link to your computer</a>
           </div>
           <div id="camera-consent" hidden>
+            <strong>Desktop companion</strong>
             <ul id="camera-summary"><!-- consent summary --></ul>
             <details id="camera-details"><summary>Camera and privacy terms</summary><p id="consent-text"></p></details>
           </div>
@@ -139,6 +141,19 @@
         </div>
       </section>
     </div>
+    <dialog id="live-dialog" aria-labelledby="live-heading">
+      <h2 id="live-heading" tabindex="-1">Camera check</h2>
+      <p id="live-status" tabindex="-1" role="status" aria-live="polite"></p>
+      <video hidden muted playsinline id="live-preview" aria-label="Camera preview"></video>
+      <div id="live-copy">
+        <p>We record about 20 seconds of video of your face, without sound. The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. We delete it right away and never store it.</p>
+        <p>If the server is busy or times out, we may resend the same clip once.</p>
+        <p>Only measurements without video may reach Presage. We still need to verify this traffic independently. Of the measurements, we keep only the pass or fail result. Your approval receipt includes the step names and check time.</p>
+        <p>Turn up the volume. Face the camera in good light. Follow each tone and hold your position until the next tone.</p>
+      </div>
+      <button type="button" id="live-start">Start the camera</button>
+      <button type="button" id="live-dismiss">Not now</button>
+    </dialog>
     <dialog id="reject-sheet" aria-labelledby="reject-title">
       <h2 id="reject-title">Reject this request?</h2>
       <form id="reject-form">
