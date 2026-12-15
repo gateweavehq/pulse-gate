@@ -1306,6 +1306,7 @@ details p { margin: 0 0 14px; }
 @media (forced-colors: active) {
   .approve-app :is([role="status"], [role="alert"], #first-payment, #reauth, .rule-warning, #copied, .approved strong, #notice, #outcome, .section-info)::before {
     forced-color-adjust: none;
-    background-color: CanvasText;
+    /* !important: the icon rules above set background with higher specificity. */
+    background-color: CanvasText !important;
   }
 }
