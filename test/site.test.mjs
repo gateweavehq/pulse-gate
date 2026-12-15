@@ -149,7 +149,7 @@ test("privacy separates live check validity from receipt expiry", () => {
   assert.match(html, /approval receipt is separate. It expires 120 seconds/i);
   assert.match(html, /consent before opening the camera every time.*Cancel leaves the request pending/);
   assert.match(html, /contacts Presage to validate its API key/);
-  assert.match(html, /pass or fail result, completed step names and timing/);
+  assert.match(html, /completed step names and timing[^.]*\. It also sends[^.]*the result of the check/);
   assert.match(html, /developer recording is off by default/i);
 });
 
