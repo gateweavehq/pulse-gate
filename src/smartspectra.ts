@@ -63,7 +63,7 @@ window.createRealSignal = (): RealSignal => {
   };
   return {
     holdCrop(held) { frame?.holdCrop(held); },
-    async start(onSample, onError, onStream) {
+    async start(onSample, onError, onStream, allowVirtualCamera) {
       if (stopped) return;
       const sample: SignalSample = {
         freshPulse: false, pulseBpm: null, validation: "pending", ts: 0,
@@ -150,9 +150,18 @@ window.createRealSignal = (): RealSignal => {
         stream.getTracks().forEach(track => track.stop());
         return;
       }
+      // Permission exposes device labels. Check the selected physical input
+      // before creating a crop, publishing samples or opening preflight.
+      const track = stream.getVideoTracks?.()[0];
+      const devices = await navigator.mediaDevices.enumerateDevices?.();
+      if (stopped) return;
+      const id = track?.getSettings?.().deviceId;
+      const selected = id && devices?.find(d => d.kind === "videoinput" && d.deviceId === id);
+      const virtual = /obs|manycam|snap camera|e2esoft|vcam|unity|virtual|fake|droidcam|xsplit/i
+        .test([track?.label, selected && selected.label].join(" "));
+      if (virtual && !allowVirtualCamera) return onError("virtual-camera");
       // The SDK and the preview see the auto-framed crop when the browser supports it.
       frame = typeof createAutoFrame === "function" ? createAutoFrame(stream) : undefined;
-      const track = stream.getVideoTracks?.()[0];
       physical = track;
       camera = (track?.label || "default").replace(/[^\w .()-]/g, "").slice(0, 80);
       if (typeof createTuner === "function") {
@@ -172,7 +181,7 @@ window.createRealSignal = (): RealSignal => {
       const measured = frame?.stream ?? stream;
       sample.frameWidth = frame ? 640 : track?.getSettings?.().width;
       sample.frameHeight = frame ? 480 : track?.getSettings?.().height;
-      onStream?.(measured);
+      onStream?.(measured, virtual);
       if (stopped) return;
       sdk.useMediaStream(measured);
       if (stopped) return;

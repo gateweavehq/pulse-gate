@@ -70,8 +70,9 @@ function createWindow(): void {
     win.once("closed", () => ipcMain.removeListener("smartspectra:attach", protect));
     bindSmartSpectraIpc(win, { logger: () => {} });
   });
+  const debug = (process.env.PULSEGATE_DEBUG || env.PULSEGATE_DEBUG) === "1";
   wc.ipc.handle("pulsegate:config", () => ({
-    debug: (process.env.PULSEGATE_DEBUG || env.PULSEGATE_DEBUG) === "1",
+    debug, allowVirtualCamera: debug && (process.env.PULSEGATE_ALLOW_VIRTUAL_CAMERA || env.PULSEGATE_ALLOW_VIRTUAL_CAMERA) === "1",
     realAvailable: available, hasApiKey: Boolean(key.trim()),
     apiUrl: process.env.PULSEGATE_API_URL || env.PULSEGATE_API_URL || "http://localhost:8787",
     record, staging: Boolean(origin && agentKey),

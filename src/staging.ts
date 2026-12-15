@@ -184,7 +184,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       if (!uuid.test(id) || !uuid.test(nonce)) throw new Error("Invalid presence reference");
       return post("presence/finish", { id, nonce, result: {
         method: result.method, liveSignal: result.liveSignal, completedAt: result.completedAt,
-        attention: result.attention, challenge: result.challenge.map(({ action, duration }) => ({ action, duration })),
+        attention: result.attention, challenge: result.challenge.map(({ action, side, cueDelayMs, reactionMs }) => ({ action, side, cueDelayMs, reactionMs })),
       } });
     },
     async openApproval(id: unknown) {

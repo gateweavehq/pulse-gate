@@ -22,11 +22,11 @@ const sample = pulseBpm => ({ pulseBpm, freshPulse: pulseBpm !== null, breathRat
 
 const { mesh, countdown, preview } = require("./eye-frames.cjs");
 function actionFrame(i, bpm) {
-  return { ...sample(bpm), frameWidth: 640, landmarks: mesh(i < 4 ? .2 : 1, undefined, i === 5 ? .6 : .5) };
+  return { ...sample(bpm), landmarkTimestamp: Date.now() * 1000, frameWidth: 640, landmarks: mesh(i < 4 ? .2 : 1, undefined, i === 7 ? .6 : i === 11 ? .4 : .5) };
 }
 function continuousPulse(t, emit, bpm = 72) {
   countdown(t, emit, sample(bpm));
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 13; i++) {
     if (i) t.mock.timers.tick(300);
     emit(actionFrame(i, bpm));
   }
@@ -60,6 +60,8 @@ test("mock unlocks and stops after two continuous seconds of pulse", async t => 
   t.mock.timers.tick(3000);
   t.mock.timers.tick(1000);
   t.mock.timers.tick(1000);
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(1000);
   emit(sample(null));
   emit(sample(73));
   t.mock.timers.tick(1000);
@@ -76,14 +78,14 @@ test("mock unlocks and stops after two continuous seconds of pulse", async t => 
   assert.equal(ui.snapshot().phase, "approved");
 });
 
-test("the measurement window ends 30 seconds after the first good frame at 10 seconds", async t => {
+test("the measurement window ends 39 seconds after the first good frame at 10 seconds", async t => {
   const signal = { start: t.mock.fn(), stop: t.mock.fn() };
   const { ui, realStart } = renderer(t, signal);
   await realStart();
   const emit = signal.start.mock.calls[0].arguments[0];
   t.mock.timers.tick(10_000);
   continuousPulse(t, emit, null);
-  t.mock.timers.tick(14_900);
+  t.mock.timers.tick(22_400);
   emit(sample(null));
   assert.equal(ui.snapshot().phase, "waiting");
   assert.equal(ui.snapshot().remaining, 10_000);
@@ -119,9 +121,9 @@ test("verification releases the camera and recording once and ignores late SDK s
   const before = ui.snapshot();
   emit(sample(98));
   assert.equal(ui.snapshot(), before);
-  assert.equal(recording.sample.mock.callCount(), 18);
+  assert.equal(recording.sample.mock.callCount(), 23);
   const events = recording.stop.mock.calls[0].arguments[0].slice().reverse().join("\n");
-  assert.match(events, /Step 1 of 2: close-eyes.*Completed close-eyes in 1.2s.*Step 2 of 2: turn-left.*Completed turn-left in 0.6s/s);
+  assert.match(events, /Step 1 of 3: close-eyes.*Completed close-eyes in 1.2s.*Step 2 of 3: turn-left.*Completed turn-left in 1.2s.*Step 3 of 3: turn-right/s);
   ui.answer(response(true));
   assert.equal(ui.snapshot().phase, "approved");
   assert.equal(signal.stop.mock.callCount(), 1);
@@ -132,7 +134,7 @@ test("Approve expires after 60 seconds in verified", async t => {
   ui.start();
   await ui.continueCheck();
   const emit = mock.start.mock.calls[0].arguments[0];
-  for (let i = 0; i <= 7; i++) {
+  for (let i = 0; i <= 9; i++) {
     if (i) t.mock.timers.tick(1000);
     emit(sample(72));
   }
@@ -533,7 +535,7 @@ test("one pulse followed by validation and status for three seconds cannot verif
   await s.open();
   s.code(0);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
-  assert.equal(s.ui.snapshot().completed.length, 2);
+  assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse();
   for (let i = 0; i < 10; i++) {
     t.mock.timers.tick(300);
@@ -550,7 +552,7 @@ test("the same pulse measurement repeated in later packets cannot verify", async
   await s.open();
   s.code(0);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
-  assert.equal(s.ui.snapshot().completed.length, 2);
+  assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse(1_000_000);
   for (let i = 0; i < 10; i++) { t.mock.timers.tick(300); s.code(0); s.pulse(1_000_000); }
   assert.equal(s.ui.snapshot().phase, "waiting");
@@ -562,7 +564,7 @@ test("a pulse measurement without a timestamp is not counted as fresh", async t 
   await s.open();
   s.code(0);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
-  assert.equal(s.ui.snapshot().completed.length, 2);
+  assert.equal(s.ui.snapshot().completed.length, 3);
   for (let i = 0; i < 10; i++) { s.events.emit("metrics", { cardio: { pulseRate: [{ value: 72 }] } }); t.mock.timers.tick(300); s.code(0); }
   assert.equal(s.ui.snapshot().phase, "waiting");
   s.ui.close();
@@ -573,7 +575,7 @@ test("losing the face restarts the two seconds of fresh pulse", async t => {
   await s.open();
   s.code(0);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
-  assert.equal(s.ui.snapshot().completed.length, 2);
+  assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse();
   for (let i = 0; i < 5; i++) { t.mock.timers.tick(300); s.pulse(); }
   s.code(1);
@@ -594,7 +596,7 @@ test("two seconds without pulse resets the lock despite good validation", async 
   await s.open();
   s.code(0);
   continuousPulse(t, sample => s.events.emit("metrics", metrics(sample)), null);
-  assert.equal(s.ui.snapshot().completed.length, 2);
+  assert.equal(s.ui.snapshot().completed.length, 3);
   s.pulse();
   t.mock.timers.tick(1000);
   s.pulse();
@@ -709,16 +711,16 @@ test("SDK packets with a held closure and reopening pass with attention ok", asy
     assert.equal(s.ui.snapshot().challenge, null);
     t.mock.timers.tick(1000);
   }
-  for (let ms = 50; ms <= 2500; ms += 50) {
+  for (let ms = 50; ms <= 3600; ms += 50) {
     t.mock.timers.tick(50);
-    const packet = metrics({ ...sample(72), landmarks: mesh(ms >= 550 && ms < 1450 ? .2 : 1, undefined, ms === 2100 ? .6 : .5),
+    const packet = metrics({ ...sample(72), landmarks: mesh(ms >= 550 && ms < 1700 ? .2 : 1, undefined, ms === 2550 ? .6 : ms === 3450 ? .4 : .5),
       blinking: [{ timestamp: { toString: () => String(Date.now() * 1000) }, stable: true,
-        detected: ms >= 550 && ms < 1450 }] });
+        detected: ms >= 550 && ms < 1700 }] });
     packet.face.landmarks[0].timestamp = (ms + 400) * 1000;
     s.events.emit("metrics", packet);
-    if (ms === 1250) assert.equal(s.ui.snapshot().openEyes, true);
-    if (ms === 1450) assert.equal(s.ui.snapshot().challenge, "turn-left");
-    if (ms === 2100) assert.equal(s.ui.snapshot().returning, true);
+    if (ms === 1350) assert.equal(s.ui.snapshot().openEyes, true);
+    if (ms === 1700) assert.equal(s.ui.snapshot().challenge, "turn-left");
+    if (ms === 2550) assert.equal(s.ui.snapshot().returning, true);
   }
   assert.equal(s.ui.snapshot().attention, "ok");
   assert.equal(s.ui.snapshot().phase, "verified");
@@ -756,10 +758,12 @@ test("batched captures can earn a cue but cannot reopen before it sounds", async
   }
   batch(12, 0, () => 1);
   t.mock.timers.tick(3000);
-  batch(18, 3000, i => i < 16 ? .3 : 1);
+  batch(20, 3000, i => i < 18 ? .3 : 1);
+  assert.equal(s.ui.snapshot().openEyes, false);
+  batch(18, 4000, () => .3);
   assert.equal(s.ui.snapshot().openEyes, true);
   assert.equal(s.ui.snapshot().completed.length, 0);
   t.mock.timers.tick(150);
-  batch(1, 4000, () => 1);
+  batch(1, 5150, () => 1);
   assert.equal(s.ui.snapshot().completed[0].action, "close-eyes");
 });

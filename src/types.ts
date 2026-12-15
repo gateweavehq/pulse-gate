@@ -49,7 +49,8 @@ export interface RealSignal {
   start(
     onSample: (sample: SignalSample) => void,
     onError: (detail?: string) => void,
-    onStream?: (stream: MediaStream) => void,
+    onStream?: (stream: MediaStream, virtual?: boolean) => void,
+    allowVirtualCamera?: boolean,
   ): Promise<void>;
   stopProcessing?(): void;
   stop(): void;
@@ -59,7 +60,7 @@ export type ProposalStatus = "pending" | "approved" | "redeemed" | "expired" | "
 export interface PresenceResult {
   method: "smartspectra";
   liveSignal: boolean;
-  challenge: { action: import("./liveness").Action; duration: number }[];
+  challenge: import("./presencePlan").StepResult[];
   completedAt: number;
   attention: "ok" | "low";
 }
@@ -73,11 +74,11 @@ export interface StagingProposal {
 declare global {
   interface Window {
     pulsegate: {
-      config(): Promise<{ debug?: boolean; realAvailable: boolean; record?: boolean; staging?: boolean }>;
+      config(): Promise<{ debug?: boolean; allowVirtualCamera?: boolean; realAvailable: boolean; record?: boolean; staging?: boolean }>;
       pending(): Promise<StagingProposal[]>;
       status(id: string): Promise<{ status: ProposalStatus; approverName?: string }>;
       watchStatus(id: string, update: (status: ProposalStatus) => void): () => void;
-      startPresence(id: string): Promise<{ nonce: string; approverName?: string } | { limited: true }>;
+      startPresence(id: string): Promise<{ nonce: string; plan: import("./presencePlan").Plan; approverName?: string } | { limited: true }>;
       finishPresence(input: { id: string; nonce: string; result: PresenceResult }): Promise<{ expiresAt: number }>;
       openApproval(id: string): Promise<void>;
       saveRecording?(session: string, name: string, bytes: Uint8Array): Promise<void>;

@@ -39,12 +39,14 @@ export function guidePrompt(s: Snapshot) {
   if (s.phase === "idle" && s.timedOut) return s.notice;
   if (s.phase !== "waiting" && s.phase !== "submitting" && s.phase !== "verified") return "";
   if (s.dim) return dimHint;
-  if (s.completed.length === 2) return "Done";
+  if (s.completed.length === 3) return "Done";
   if (!s.challenge || s.phase !== "waiting") return "";
-  if (s.challenge === "close-eyes") return s.openEyes ? "Open your eyes" : "Close your eyes";
-  if (s.returning) return "Now look back";
-  const turn = s.challenge === "turn-left" ? "Turn your head left" : "Turn your head right";
-  return s.fallback ? "Eye step unavailable. " + turn : turn;
+  if (s.challenge === "close-eyes") {
+    if (s.openEyes) return "Open your eyes";
+    return s.early ? "Keep them closed until the tone" : instructions["close-eyes"];
+  }
+  if (s.returning || !s.turnNow) return "Face forward";
+  return s.challenge === "turn-left" ? "Turn left now" : "Turn right now";
 }
 
 export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean }) {
@@ -52,11 +54,12 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
   const [flash, setFlash] = useState(false);
   const prompt = guidePrompt(s);
   const opening = s.phase === "waiting" && s.challenge === "close-eyes" && s.openEyes;
+  const now = s.phase === "waiting" && !!s.challenge && (opening || (s.turnNow && !s.returning));
   useEffect(() => {
-    if (opening) {
+    if (now) {
       try { chime(); } catch { /* Speech and text remain available. */ }
     }
-  }, [opening]);
+  }, [now]);
   const last = s.completed.at(-1);
   useEffect(() => {
     speak(prompt, muted);
@@ -65,7 +68,6 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
   useEffect(() => {
     if (!last) { setFlash(false); return; }
     setFlash(true);
-    try { chime(); } catch { /* Audio output is optional. */ }
     const timer = setTimeout(() => setFlash(false), 650);
     return () => clearTimeout(timer);
   }, [last]);
@@ -76,20 +78,22 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
   const showCue = active && !s.dim && s.challenge;
   return <>
     {(active || s.phase === "consent") && <div className="guide">
+      {s.virtual && s.stream && <strong role="alert" className="virtual-warning">Virtual camera allowed (debug)</strong>}
       <button type="button" aria-label={muted ? "Unmute voice" : "Mute voice"} onClick={() => {
         saveVoiceMuted(!muted);
         setMuted(!muted);
       }}>{muted ? <VolumeX /> : <Volume2 />}{muted ? "Unmute" : "Mute"}</button>
-      {active && <div role="status" aria-live="polite" aria-atomic="true">
+      <span className="sr-only" aria-live="assertive">{now && "Now"}</span>
+      {active && <div data-cue={now} role="status" aria-live="polite" aria-atomic="true">
         {s.countdown > 0 && <><b aria-hidden="true">{s.countdown}</b>Get ready</>}
-        {showCue && <div aria-hidden="true" key={s.challenge} className={reduced ? "cue" : "cue animate-guide"}>
+        {showCue && <div aria-hidden="true" key={s.challenge} className={reduced || (!closing && !s.turnNow) ? "cue" : "cue animate-guide"}>
           {closing ? <div className="eye-cue">
             {!reduced && <Eye />}<EyeClosed /><AudioLines />
-          </div> : opening ? <Eye /> : <div className="turn" data-right={(s.challenge === "turn-right") !== s.returning}>
+          </div> : opening ? <Eye /> : !s.turnNow ? <Smile /> : <div className="turn" data-right={(s.challenge === "turn-right") !== s.returning}>
             <ArrowLeft /><Smile />
           </div>}
         </div>}
-        {s.dim ? prompt : showCue ? (closing ? instructions["close-eyes"] : prompt) : !s.countdown && !success && (s.completed.length ? "Hold still" : "Look at the camera")}
+        {s.dim || showCue ? prompt : !s.countdown && !success && (s.completed.length ? "Hold still" : "Look at the camera")}
       </div>}
     </div>}
     {success && <div className="step-success" data-next={!!showCue} aria-hidden="true"><Check /></div>}

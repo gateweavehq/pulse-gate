@@ -14,8 +14,9 @@ function mesh(left = 1, right = left, x = .5) {
 }
 
 function countdown(t, emit, sample) {
+  const start = sample.landmarkTimestamp ?? Date.now() * 1000;
   for (let i = 0; i < 10; i++) {
-    emit({ fps: 30, ...sample, frameWidth: 640, landmarks: mesh() });
+    emit({ fps: 30, ...sample, landmarkTimestamp: start + i * 33000, frameWidth: 640, landmarks: mesh() });
     t.mock.timers.tick(33);
   }
   t.mock.timers.tick(2670);

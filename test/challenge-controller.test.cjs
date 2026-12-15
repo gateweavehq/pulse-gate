@@ -4,7 +4,7 @@ const { Controller } = require("../dist/ui/controller");
 
 const { mesh, countdown } = require("./eye-frames.cjs");
 
-function hold(frame, ms = 900, options = {}) {
+function hold(frame, ms = 1200, options = {}) {
   for (let i = 0; i < ms / 100 * 3; i++) frame(i % 3 === 2 ? 34 : 33, { detected: true, ...options });
   frame(33, { bpm: options.bpm });
 }
@@ -13,7 +13,8 @@ async function setup(t, calibrate = true, choice = .5) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1000 });
   let emit;
   const real = () => ({ start(callback) { emit = callback; }, stop() {} });
-  const ui = new Controller({ mock: { stop() {} }, real, rng: () => choice }); // left then close eyes
+  const draws = [choice];
+  const ui = new Controller({ mock: { stop() {} }, real, rng: () => draws.shift() ?? 0 });
   ui.configure({ realAvailable: true });
   ui.selectReal(true);
   ui.start();
@@ -22,7 +23,7 @@ async function setup(t, calibrate = true, choice = .5) {
   function frame(ms, { bpm = 72, code = 0, x = .5, detected = false, left = detected ? .2 : 1, right = left, landmarks = mesh(left, right, x) } = {}) {
     t.mock.timers.tick(ms);
     emit({ fps: 30, frameWidth: 640, pulseBpm: bpm, freshPulse: bpm !== null, breathRate: null, waveform: 0, validationCode: code,
-      landmarks, blinking: [{ detected, timestamp: Date.now() * 1000 }] });
+      landmarks, landmarkTimestamp: Date.now() * 1000, blinking: [{ detected, timestamp: Date.now() * 1000 }] });
   }
   if (calibrate) countdown(t, emit, { validationCode: 0, pulseBpm: null });
   else {
@@ -32,21 +33,39 @@ async function setup(t, calibrate = true, choice = .5) {
   return { ui, frame };
 }
 
+function turn(frame, x, options = {}) {
+  frame(600, options);
+  frame(200, { ...options, x });
+  frame(100, options);
+}
+
+test("turn starting before the cue cannot count even if it finishes afterward", async t => {
+  const { ui, frame } = await setup(t);
+  frame(0);
+  frame(500, { x: .52 });
+  frame(500, { x: .58 });
+  frame(200);
+  assert.equal(ui.snapshot().completed.length, 0);
+  assert.equal(ui.snapshot().phase, "idle");
+});
+
 test("pulse alone cannot verify while challenges are pending", async t => {
   const { ui, frame } = await setup(t);
   frame(0); frame(1000); frame(1000);
   assert.equal(ui.snapshot().phase, "waiting");
   frame(10, { x: .57 }); frame(10);
   hold(frame);
+  turn(frame, .42);
   assert.equal(ui.snapshot().phase, "verified");
 });
 
 test("completed challenges wait for two seconds of fresh pulse", async t => {
   const { ui, frame } = await setup(t);
   const empty = { bpm: null };
-  frame(0, empty); frame(50, { ...empty, x: .57 }); frame(50, empty);
-  hold(frame, 900, empty);
-  assert.equal(ui.snapshot().completed.length, 2);
+  frame(0, empty); turn(frame, .57, empty);
+  hold(frame, 1200, empty);
+  turn(frame, .42, empty);
+  assert.equal(ui.snapshot().completed.length, 3);
   assert.equal(ui.snapshot().phase, "waiting");
   frame(10); frame(1000); frame(1000);
   assert.equal(ui.snapshot().phase, "verified");
@@ -65,10 +84,11 @@ test("turn timeout explains the direction and retry returns to consent", async t
 for (const [code, gap, preserved] of [[3, 500, true], [17, 1500, true], [3, 1501, false], [1, 500, false]]) {
   test(`turn code ${code} for ${gap} ms ${preserved ? "preserves" : "resets"} the pulse lock`, async t => {
     const { ui, frame } = await setup(t);
-    frame(0); frame(1000); frame(0, { code });
-    frame(gap, { x: .58 }); frame(100);
+    frame(0); turn(frame, .58);
     hold(frame);
-    assert.equal(ui.snapshot().completed.length, 2);
+    frame(600); frame(0, { code });
+    frame(gap, { x: .42 }); frame(100);
+    assert.equal(ui.snapshot().completed.length, 3);
     assert.equal(ui.snapshot().phase, preserved ? "verified" : "waiting");
   });
 }
@@ -96,6 +116,7 @@ test("one blink times out only after the countdown and twelve full seconds", asy
   const { ui, frame } = await setup(t, true, 0);
   assert.equal(ui.snapshot().promptedAt, 3000);
   hold(frame, 400);
+  assert.equal(require("../dist/ui/Guide").guidePrompt(ui.snapshot()), "Keep them closed until the tone");
   t.mock.timers.tick(11999 - 433);
   assert.equal(ui.snapshot().phase, "waiting");
   assert.equal(ui.snapshot().challenge, "close-eyes");
@@ -110,9 +131,10 @@ test("one blink times out only after the countdown and twelve full seconds", asy
 
 test("ten ordinary blinks stay ok, even with many adjacent positive samples", async t => {
   const { ui, frame } = await setup(t);
-  for (let i = 0; i < 100; i++) frame(50, { detected: i % 10 < 7 });
+  for (let i = 0; i < 100; i++) frame(25, { detected: i % 10 < 7 });
   frame(50, { x: .58 }); frame(50);
   hold(frame);
+  turn(frame, .42);
   assert.equal(ui.snapshot().attention, "ok");
   assert.equal(ui.snapshot().phase, "verified");
 });
@@ -130,14 +152,14 @@ function simulated(t, transform) {
   return ui;
 }
 
-test("photo with face and no pulse never completes even with both mock steps", async t => {
+test("photo with face and no pulse never completes even with all mock steps", async t => {
   const ui = simulated(t, s => ({ ...s, pulseBpm: null, freshPulse: false, waveform: 0, validationCode: 0 }));
   let verified = false;
   ui.subscribe(() => { if (ui.snapshot().phase === "verified") verified = true; });
   ui.start();
   await ui.continueCheck();
-  for (let i = 0; i < 320; i++) t.mock.timers.tick(100);
-  assert.equal(ui.snapshot().completed.length, 2);
+  for (let i = 0; i < 410; i++) t.mock.timers.tick(100);
+  assert.equal(ui.snapshot().completed.length, 3);
   assert.equal(ui.snapshot().phase, "idle");
   assert.equal(verified, false);
 });
@@ -191,7 +213,7 @@ test("real check waits for acceptance and sends only completed steps and presenc
   const ui = new Controller({ rng: () => 0, mock: new MockSignal(),
     real: () => ({ start(callback) { emit = callback; }, stop() {} }),
     presence: {
-      async startPresence(value) { assert.equal(value, id); return { nonce }; },
+      async startPresence(value) { assert.equal(value, id); return { nonce, plan: ["close-eyes", "turn-right", "turn-left"] }; },
       finishPresence(value) { sent = value; return new Promise(done => { resolve = done; }); },
     },
   });
@@ -205,14 +227,18 @@ test("real check waits for acceptance and sends only completed steps and presenc
   emit({ fps: 30, validationCode: 0 });
   await Promise.resolve();
   countdown(t, emit, { validationCode: 0, pulseBpm: null });
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 13; i++) {
     if (i) t.mock.timers.tick(300);
     emit({ fps: 30, frameWidth: 640, pulseBpm: 72, freshPulse: true, breathRate: null, waveform: .3, validationCode: 0,
-      landmarks: mesh(i < 4 ? .2 : 1, undefined, i === 5 ? .6 : .5) });
+      landmarkTimestamp: Date.now() * 1000, landmarks: mesh(i < 4 ? .2 : 1, undefined, i === 7 ? .4 : i === 11 ? .6 : .5) });
   }
   assert.equal(ui.snapshot().phase, "submitting");
-  assert.deepEqual(sent, { id, nonce, result: { method: "smartspectra", attention: "ok", completedAt: 18100,
-    liveSignal: true, challenge: [{ action: "close-eyes", duration: 1200 }, { action: "turn-left", duration: 600 }] } });
+  assert.deepEqual(sent, { id, nonce, result: { method: "smartspectra", attention: "ok", completedAt: 19600,
+    liveSignal: true, challenge: [
+      { action: "close-eyes", side: null, cueDelayMs: 800, reactionMs: 300 },
+      { action: "turn-right", side: "right", cueDelayMs: 600, reactionMs: 300 },
+      { action: "turn-left", side: "left", cueDelayMs: 600, reactionMs: 300 },
+    ] } });
   resolve({ expiresAt: Date.now() + 45000 });
   await Promise.resolve();
   assert.equal(ui.snapshot().phase, "verified");
@@ -244,7 +270,7 @@ test("consent gates getUserMedia and nonce on every check and Cancel keeps the r
     } : {},
   });
   const id = crypto.randomUUID();
-  const startPresence = t.mock.fn(async () => ({ nonce: crypto.randomUUID() }));
+  const startPresence = t.mock.fn(async () => ({ plan: ["close-eyes", "turn-left", "turn-right"], nonce: crypto.randomUUID() }));
   const finishPresence = t.mock.fn(async () => ({}));
   const ui = new Controller({ mock: new MockSignal(), real: window.createRealSignal, presence: { startPresence, finishPresence } });
   t.after(ui.close);
@@ -265,7 +291,7 @@ test("consent gates getUserMedia and nonce on every check and Cancel keeps the r
     const browser = require("node:fs").readFileSync("staging/assets/index.html", "utf8");
     assert.match(browser, /Camera used only for this check.*<details id="camera-details"><summary>Details<.*id="consent-text"/s);
     const copy = html.match(/id="consent-text">([^<]+)/)[1].replaceAll("&#x27;", "\u0027");
-    assert.equal(copy, "The camera is used only for this check. Video is processed on this computer and never leaves it. The SmartSpectra software checks its license with Presage's servers; video and images never leave this computer. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time.");
+    assert.equal(copy, "The camera is used only for this check. Video is processed on this computer and never leaves it. The SmartSpectra software checks its license with Presage's servers; video and images never leave this computer. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names, sides, cue delays and reaction times, and completion time. You can cancel at any time.");
     assert.equal(copy, require("../shared/consent.cjs").consentText);
   }
   consent(0);
@@ -320,7 +346,7 @@ test("companion and browser UI avoid forbidden wording", () => {
 
 test("missing second-step eye points preserves the first turn and prompts the opposite turn", async t => {
   const { ui, frame } = await setup(t);
-  frame(200, { x: .58 }); frame(200);
+  frame(0); turn(frame, .58);
   const completed = ui.snapshot().completed;
   assert.equal(ui.snapshot().challenge, "close-eyes");
   frame(33, { landmarks: [[.5, .4]] });
@@ -329,9 +355,11 @@ test("missing second-step eye points preserves the first turn and prompts the op
   assert.equal(ui.snapshot().challenge, "turn-right");
   assert.deepEqual(ui.snapshot().completed, completed);
   const { guidePrompt } = require("../dist/ui/Guide");
-  assert.equal(guidePrompt(ui.snapshot()), "Eye step unavailable. Turn your head right");
+  assert.equal(guidePrompt(ui.snapshot()), "Face forward");
+  frame(600);
+  assert.equal(guidePrompt(ui.snapshot()), "Turn right now");
   frame(200, { x: .42 });
-  assert.equal(guidePrompt(ui.snapshot()), "Now look back");
+  assert.equal(guidePrompt(ui.snapshot()), "Face forward");
   frame(200);
   assert.deepEqual(ui.snapshot().completed.map(step => step.action), ["turn-left", "turn-right"]);
 });
@@ -348,7 +376,7 @@ for (const debug of [false, true]) {
   });
 }
 
-test("900 ms closure cues tone and voice at 700 ms and passes only on reopening", async t => {
+test("closure cues tone and voice at 800 ms and passes only on reopening", async t => {
   const { ui, frame } = await setup(t, true, 0);
   const { Guide } = require("../dist/ui/Guide");
   const React = require("react");
@@ -379,10 +407,10 @@ test("900 ms closure cues tone and voice at 700 ms and passes only on reopening"
     opening = state.openEyes;
   });
   for (let i = 0; i < 27; i++) frame(i === 0 ? 0 : i % 3 === 0 ? 34 : 33, { detected: true });
-  assert.deepEqual(events, [["tone", 700], ["Open your eyes", 700]]);
+  assert.deepEqual(events, [["tone", 800], ["Open your eyes", 800]]);
   assert.equal(ui.snapshot().completed.length, 0);
-  frame(34);
-  assert.equal(ui.snapshot().completed[0].duration, 900);
+  frame(234);
+  assert.equal(ui.snapshot().completed[0].reactionMs, 300);
 });
 
 test("one-eye wink cannot pass", async t => {
@@ -404,7 +432,7 @@ test("jitter across the closed threshold cannot earn a cue", async t => {
 test("no reopening fails three seconds after the cue even when frames stop", async t => {
   const { ui, frame } = await setup(t, true, 0);
   for (let i = 0; i <= 27; i++) frame(i === 0 ? 0 : i % 3 === 0 ? 34 : 33, { detected: true });
-  t.mock.timers.tick(2799);
+  t.mock.timers.tick(2899);
   assert.equal(ui.snapshot().challenge, "close-eyes");
   t.mock.timers.tick(1);
   assert.equal(ui.snapshot().notice, "Open your eyes when you hear the tone.");
@@ -415,13 +443,13 @@ test("no reopening fails three seconds after the cue even when frames stop", asy
 test("requested two-second closure keeps attention ok through verification", async t => {
   const { ui, frame } = await setup(t, true, 0);
   hold(frame, 2000);
-  frame(100, { x: .58 });
-  frame(100);
+  turn(frame, .58);
+  turn(frame, .42);
   assert.equal(ui.snapshot().attention, "ok");
   assert.equal(ui.snapshot().phase, "verified");
 });
 
-async function preflight(t, response = async () => ({ nonce: crypto.randomUUID(), approverName: "Alex" })) {
+async function preflight(t, response = async () => ({ plan: ["close-eyes", "turn-left", "turn-right"], nonce: crypto.randomUUID(), approverName: "Alex" })) {
   t.mock.timers.enable({ apis: ["Date","setTimeout","setInterval"], now: 5000 });
   let emit;
   const startPresence = t.mock.fn(response);
@@ -510,9 +538,9 @@ test("low light pauses a turn and excludes the pause from its duration", async t
   const { ui, frame } = await setup(t);
   frame(11000, { code: 11 });
   assert.equal(require("../dist/ui/Guide").guidePrompt(ui.snapshot()), "Too dark. Turn on a light facing you.");
-  frame(4800, { x: .58 });
-  frame(300);
-  assert.equal(ui.snapshot().completed[0].duration, 11300);
+  frame(4800);
+  turn(frame, .58);
+  assert.equal(ui.snapshot().completed[0].reactionMs, 200);
   assert.equal(ui.snapshot().challenge, "close-eyes");
 });
 
@@ -537,7 +565,7 @@ test("tilted photo cannot cue or pass the eye step", async t => {
 
 test("post-turn noise and one bad mesh do not replace a genuine closure", async t => {
   const { ui, frame } = await setup(t);
-  frame(100, { x: .58 });
+  frame(0); frame(600); frame(200, { x: .58 });
   frame(100, { landmarks: [[.5,.4]] });
   for (let i = 0; i < 7; i++) frame(100, { code: 17 });
   frame(33, { landmarks: [] });
@@ -560,6 +588,101 @@ test("one marginal frame is tolerated but an invalid mesh breaks the closed run"
   for (let i = 0; i < 4; i++) frame(100, { left: .3 });
   assert.equal(ui.snapshot().openEyes, false);
   frame(100, { left: .56 });
-  for (let i = 0; i < 3; i++) frame(100, { left: .3 });
+  for (let i = 0; i < 4; i++) frame(100, { left: .3 });
   assert.equal(ui.snapshot().openEyes, true);
+});
+
+test("one fixed replay passes fewer than 2 percent of 200 random plans", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 10000 });
+  // One synthetic recording at 25 fps, with a continuous fresh signal.
+  // No frame, direction or timestamp is chosen in response to a prompt.
+  const recording = Array.from({ length: 151 }, (_, i) => {
+    const ms = i * 40;
+    const closed = ms >= 400 && ms < 1840;
+    const x = ms >= 3120 && ms < 3520 ? .58 : ms >= 4840 && ms < 5240 ? .42 : .5;
+    return { fps: 25, frameWidth: 640, landmarks: mesh(closed ? .2 : 1, undefined, x),
+      landmarkTimestamp: (ms + 3000) * 1000, validationCode: 0, freshPulse: true, pulseBpm: 72 };
+  });
+  async function replay(...draws) {
+    const rng = () => draws.shift();
+    let emit;
+    const ui = new Controller({ mock: { stop() {} }, rng,
+      real: () => ({ start(fn) { emit = fn; }, stop() {} }) });
+    ui.configure({ realAvailable: true });
+    ui.selectReal(true);
+    ui.start();
+    await ui.continueCheck();
+    countdown(t, emit, { validationCode: 0, pulseBpm: null, landmarkTimestamp: 0 });
+    for (const sample of recording) {
+      t.mock.timers.tick(40);
+      emit(sample);
+    }
+    const passed = ui.snapshot().phase === "verified";
+    ui.close();
+    return passed;
+  }
+  assert.equal(await replay(0, 0, 0, 0), true, "aligned control must verify");
+  assert.equal(await replay(0, .99, 0, 0), false, "same plan with late tone");
+  assert.equal(await replay(0, 0, 0, .99), false, "same plan with late final turn cue");
+  let seed = 12345;
+  const rng = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 2 ** 32);
+  let passes = 0;
+  for (let i = 0; i < 200; i++) if (await replay(rng(), rng(), rng(), rng())) passes++;
+  t.diagnostic(`${passes}/200 fixed replays passed`);
+  assert.ok(passes / 200 < .02);
+});
+
+test("selected virtual camera is refused before a nonce unless both debug flags are set", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 10000 });
+  for (const [debug, allowVirtualCamera, label, allowed] of [
+    [false, false, "fake_device_0", false],
+    [false, true, "OBS camera", false],
+    [true, false, "DroidCam", false],
+    [true, true, "fake_device_0", true],
+    [false, false, "USB camera", true],
+  ]) {
+    const window = {};
+    const events = new (require("node:events").EventEmitter)();
+    const track = { stop: t.mock.fn(), getSettings: () => ({ deviceId: "chosen" }),
+      label: label === "fake_device_0" ? label : "" };
+    const stream = { getVideoTracks: () => [track], getTracks: () => [track] };
+    const enumerateDevices = t.mock.fn(async () => [
+      { kind: "videoinput", deviceId: "other", label: "ManyCam" },
+      { kind: "videoinput", deviceId: "chosen", label: track.label ? "" : label },
+    ]);
+    const useMediaStream = t.mock.fn();
+    require("node:vm").runInNewContext(require("node:fs").readFileSync(require.resolve("../dist/smartspectra"), "utf8"), {
+      window, exports: {}, navigator: { mediaDevices: { enumerateDevices, getUserMedia: async () => stream } },
+      require: name => name.endsWith("/renderer") ? {
+        MetricType: {}, SmartSpectraSDK: class {
+          on = events.on.bind(events);
+          useMediaStream = useMediaStream;
+          start() {}
+          destroy() { events.removeAllListeners(); }
+        },
+      } : {},
+    });
+    const startPresence = t.mock.fn(async () => ({ limited: true }));
+    const ui = new Controller({ mock: new MockSignal(), real: window.createRealSignal, presence: { startPresence } });
+    ui.configure({ realAvailable: true, debug, allowVirtualCamera });
+    ui.review({ id: crypto.randomUUID(), requirePresence: true });
+    ui.selectReal(true);
+    t.mock.timers.tick(3000);
+    ui.start();
+    await ui.continueCheck();
+    assert.equal(enumerateDevices.mock.callCount(), 1);
+    assert.equal(useMediaStream.mock.callCount(), Number(allowed));
+    if (allowed) {
+      const html = require("react-dom/server").renderToStaticMarkup(require("react").createElement(
+        require("../dist/ui/App").App, { controller: ui }));
+      assert.equal(html.includes("Virtual camera allowed (debug)"), debug && allowVirtualCamera);
+      require("./eye-frames.cjs").preview(ui);
+    } else {
+      assert.equal(ui.snapshot().notice, "This camera looks like a virtual camera. Use your computer's built-in or USB camera.");
+      assert.equal(track.stop.mock.callCount(), 1);
+    }
+    events.emit("validationStatus", 0);
+    assert.equal(startPresence.mock.callCount(), Number(allowed));
+    ui.close();
+  }
 });

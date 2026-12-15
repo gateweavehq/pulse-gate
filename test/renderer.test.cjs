@@ -33,7 +33,7 @@ test("verified shows the camera-off status, countdown and enabled Approve in the
   } });
   controller.start();
   await controller.continueCheck();
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 10; i++) {
     if (i) t.mock.timers.tick(1000);
     emit({ freshPulse: true, pulseBpm: 72, validationCode: 0, breathRate: null, waveform: 0 });
   }
@@ -83,8 +83,8 @@ test("spoken guide respects persistent mute and skips unavailable speech", t => 
   globalThis.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
   globalThis.speechSynthesis = { cancel() {}, speak(message) { spoken.push(message.text); } };
   function sequence() {
-    for (const state of [{ challenge: "close-eyes" }, { challenge: "close-eyes", openEyes: true }, { challenge: "turn-left" },
-      { challenge: "turn-left", returning: true }, { challenge: "turn-right" }, { completed: [{}, {}] }]) {
+    for (const state of [{ challenge: "close-eyes" }, { challenge: "close-eyes", openEyes: true }, { challenge: "turn-left" }, { challenge: "turn-left", turnNow: true },
+      { challenge: "turn-left", returning: true }, { challenge: "turn-right", turnNow: true }, { completed: [{}, {}, {}] }]) {
       speak(guidePrompt({ phase: "waiting", completed: [], ...state }), voiceMuted());
     }
   }
@@ -95,7 +95,7 @@ test("spoken guide respects persistent mute and skips unavailable speech", t => 
   assert.deepEqual(spoken, []);
   saveVoiceMuted(false);
   sequence();
-  assert.deepEqual(spoken, ["Close your eyes", "Open your eyes", "Turn your head left", "Now look back", "Turn your head right", "Done"]);
+  assert.deepEqual(spoken, ["Close your eyes. Open them when you hear the tone.", "Open your eyes", "Face forward", "Turn left now", "Face forward", "Turn right now", "Done"]);
 });
 
 test("reduced motion keeps static cues, sound waves and mute control", t => {
@@ -117,5 +117,8 @@ test("reduced motion keeps static cues, sound waves and mute control", t => {
   assert.match(render(controller), /<b aria-hidden="true">3<\/b>/);
   state.countdown = 0;
   state.challenge = "turn-right";
+  assert.match(render(controller), /Face forward/);
+  state.turnNow = true;
+  assert.match(render(controller), /aria-live="assertive">Now<.*data-cue="true"/);
   assert.match(render(controller), /data-right="true"/);
 });

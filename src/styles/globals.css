@@ -223,6 +223,8 @@ header :is(a, button, input, select, textarea, [tabindex], [role=button]) { -web
 [data-platform] .guide button { top: 42px; }
 [data-platform] .guide { min-height: 82px; }
 .guide [role=status] { min-height: 150px; display: grid; justify-items: center; align-content: center; }
+.virtual-warning { background: #b91c1c; color: white; padding: 4px 10px; border-radius: 8px; font-size: 14px; }
+.guide [data-cue=true] { box-shadow: inset 0 0 0 6px #0b7a45; background: #dcfce7; color: #143326; }
 .guide b { font-size: 88px; line-height: 1.1; }
 .cue svg, .step-success svg { width: 96px; height: 96px; }
 .eye-cue { position: relative; }

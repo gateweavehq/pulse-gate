@@ -1,3 +1,4 @@
+import { timing, type Action } from "./presencePlan";
 import type { SignalSample } from "./types";
 
 export const instructions = {
@@ -5,19 +6,9 @@ export const instructions = {
   "turn-left": "Turn your head slightly to your left, then face forward",
   "turn-right": "Turn your head slightly to your right, then face forward",
 };
-export type Action = keyof typeof instructions;
+export { pickPlan, type Action } from "./presencePlan";
 export const STEP_MS = 12_000;
-
-type Plan = [Action, Action];
-const normalPlans: Plan[] = [
-  ["close-eyes", "turn-left"], ["close-eyes", "turn-right"],
-  ["turn-left", "close-eyes"], ["turn-right", "close-eyes"],
-];
-const random = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
-
-export function pickPlan(rng = random): Plan {
-  return [...normalPlans[Math.floor(rng() * normalPlans.length)]];
-}
+export const COUNTDOWN_MS = 3000;
 
 function centre(s: Partial<SignalSample>) {
   const points = s.landmarks;
@@ -26,21 +17,55 @@ function centre(s: Partial<SignalSample>) {
   if (width && width > 0) return 1 - points.reduce((sum, [x]) => sum + x, 0) / points.length / width;
 }
 
-export function detectTurn(action: Exclude<Action, "close-eyes">, initial: Partial<SignalSample>, returning?: () => void) {
-  let baseline = centre(initial);
-  let outbound = false;
-  return (sample: Partial<SignalSample>) => {
+export class TurnStep {
+  private baseline?: number;
+  private start?: number;
+  private cue?: number;
+  reactionMs?: number;
+  returning = false;
+
+  constructor(private action: Exclude<Action, "close-eyes">, private delay: number,
+    initial: Partial<SignalSample>, start?: number, private nextIsTurn = false) {
+    this.baseline = centre(initial);
+    this.start = start;
+  }
+
+  observe(sample: Partial<SignalSample>, ms: number, packetEnd: boolean) {
     const x = centre(sample);
-    if (x === undefined) return false;
-    baseline ??= x;
-    const delta = (x - baseline) * (action === "turn-left" ? -1 : 1);
-    if (outbound && Math.abs(delta) <= 0.03 + Number.EPSILON) return true;
-    if (!outbound && delta >= 0.06 - Number.EPSILON) {
-      outbound = true;
-      returning?.();
+    if (x === undefined) return;
+    this.baseline ??= x;
+    this.start ??= ms;
+    const delta = (x - this.baseline) * (this.action === "turn-left" ? -1 : 1);
+    // For consecutive turns, settle inside the onset band before taking
+    // the next baseline. Otherwise the tail of the return looks like anticipation.
+    if (this.returning) {
+      const tolerance = this.nextIsTurn ? .012 : .03;
+      return Math.abs(delta) <= tolerance + Number.EPSILON ? "done" : undefined;
     }
-    return false;
-  };
+    // Detect onset separately from reaching the full turn threshold.
+    const moving = Math.abs(delta) >= .015;
+    if (this.cue === undefined) {
+      if (moving) return "invalid";
+      if (packetEnd && ms - this.start >= this.delay) {
+        this.cue = ms;
+        return "cue";
+      }
+      return;
+    }
+    const reaction = ms - this.cue;
+    const { minReaction, maxReaction } = timing(this.action);
+    if (this.reactionMs === undefined) {
+      if (reaction > maxReaction) return "invalid";
+      if (!moving) return;
+      if (reaction < minReaction || delta < 0) return "invalid";
+      this.reactionMs = Math.floor(reaction);
+    }
+    if (delta >= .06 - Number.EPSILON) {
+      this.returning = true;
+      return "return";
+    }
+    if (!moving || delta < 0) return "invalid";
+  }
 }
 
 type Pair = [number, number];
@@ -97,7 +122,12 @@ export class EyeStep {
   private since?: number;
   private last?: number;
   longestMs = 0;
-  cued = false;
+  private delay = 0;
+  private cue?: number;
+  reactionMs?: number;
+  early = false;
+  invalid = false;
+  get cued() { return this.cue !== undefined; }
   reopened = false;
 
   get ready() { return !!this.baseline; }
@@ -109,7 +139,8 @@ export class EyeStep {
     }
   }
 
-  begin() {
+  begin(delay: number) {
+    this.delay = delay;
     if (!this.ready && this.frames.length >= 10) {
       this.baseline = [median(this.frames.map(p => p[0])), median(this.frames.map(p => p[1]))];
       this.height = median(this.heights);
@@ -123,9 +154,19 @@ export class EyeStep {
     this.jitter = false;
   }
 
-  observe(pair: Pair, ms: number, height: number) {
+  observe(pair: Pair, ms: number, height: number, packetEnd = true) {
     if (!this.baseline || !Number.isFinite(height) || height < .85 * this.height) return this.gap();
     const l = pair[0] / this.baseline[0], r = pair[1] / this.baseline[1];
+    if (this.cue !== undefined) {
+      const reaction = ms - this.cue;
+      const { minReaction, maxReaction } = timing("close-eyes");
+      if (reaction > maxReaction || (reaction < minReaction && l > .8 && r > .8)) this.invalid = true;
+      if (!this.invalid && l > .8 && r > .8) {
+        this.reopened = true;
+        this.reactionMs = Math.floor(reaction);
+      }
+      return;
+    }
     // Require uninterrupted evidence to earn the cue. Once latched, only
     // crossing the higher threshold with both eyes can finish the step.
     if (this.last !== undefined && ms - this.last > 350) this.gap();
@@ -134,13 +175,13 @@ export class EyeStep {
       this.since ??= ms;
       const duration = ms - this.since;
       this.longestMs = Math.max(this.longestMs, duration);
-      if (duration >= 700) this.cued = true;
+      if (packetEnd && duration >= this.delay) this.cue = ms;
     } else if (this.since !== undefined && !this.jitter && l <= .8 && r <= .8) {
       // Allow one marginal frame per run, never repeated oscillation.
       this.jitter = true;
     } else {
+      if (this.since !== undefined && (l > .8 || r > .8)) this.early = true;
       this.gap();
-      if (this.cued && l > .8 && r > .8) this.reopened = true;
     }
   }
 }

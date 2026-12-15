@@ -1955,22 +1955,35 @@ async function presenceAccount(t) {
   const proposal = await propose({ ...payment, requirePresence: true });
   const { id } = proposal;
   const start = () => browser("start", { proposalId: id, credentialId: credential.id });
-  const { nonce, expiresAt, approverName } = await ok(await request("agent/presence/start", { key: device.key, body: { id } }));
+  const { nonce, expiresAt, approverName, plan } = await ok(await request("agent/presence/start", { key: device.key, body: { id } }));
   assert.equal(approverName, sql.prepare("SELECT name FROM staging_approvers WHERE id = ?").get(owner).name);
   const result = { method: "smartspectra", liveSignal: true, attention: "ok", completedAt: Date.now(),
-    challenge: [{ action: "blink-twice", duration: 1280 }, { action: "turn-left", duration: 934 }] };
+    challenge: plan.map(action => ({ action, side: action === "close-eyes" ? null : action.slice(5),
+      cueDelayMs: 1000, reactionMs: 450 })) };
   const submit = (patch = {}, key = device.key) => request("agent/presence/finish", { key, body: { id, nonce, result, ...patch } });
   const receipts = () => sql.prepare("SELECT count(*) AS n FROM approval_receipts").get().n;
   return { ...ctx, session, device, browser, proposal, start, submit, id, nonce, result, expiresAt, receipts };
 }
 
-for (const action of ["close-eyes", "blink-twice"]) {
-  test(`presence accepts ${action}`, async t => {
-    const { submit, result } = await presenceAccount(t);
-    result.challenge[0].action = action;
-    await ok(await submit());
-  });
-}
+test("finish rejects plan mismatch, wrong side and out-of-window timing", async t => {
+  // Force an eye step and both turn directions for deterministic boundary coverage.
+  const uuid = crypto.randomUUID.bind(crypto);
+  t.mock.method(crypto, "randomUUID", () => "00000000" + uuid().slice(8));
+  const { submit, result } = await presenceAccount(t);
+  assert.deepEqual(result.challenge.map(step => step.action), ["close-eyes", "turn-left", "turn-right"]);
+  const attempt = async challenge => refused(await submit({ result: { ...result, challenge } }), 409, "presence_refused");
+  const [a, b, c] = result.challenge;
+  await attempt([b, a, c]);
+  await attempt([a, b]);
+  for (const step of result.challenge) {
+    const eye = step.action === "close-eyes";
+    const change = fields => attempt(result.challenge.map(s => s === step ? { ...s, ...fields } : s));
+    await change({ side: step.side === "left" ? "right" : "left" });
+    for (const reactionMs of eye ? [299, 2501] : [149, 2001]) await change({ reactionMs });
+    for (const cueDelayMs of eye ? [799, 2001] : [599, 1801]) await change({ cueDelayMs });
+  }
+  await ok(await submit());
+});
 
 test("presence required without a record refuses approval and writes no receipt", async t => {
   const { start, receipts } = await presenceAccount(t);
@@ -2061,7 +2074,7 @@ test("passkey binds digest, presence id and result hash and issues exact signed 
   assert.equal(receipts(), 1);
   const { token } = await ok(await agent("status", { id }));
   const verifiedAt = sql.prepare("SELECT used_at FROM staging_presence").get().used_at;
-  const claim = { method: "smartspectra", challenge: ["blink-twice", "turn-left"], verifiedAt };
+  const claim = { method: "smartspectra", challenge: result.challenge.map(step => step.action), verifiedAt };
   assert.deepEqual(decodeJwt(token).presence, claim);
   const dir = await mkdtemp(join(tmpdir(), "presence-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -2212,11 +2225,11 @@ test("staging refuses redemption without a required presence claim", async t => 
   await refused(await agent("redeem", { id, token, ...payment }), 409, "receipt_refused");
 });
 
-test("presence accepts a twelve-second step and rejects longer durations", async t => {
+test("presence rejects extra step fields", async t => {
   const { submit, result } = await presenceAccount(t);
   result.challenge[0].duration = 12001;
   assert.equal((await submit()).status, 409);
-  result.challenge[0].duration = 12000;
+  delete result.challenge[0].duration;
   await ok(await submit());
 });
 
@@ -2237,6 +2250,6 @@ test("policy overview matches the enforced payment and refund boundary", async t
 
 test("a repeated action cannot complete a live check", async t => {
   const { submit, result } = await presenceAccount(t);
-  result.challenge[0].action = "turn-left";
+  result.challenge[0] = result.challenge[1];
   await refused(await submit(), 409, "presence_refused");
 });

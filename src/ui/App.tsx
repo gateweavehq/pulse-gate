@@ -17,8 +17,8 @@ function CheckDetails({ state: s }: { state: Snapshot }) {
   const rows = [
     ["Elapsed time", `${(s.elapsed / 1000).toFixed(1)} s`], ["Camera resolution", s.resolution],
     ["Measured frame rate", s.fps !== null && `${s.fps} fps`], ["SDK status", s.status], ["Validation code", s.code],
-    ["Challenge", s.challenge && instructions[s.challenge]], ["Steps completed", `${s.completed.length} of 2`],
-    ...s.completed.map(({ action, duration }, i) => [`Step ${i + 1}`, `${instructions[action]} · ${(duration / 1000).toFixed(1)} s`]),
+    ["Challenge", s.challenge && instructions[s.challenge]], ["Steps completed", `${s.completed.length} of 3`],
+    ...s.completed.map(({ action, reactionMs }, i) => [`Step ${i + 1}`, `${instructions[action]} · ${reactionMs} ms reaction`]),
     ["Prompt appeared", s.challenge && `${(s.promptedAt / 1000).toFixed(1)} s`],
     ["Last data", s.lastData !== null && `${(Math.max(0, s.elapsed - s.lastData) / 1000).toFixed(1)} s ago`],
   ];

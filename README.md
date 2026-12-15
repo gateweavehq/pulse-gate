@@ -61,8 +61,10 @@ the claim before single-use redemption.
    request pending. Only after Continue does the companion open the camera. It waits up to
    six seconds for a forward-facing view at 24 fps or more before requesting
    a single-use nonce for a required live check. It checks for a live presence signal and prompts
-   you to turn your head and to close both eyes until a tone, in random order.
-   If the eye step is unavailable, turn both ways as prompted. Low attention pauses the
+   you through three timed steps. Face forward until prompted to turn, then
+   look back. If asked to close both eyes, keep them closed until the tone.
+   The companion sends step names, sides, cue delays and reaction times as
+   step metadata. Low attention pauses the
    check. Re-check after ten seconds or defer and leave the proposal pending.
    An accepted check gives up to 60 seconds to open the approval page locally or scan
    the QR code on a phone signed in to the named account, review the action and approve with a passkey.
@@ -147,6 +149,9 @@ changing the environment. Keep credentials out of Git and distributed builds.
 
 Run `npm start`, select **Use real camera measurement**, then **Start check**.
 Read the consent panel and choose **Continue** to open the camera.
+The companion refuses known virtual camera labels before requesting a nonce.
+For local testing, set both `PULSEGATE_DEBUG=1` and
+`PULSEGATE_ALLOW_VIRTUAL_CAMERA=1`. A red badge appears when the override is used.
 The companion displays signal quality and step instructions for up to
 45 seconds. Cancel or close the window to end the check early. When
 real measurement is unavailable, **Start check** can still run a labeled

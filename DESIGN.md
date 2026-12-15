@@ -39,11 +39,25 @@ step, adjacent SDK blink detections up to 500 ms apart trigger a pause at
 1.5 seconds. Runs longer than 500 ms also count toward the existing 60%
 limit at completion or timeout.
 
-The companion derives each eye’s aspect ratio from face landmarks and uses
-the median of at least ten frames as its baseline. Both eyes must stay below
-55% for 700 ms, then reopen above 80% within three seconds of the tone.
-Without usable eye points or a timely baseline, the companion asks for the
-opposite turn instead. After a nonce is issued, a pause or interruption sends a low result.
+The Worker returns one of ten three-step plans with the nonce. The first
+32 random bits of the UUID select the plan, so finish can reconstruct it
+without storing another field. A plan has at most one eye closure and no
+identical consecutive turns. The companion checks the selected camera label
+before requesting a nonce. Device labels are a heuristic and can be changed.
+
+The companion draws a fresh delay with Web Crypto for each step. It measures
+responses on the SDK capture clock. Only the last frame of a packet can
+trigger a cue. For eye closure it uses the median aspect ratio of at least
+ten frames per eye. Both eyes must stay below 55% for 800–2000 ms, then
+reopen above 80% at 300–2500 ms after the tone. An early reopening before
+the tone resets the hold. A required check stops if the eye mesh is unusable.
+Turns start facing forward. After 600–1800 ms the companion cues the side.
+Motion must start 150–2000 ms later, reach 6% of frame width and return
+to center. The three-second countdown and three 12-second steps take up
+to 39 seconds. The 45-second SDK cap also covers setup and any pauses.
+
+The Worker checks the ordered actions, sides, cue delays and reaction times.
+The device computes this metadata. After a nonce is issued, a pause or interruption sends a low result.
 Only the latest attempt for each device and proposal counts, even if the
 interruption report fails to arrive. Both ceremony checks and the receipt
 trigger require an active companion key still linked to the same account. Re-check after ten seconds or defer without deciding.
@@ -59,6 +73,10 @@ contains the method, ordered step names and server acceptance time in epoch ms.
 
 The check runs on the device. The passkey binds its result to the account and
 this action, but it is not remote proof against a modified client.
+
+## Honest limits
+
+A video injected below the camera can carry a live signal. Random, timed cues make a prerecorded replay fail; a modified client or a real-time deepfake is out of scope for this layer, which is why the passkey stays required.
 
 ## Passkey assertion verification
 
