@@ -1,3 +1,5 @@
+import { GlassesWindow } from "../glasses";
+import { getTurnsOnly, setTurnsOnly } from "./turnsOnly";
 import { Tone } from "./tone";
 import type { GateState, RealSignal, SignalSample, StagingProposal } from "../types";
 import { ClosureTracker, EyeStep, eyeRatios, faceHeight, STEP_MS, COUNTDOWN_MS, TurnStep, pickPlan, type Action } from "../liveness";
@@ -37,6 +39,7 @@ const failures = {
 type Failure = keyof typeof failures;
 
 const initial = () => ({
+  glassesHint: false,
   stableAt: null as number | null,
   attention: "ok" as "ok" | "low", retryAt: 0,
   phase: "idle" as GateState, real: false, available: false, unavailable: true,
@@ -109,6 +112,9 @@ export class Controller {
   private deadline?: ReturnType<typeof setTimeout>;
   private clock?: ReturnType<typeof setInterval>;
   private lastNote?: string;
+  private preview?: HTMLVideoElement;
+  private glasses?: GlassesWindow;
+  private turnsOnly = false;
   private detachPreview?: () => void;
   private recording?: Recording;
 
@@ -159,6 +165,7 @@ export class Controller {
   attachPreview(video: HTMLVideoElement, stream: MediaStream) {
     if (stream !== this.state.stream) return;
     this.detachPreview?.();
+    this.preview = video;
     video.srcObject = stream;
     void video.play().catch(() => {});
     let frame: number | undefined;
@@ -188,6 +195,7 @@ export class Controller {
       if (this.detachPreview !== detach) return;
       this.detachPreview = undefined;
       if (frame !== undefined) video.cancelVideoFrameCallback(frame);
+      this.preview = undefined;
       video.srcObject = null;
     };
     this.detachPreview = detach;
@@ -280,7 +288,15 @@ export class Controller {
       this.beginCountdown();
     } catch { this.presenceFailed(session); }
   }
+  chooseTurnsOnly = (value: boolean) => {
+    if (!this.state.glassesHint || !this.state.countdown) return;
+    this.turnsOnly = value;
+    setTurnsOnly(value);
+    this.update({ glassesHint: false });
+  };
   private beginCountdown() {
+    this.turnsOnly = this.state.real && getTurnsOnly();
+    this.glasses = this.state.real && !this.turnsOnly ? new GlassesWindow() : undefined;
     this.firstGood = Date.now();
     this.setWindow(measurementDeadline(this.state.real ? this.sdkStarted : this.started, this.firstGood));
     this.countdown();
@@ -365,7 +381,9 @@ export class Controller {
     if (Date.now() >= this.capAt) return this.failCheck(tooLong);
     if (restart) this.retries++;
     const step = this.state.completed.length;
-    this.plan ??= pickPlan(this.sources.rng);
+    this.glasses = undefined;
+    // A nonce binds the already-issued staging plan.
+    this.plan ??= pickPlan(this.sources.rng, this.turnsOnly);
     this.invalidSince = undefined;
     this.eyeDue = undefined;
     clearTimeout(this.eyeTimer);
@@ -395,7 +413,7 @@ export class Controller {
       new TurnStep(challenge, this.delay, restart ? {} : this.latestFrame, step && !restart ? this.lastMesh / 1000 : undefined,
         !!this.plan[step + 1]?.startsWith("turn-"), extraDelay);
     const cue = challenge === "close-eyes" ? challenge : "turn";
-    this.update({ challenge: cue, retryMessage: "", promptedAt: Date.now() - this.started, countdown: 0,
+    this.update({ glassesHint: false, challenge: cue, retryMessage: "", promptedAt: Date.now() - this.started, countdown: 0,
       returning: false, turnNow: false, closing: false, holding: false, turned: false, reason: null, openEyes: false, fallback });
     this.log(`Step ${step + 1} of 3: ${cue}`);
     clearTimeout(this.stepTimer);
@@ -569,6 +587,14 @@ export class Controller {
       // Only the newest capture in a packet can coincide with an audible cue.
       const play = (ms: number) => this.tone.play(ms, arrival, this.debug);
       const pair = code === 0 ? eyeRatios(s) : undefined;
+      if (pair && this.glasses && this.state.countdown) {
+        // Only the latest mesh in a batch corresponds to the current preview.
+        this.glasses.observe(pair, packetEnd && this.preview ? this.glasses.previewEdge(this.preview, s) : undefined);
+        if (this.glasses.scores().likelyGlasses) {
+          this.glasses = undefined;
+          this.update({ glassesHint: true });
+        }
+      }
       if (eyeStep) {
         if (!pair) {
           this.eyes.gap();
@@ -689,6 +715,7 @@ export class Controller {
   private finish(reason: string, preview: "off" | "still" | "live" = "off") {
     if (!this.session) return;
     this.session = undefined;
+    this.glasses = undefined;
     this.tone.close();
     clearTimeout(this.cap);
     this.cap = undefined;
@@ -721,7 +748,7 @@ export class Controller {
     } else this.active?.stop();
     this.active = undefined;
     this.sources.mock.stop();
-    this.update({ starting: false, elapsed: Date.now() - this.started });
+    this.update({ glassesHint: false, starting: false, elapsed: Date.now() - this.started });
   }
   answer = (response: ApprovalResponse) => {
     if (this.state.phase === "verified" && Date.now() >= this.endsAt) this.expireDecision();

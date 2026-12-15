@@ -13,6 +13,23 @@ import { instructions } from "../liveness";
 import { Camera } from "./Camera";
 import { Controller, request, running, type Snapshot } from "./controller";
 
+export function GlassesHint({ visible, choose, issued }: {
+  visible: boolean;
+  choose: (value: boolean) => void;
+  issued: boolean;
+}) {
+  return <div className="text-center text-sm">
+    <p aria-live="polite">{visible && "Looks like you're wearing glasses. Head turns work better."}</p>
+    {visible && <>
+      {issued && <p>This choice applies to future local checks.</p>}
+      <div className="mt-2 flex flex-wrap justify-center gap-2">
+        <Button onClick={() => choose(true)}>Use head turns</Button>
+        <Button variant="outline" onClick={() => choose(false)}>Keep eye step</Button>
+      </div>
+    </>}
+  </div>;
+}
+
 function CheckDetails({ state: s }: { state: Snapshot }) {
   const rows = [
     ["Elapsed time", `${(s.elapsed / 1000).toFixed(1)} s`], ["Camera resolution", s.resolution],
@@ -58,6 +75,7 @@ export function App({ controller, staging = false }: { controller: Controller; s
     </header>
     {staging ? <StagingConfirmation {...queue} approverName={s.approverName} paused={paused} verified={verified && s.remaining > 0} /> : <Confirmation part={request} phase={s.phase} simulated={!s.wasReal} answer={controller.answer} />}
     <section className="presence" aria-labelledby="presence-title">
+      {active && <GlassesHint visible={s.glassesHint} choose={controller.chooseTurnsOnly} issued={!!queue.proposal?.requirePresence} />}
       <div className="section-head"><h2 id="presence-title">Live check</h2>
         {s.previewOnly && <Button variant="outline" onClick={controller.close}>Cancel</Button>}
         {active || busy ? <Button variant="outline" onClick={controller.close}>Cancel</Button>
