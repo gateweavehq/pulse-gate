@@ -1348,14 +1348,7 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   to { transform: scaleX(1); }
 }
 .approve-app #live-arrow.right { transform: scaleX(-1); }
-.approve-app #live-camera:not(.plain) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
-.approve-app #live-camera.plain,
+.approve-app #live-camera,
 .approve-app #live-preview {
   border: 2px solid #909690;
   display: block;
@@ -1363,6 +1356,18 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   max-height: 42dvh;
   transform: scaleX(-1);
   border-radius: 12px;
+}
+.approve-app #live-camera:not(.plain) {
+  width: min(640px, 56dvh);
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+}
+.approve-app #live-preview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 .approve-app #live-dialog button {
   width: 100%;

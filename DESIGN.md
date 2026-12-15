@@ -249,7 +249,7 @@ confirmation. No live keys, test cards only, amount bound in action hash.
 
 ## Optional browser live check
 
-After consent, a mirrored canvas shows the camera preview. Your device frames your face and uploads only the framed video, so often less of your background leaves your device. If your browser cannot record the framed view, it uploads the full camera view instead.
+After consent, a mirrored canvas covers the full-size camera video. Your device frames your face and uploads only the framed video, so often less of your background leaves your device. If your browser cannot record the framed view, it uploads the full camera view instead.
 
 The staging site serves MediaPipe Tasks Vision, its WebAssembly loaders
 and BlazeFace short-range model locally. The guide checks about 12 times
@@ -259,11 +259,12 @@ callback draws a 640 by 480 image, mirrored only by CSS. During recording
 the crop stops easing within the deadband and stays fixed from the first
 tone through the end of the return window. The browser requests a 30 fps
 canvas stream and tries to construct the recorder with the selected format
-before Start. If capture or recorder setup fails, the preview stays framed.
+before Start. If capture or recorder setup fails, the camera video becomes the preview.
 The camera request prefers 1280 by 960 and retries with just the facing
-mode if the constraints fail. A one-second stall in preview switches both
-preview and recording to the camera stream. A stall during recording
-cancels the upload. After an asynchronous recorder error, subsequent
+mode if the constraints fail. A one-second stall or a second of canvas brightness below 8
+on a 0 to 255 scale switches preview and recording to the camera stream.
+Either problem during recording cancels the upload. The browser checks
+a 32 by 32 copy of the canvas before recording and once a second during it. After an asynchronous recorder error, subsequent
 attempts on this page record the camera stream directly.
 
 The guide samples
@@ -280,7 +281,9 @@ contribute to a local count. More than one second without a face outside
 the turn and return window triggers a silent reminder. The one-decimal
 share of checks with a face accompanies the clip in the `X-Client-Face`
 header. `X-Framed` indicates a canvas recording (1) or raw video (0).
-Neither header affects the verdict.
+`X-Canvas-Luma` gives the rounded mean brightness of the framed recording.
+`X-Rec-Mime` gives the recording format (mp4, webm or other).
+These headers have no effect on the verdict.
 
 The Worker uses the first 32 random UUID bits
 to choose one left or right turn. After a two-second countdown the voice
@@ -325,7 +328,7 @@ The Worker logs the final verdict reason, rounded time coverage, frame count,
 device class, covered and total bins (`bins`), landmark frame counts for
 each second including the turn (`perSec`, 0 to 30), and the local share
 (`clientFace` or `na`). It also logs video size (`srcW`, `srcH`), rotation
-and whether framing was used (`framed`). These fields go to the console and
+and whether framing was used (`framed`). It records average brightness during canvas recording (`canvasLuma`), average decoded brightness each second (`lumaPerSec`), recording format (`recMime`) and the video probe error category (`probeErr`). These fields go to the console and
 to Sentry Logs in the EU when enabled. A container pass that fails acceptance logs `not_accepted`. A current pass enters the hashed presence and passkey transaction as
 `smartspectra-server`. Receipts carry the one turn or all three step names
 for an older accepted result. A single turn offers less replay resistance

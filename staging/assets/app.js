@@ -487,34 +487,59 @@ function frameCamera(video, canvas, showRaw) {
   let crop, target, handle, lastFace;
   let held = false, abortRecording;
   let lastFrame = performance.now(), mediaTime = video.currentTime;
-  let timer, plain = false, resolveReady;
-  const ready = new Promise(resolve => { resolveReady = resolve; });
+  let timer, plain = false, resolveReady, darkSince, sample;
+  let nextSample = 0, sum = 0, samples = 0, hasFrame = false;
   function progress() {
+    hasFrame = true;
     lastFrame = performance.now();
-    resolveReady();
   }
-  // Run independently of the callbacks that may stall on WebKit.
-  function frozen() {
+  function useRaw() {
+    plain = true;
+    canvas.hidden = true;
+    video.className = "plain";
+    resolveReady?.();
+  }
+  function stalledOrDark(force = false) {
     if ((!videoFrames || plain) && video.currentTime > mediaTime) progress();
     mediaTime = video.currentTime;
-    return performance.now() - lastFrame >= 1000;
+    const now = performance.now();
+    if (now - lastFrame >= 1000) return true;
+    if (plain || !crop || !hasFrame) return false;
+    if (force || now >= nextSample) {
+      let luma;
+      try {
+        sample ??= lightMeter();
+        luma = sample(canvas, 0, 0, OUT_W, OUT_H);
+      } catch {
+        // An unreadable canvas cannot be checked safely.
+        return true;
+      }
+      if (luma < 8) darkSince ??= now;
+      else darkSince = undefined;
+      if (abortRecording && now >= nextSample) {
+        sum += luma;
+        samples++;
+      }
+      nextSample = now + (abortRecording ? 1000 : 200);
+    }
+    return darkSince !== undefined && now - darkSince >= 1000;
   }
+  // Run independently of the callbacks that may stall on WebKit.
   function check() {
-    if (frozen()) {
+    if (stalledOrDark()) {
       if (abortRecording) return abortRecording();
       if (!plain) {
-        plain = true;
-        canvas.hidden = true;
-        video.className = "plain";
+        useRaw();
         showRaw();
-        resolveReady();
       }
     }
+    if (plain || (hasFrame && crop && darkSince === undefined)) resolveReady?.();
     timer = setTimeout(check, 100);
   }
   function nextFrame(now) {
     if (videoFrames) progress();
     draw(now);
+    if (hasFrame && !sample && !plain && crop) stalledOrDark();
   }
   function draw(now) {
     const { videoWidth: w, videoHeight: h } = video;
@@ -536,7 +561,13 @@ function frameCamera(video, canvas, showRaw) {
   draw(performance.now());
   check();
   return {
-    ready, frozen,
+    useRaw,
+    ready() {
+      if (plain || (!stalledOrDark(true) && hasFrame && crop && darkSince === undefined)) return;
+      return new Promise(resolve => { resolveReady = resolve; });
+    },
+    stalledOrDark,
+    meanLuma: () => samples ? Math.round(sum / samples) : undefined,
     update(box, now) {
       if (held || !box) return;
       lastFace = now;
@@ -545,9 +576,10 @@ function frameCamera(video, canvas, showRaw) {
     },
     startRecording(abort) {
       clearTimeout(timer);
-      check();
       abortRecording = abort;
+      nextSample = 0;
       if (plain) lastFrame = performance.now();
+      check();
     },
     holdCrop(value) {
       held = value;
@@ -556,7 +588,7 @@ function frameCamera(video, canvas, showRaw) {
     },
     stop() {
       clearTimeout(timer);
-      resolveReady();
+      resolveReady?.();
       if (videoFrames) video.cancelVideoFrameCallback(handle);
       else cancelAnimationFrame(handle);
       ctx.clearRect(0, 0, OUT_W, OUT_H);
@@ -589,19 +621,18 @@ function judgeFraming(box, frame, luminance, multiple = false) {
   return null;
 }
 
-function measureLight(ctx, video, box) {
-  const mean = (x, y, width, height) => {
-    ctx.drawImage(video, x, y, width, height, 0, 0, 32, 32);
+function lightMeter() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 32;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  return (source, x, y, width, height) => {
+    ctx.drawImage(source, x, y, width, height, 0, 0, 32, 32);
     const pixels = ctx.getImageData(0, 0, 32, 32).data;
     let sum = 0;
     for (let i = 0; i < pixels.length; i += 4) {
-      sum += 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+      sum += 299 * pixels[i] + 587 * pixels[i + 1] + 114 * pixels[i + 2];
     }
-    return sum / 1024;
-  };
-  return {
-    frame: mean(0, 0, video.videoWidth, video.videoHeight),
-    face: mean(box.originX, box.originY, box.width, box.height),
+    return sum / (1024 * 1000);
   };
 }
 
@@ -618,21 +649,53 @@ function guidePreview(attempt, video, start) {
   const preview = byId("live-preview");
   const record = byId("live-record");
   const warning = byId("live-warning");
-  let detector, animation, timeout;
-  let closed = false;
+  let detector, animation, timeout, recordingTimer, missing;
+  let closed = false, loadFailed = false;
   function close() {
     closed = true;
+    clearTimeout(recordingTimer);
     if (timeout !== undefined) clearTimeout(timeout);
     if (animation !== undefined) cancelAnimationFrame(animation);
     try { detector?.close(); } catch {}
     detector = null;
   }
   attempt.closeGuide = close;
-  function fallback() {
+  // Keep recording independent of preview animation and allow a slow guide to join late.
+  function checkRecording() {
     if (closed) return;
-    close();
-    if (attempt.started) return;
-    attempt.checks = undefined;
+    recordingTimer = setTimeout(checkRecording, 250);
+    if (!detector) return;
+    const now = performance.now();
+    try {
+      const { detections } = detector.detectForVideo(video, now);
+      attempt.checks++;
+      if (detections.length) attempt.found++;
+      attempt.frame.update(detections.length === 1 && detections[0].boundingBox, now);
+      const { first, end } = attempt.recording.cue;
+      const ms = now - attempt.recording.start;
+      if (detections.length || (ms >= first && ms < end)) missing = undefined;
+      else missing ??= now;
+      warning.hidden = missing === undefined || now - missing <= 1000;
+    } catch {
+      // A transient read failure must not disable the remaining checks.
+      warning.hidden = true;
+    }
+  }
+  attempt.beginChecks = () => {
+    attempt.checks = attempt.found = 0;
+    if (loadFailed) {
+      loadFaceDetector().then(loaded => {
+        if (closed) loaded.close();
+        else detector = loaded;
+      }).catch(() => {});
+    }
+    if (animation !== undefined) cancelAnimationFrame(animation);
+    recordingTimer = setTimeout(checkRecording, 250);
+  };
+  let manual = false;
+  function fallback() {
+    if (closed || attempt.started || manual) return;
+    manual = true;
     status.textContent = "Look at the camera";
     preview.className = "";
     record.disabled = false;
@@ -647,33 +710,23 @@ function guidePreview(attempt, video, start) {
   loadFaceDetector().then(loaded => {
     if (closed) return loaded.close();
     detector = loaded;
-    attempt.checks = attempt.found = 0;
     clearTimeout(timeout);
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 32;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    let last = -Infinity, previous, since, spoken, missing;
+    if (manual || attempt.started) return;
+    const mean = lightMeter();
+    let last = -Infinity, previous, since, spoken;
     function check(now) {
-      if (closed) return;
+      if (closed || attempt.started || manual) return;
       animation = requestAnimationFrame(check);
-      if (attempt.started && !attempt.recording) return;
-      if (now - last < (attempt.recording ? 250 : 80)) return;
+      if (now - last < 80) return;
       try {
         const { detections } = detector.detectForVideo(video, now);
         const box = detections.length === 1 && detections[0].boundingBox;
         attempt.frame.update(box, now);
-        if (attempt.recording) {
-          attempt.checks++;
-          if (detections.length) attempt.found++;
-          const { first, end } = attempt.recording.cue;
-          const ms = now - attempt.recording.start;
-          if (detections.length || (ms >= first && ms < end)) missing = undefined;
-          else missing ??= now;
-          warning.hidden = missing === undefined || now - missing <= 1000;
-          return;
-        }
         const frame = { width: video.videoWidth, height: video.videoHeight };
-        const hint = judgeFraming(box, frame, box && measureLight(ctx, video, box), detections.length > 1);
+        const hint = judgeFraming(box, frame, box && {
+          frame: mean(video, 0, 0, frame.width, frame.height),
+          face: mean(video, box.originX, box.originY, box.width, box.height),
+        }, detections.length > 1);
         if (hint !== previous || now - last > 500) {
           previous = hint;
           since = now;
@@ -696,7 +749,10 @@ function guidePreview(attempt, video, start) {
       }
     }
     animation = requestAnimationFrame(check);
-  }).catch(fallback);
+  }).catch(() => {
+    loadFailed = !detector;
+    fallback();
+  });
 }
 
 function recordLive(attempt, schedule, mimeType) {
@@ -710,14 +766,18 @@ function recordLive(attempt, schedule, mimeType) {
         rawRecordingOnly = true;
         reject(error);
       };
-      recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType.split(";")[0] }));
+      recorder.onstop = () => {
+        const type = (chunks[0]?.type || recorder.mimeType || mimeType).split(";")[0].toLowerCase();
+        attempt.recMime = type === "video/mp4" ? "mp4" : type === "video/webm" ? "webm" : "other";
+        resolve(new Blob(chunks, { type: mimeType.split(";")[0] }));
+      };
       recorder.start();
     }
     function cameraStopped() {
       attempt.frozen = true;
       reject(new Error("camera stopped"));
     }
-    attempt.frame.startRecording(cameraStopped);
+
     attempt.recorder ??= prepareRecorder(attempt, null, mimeType);
     try {
       begin(attempt.recorder);
@@ -730,7 +790,10 @@ function recordLive(attempt, schedule, mimeType) {
       begin(attempt.recorder);
     }
     attempt.usedFraming = !!attempt.framed;
-    if (attempt.checks !== undefined) attempt.recording = { start: performance.now(), cue: cues[0] };
+    if (!attempt.framed) attempt.frame.useRaw();
+    attempt.frame.startRecording(cameraStopped);
+    attempt.recording = { start: performance.now(), cue: cues[0] };
+    attempt.beginChecks();
     const clock = attempt.audio.currentTime;
     const at = (ms, fn) => attempt.timers.push(setTimeout(fn, ms));
     const arrow = byId("live-arrow");
@@ -778,7 +841,8 @@ function recordLive(attempt, schedule, mimeType) {
       tone.stop(clock + ms / 1000 + 0.14);
     }
     at(duration, () => {
-      if (attempt.frame.frozen()) cameraStopped();
+      if (attempt.frame.stalledOrDark(true)) cameraStopped();
+      attempt.canvasLuma = attempt.frame.meanLuma();
       stopCapture(attempt);
     });
   });
@@ -828,6 +892,7 @@ async function startLive() {
       attempt.recorder = null;
     });
     attempt.recorder = prepareRecorder(attempt, preview, mime);
+    if (!attempt.framed) attempt.frame.useRaw();
     const record = byId("live-record");
     record.hidden = false;
     await new Promise(resolve => {
@@ -847,7 +912,7 @@ async function startLive() {
     status.focus();
     await attempt.audio.resume();
     signal.throwIfAborted();
-    await attempt.frame.ready;
+    await attempt.frame.ready();
     signal.throwIfAborted();
     message = "Could not start the check. Try again in two minutes.";
     const start = await fetch("/api/live/start", {
@@ -855,6 +920,8 @@ async function startLive() {
     });
     if (!start.ok) throw new Error();
     const schedule = await start.json();
+    signal.throwIfAborted();
+    await attempt.frame.ready();
     signal.throwIfAborted();
     message = "The recording failed. Try again.";
     const clip = await recordLive(attempt, schedule, mime);
@@ -865,6 +932,8 @@ async function startLive() {
     const upload = () => fetch("/api/live/submit?nonce=" + encodeURIComponent(schedule.nonce), {
       method: "POST", body: clip, signal,
       headers: {
+        "X-Rec-Mime": attempt.recMime,
+        ...(attempt.canvasLuma !== undefined ? { "X-Canvas-Luma": String(attempt.canvasLuma) } : {}),
         "X-Framed": attempt.usedFraming ? "1" : "0",
         ...(attempt.checks ? { "X-Client-Face": (attempt.found / attempt.checks).toFixed(1) } : {}),
       },

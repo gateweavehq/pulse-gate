@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { request } from "node:http";
 import { test } from "node:test";
 import { collector } from "../live/evaluate.mjs";
@@ -46,7 +48,7 @@ async function setup(t, mode, options = {}) {
       start() {}
       sendFrame(i, width, height, stride, format, timestamp) {
         if (Buffer.isBuffer(i)) {
-          options.onFrame(i);
+          options.onFrame?.(i);
           i = i.readUInt16LE();
         }
         if (mode === "processing_error") this.emit("error", 5, "private diagnostics");
@@ -80,7 +82,7 @@ async function setup(t, mode, options = {}) {
     if (mode === "stop" || mode === "destroy") return;
     entered.resolve();
     if (mode === "busy" || mode === "decode") await unblock.promise;
-    for (let i = 0; i < (mode === "too_short" ? 210 : 375); i++) yield i;
+    for (let i = 0; i < (mode === "too_short" ? 210 : 375); i++) yield Buffer.from([i & 255, i >> 8, 0]);
   }
   if (process.platform === "linux" && !options.clipDir) {
     options.clipDir = mkdtempSync("/dev/shm/live-test-");
@@ -126,7 +128,7 @@ for (const mode of [
     const pass = ["pass", "boundary", "breathing"].includes(mode);
     assert.equal(result.reason, pass ? null : mode === "early" ? "step_missed:turn-left" : mode);
     assert.equal(result.pass, pass);
-    assert.deepEqual(Object.keys(result).sort(), ["covered", "faceCoverage", "frames", "liveSignal", "pass", "perSec", "reason", "rotation", "srcH", "srcW", "steps", "total"]);
+    assert.deepEqual(Object.keys(result).sort(), ["covered", "faceCoverage", "frames", "liveSignal", "lumaPerSec", "pass", "perSec", "reason", "rotation", "srcH", "srcW", "steps", "total"]);
     assert.deepEqual([result.srcW, result.srcH, result.rotation], [1280, 960, -90]);
     for (const step of result.steps) assert.deepEqual(Object.keys(step).sort(), ["action", "detected", "reactionMs"]);
     if (pass)
@@ -363,7 +365,7 @@ for (const mode of ["pass", "processing_error", "decode_error"]) {
     const ctx = await setup(t, mode, {
       async *decoder() {
         for (let i = 0; i < 375; i++) {
-          const frame = Buffer.alloc(2);
+          const frame = Buffer.alloc(3);
           frame.writeUInt16LE(i);
           frames.push(frame);
           yield frame;
@@ -426,4 +428,52 @@ test("ffmpeg enables autorotation before decoding the first video stream to rawv
   assert.ok(!command.includes("-noautorotate"));
   assert.equal(command[command.indexOf("-map") + 1], "0:v:0");
   assert.ok(command.includes("rawvideo"));
+});
+
+test("container averages decoded RGB luma by second including the partial last second", async t => {
+  const ctx = await setup(t, "too_short", {
+    async *decoder() {
+      for (let i = 0; i < 30; i++) yield Buffer.alloc(6, i < 15 ? 0 : 255);
+      for (let i = 0; i < 30; i++) yield Buffer.from([255, 0, 0, 0, 255, 0]);
+      yield Buffer.from([0, 0, 255, 0, 0, 255]);
+    },
+  });
+  const result = await (await ctx.post()).json();
+  assert.deepEqual(result.lumaPerSec, [128, 113, 29]);
+  assert.equal(result.reason, "too_short");
+});
+
+for (const [kind, error, stdout] of [
+  ["exit", Error("private stderr"), ""],
+  ["timeout", Object.assign(Error("private stderr"), { killed: true }), ""],
+  ["parse", null, "broken JSON"],
+  ["nostream", null, '{"streams":[]}'],
+]) {
+  test("probeErr reports only " + kind + " and preserves a pass", async t => {
+    t.mock.method(childProcess, "execFile", (name, args, options, callback) => {
+      assert.ok(options.timeout > 0);
+      return { stdin: { on() {}, end() { callback(error, stdout, "private stderr"); } } };
+    });
+    const ctx = await setup(t, "pass", { probeClip: probe });
+    const result = await (await ctx.post()).json();
+    assert.equal(result.probeErr, kind);
+    assert.equal(result.pass, true);
+    assert.doesNotMatch(JSON.stringify(result), /private|broken/);
+  });
+}
+
+test("ffprobe reads a fragmented MediaRecorder-style MP4 with the restricted MOV demuxer", async t => {
+  for (const tool of ["ffmpeg", "ffprobe"]) {
+    if (childProcess.spawnSync(tool, ["-version"]).error?.code === "ENOENT") return t.skip(tool + " unavailable");
+  }
+  const dir = mkdtempSync(join(tmpdir(), "live-probe-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "fragmented.mp4");
+  const bytes = childProcess.execFileSync("ffmpeg", [
+    "-v", "error", "-f", "lavfi", "-i", "color=size=320x240:rate=30", "-t", "1",
+    "-c:v", "mpeg4", "-g", "10", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1",
+  ]);
+  assert.ok(bytes.includes("moof"));
+  writeFileSync(file, bytes);
+  assert.deepEqual(await probe(bytes, file, new AbortController().signal), { srcW: 320, srcH: 240, rotation: 0 });
 });

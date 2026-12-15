@@ -296,7 +296,7 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     }
     if (!response.ok) return fail(503);
     const result = await response.json<{ pass: boolean; reason: string; faceCoverage: number; frames: number;
-      covered: number; total: number; perSec: number[]; srcW: number; srcH: number; rotation: number }>();
+      covered: number; total: number; perSec: number[]; lumaPerSec: number[]; probeErr: string; srcW: number; srcH: number; rotation: number }>();
     const reasons = ["not_accepted", "no_face", "too_short", "processing_error", "no_live_signal",
       "step_missed:turn-left", "step_missed:turn-right", "step_missed:close-eyes"];
     let reason = reasons.includes(result.reason) ? result.reason : "processing_error";
@@ -309,6 +309,13 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
       ? covered + "/" + total : "0/0";
     const counts = Array.isArray(perSec) && perSec.length === Math.ceil(frames / 30)
       && perSec.every(n => Number.isInteger(n) && n >= 0 && n <= 30) ? perSec.join(",") : "";
+    const lumaPerSec = frames && Array.isArray(result.lumaPerSec) && result.lumaPerSec.length === Math.ceil(frames / 30)
+      && result.lumaPerSec.every(n => Number.isInteger(n) && n >= 0 && n <= 255) ? result.lumaPerSec.join(",") : "na";
+    const probeErr = ["exit", "timeout", "parse", "nostream"].includes(result.probeErr) ? result.probeErr : "na";
+    const brightness = request.headers.get("X-Canvas-Luma") ?? "";
+    const canvasLuma = /^(0|[1-9][0-9]{0,2})$/.test(brightness) && Number(brightness) <= 255 ? Number(brightness) : "na";
+    const format = request.headers.get("X-Rec-Mime") ?? "";
+    const recMime = ["webm", "mp4", "other"].includes(format) ? format : "na";
     const share = request.headers.get("X-Client-Face") ?? "";
     const clientFace = /^(0\.[0-9]|1\.0)$/.test(share) ? share : "na";
     const size = (n: number) => Number.isInteger(n) && n >= 1 && n <= 4096 ? n : "na";
@@ -324,9 +331,10 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
         return json({ pass: true, reason: null });
       }
     } finally {
-      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed}`);
+      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed} lumaPerSec=${lumaPerSec} probeErr=${probeErr} canvasLuma=${canvasLuma} recMime=${recMime}`);
       Sentry.logger.info("live_check verdict", {
         reason, coverage: coverage.toFixed(1), frames, bins, perSec: counts, clientFace, ua, srcW, srcH, rotation, framed,
+        lumaPerSec, probeErr, canvasLuma, recMime,
       });
     }
     return json({ pass: false, reason });

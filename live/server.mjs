@@ -24,22 +24,41 @@ function processOptions(signal) {
 }
 
 export async function probe(bytes, file, signal) {
-  const output = await new Promise((resolve, reject) => {
+  const output = await new Promise(resolve => {
     const child = childProcess.execFile("ffprobe", [
       "-v", "error", "-select_streams", "v:0",
       "-show_entries", "stream=coded_width,coded_height,width,height:stream_side_data=rotation:stream_tags=rotate",
       "-of", "json", ...inputArgs(file),
-    ], { ...processOptions(signal), maxBuffer: 16384 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    ], { ...processOptions(signal), maxBuffer: 16384, timeout: 5000 }, (error, stdout) => {
+      if (error) resolve({ probeErr: error.killed || signal?.aborted ? "timeout" : "exit" });
+      else resolve({ stdout });
+    });
     child.stdin.on("error", () => {});
     child.stdin.end(file ? undefined : bytes);
   });
-  const [stream] = JSON.parse(output).streams;
+  if (output.probeErr) return output;
+  let stream;
+  try {
+    stream = JSON.parse(output.stdout)?.streams?.[0];
+  } catch {
+    return { probeErr: "parse" };
+  }
+  if (!stream) return { probeErr: "nostream" };
   const rotation = Number(stream.side_data_list?.find(item => item.rotation != null)?.rotation ?? stream.tags?.rotate ?? 0);
   return {
     srcW: stream.coded_width || stream.width,
     srcH: stream.coded_height || stream.height,
     rotation,
   };
+}
+
+// RGB24, full range. Round only after averaging the entire second.
+function frameLuma(frame) {
+  let sum = 0;
+  for (let i = 0; i < frame.length; i += 3) {
+    sum += 299 * frame[i] + 587 * frame[i + 1] + 114 * frame[i + 2];
+  }
+  return sum / (1000 * (frame.length / 3));
 }
 
 export async function* decode(bytes, file, signal) {
@@ -207,13 +226,22 @@ export function liveServer({
       }
       try {
         // Diagnostics are best effort and never determine the verdict.
-        metadata = await probeClip(bytes, file, job.signal).catch(() => undefined);
+        metadata = await probeClip(bytes, file, job.signal).catch(() => ({ probeErr: "exit" }));
+        const lumaPerSec = [];
+        let sum = 0;
         job.signal.throwIfAborted();
         for await (const frame of decoder(bytes, file, job.signal)) {
           frames.push(frame);
+          sum += frameLuma(frame);
+          if (frames.length % 30 === 0) {
+            lumaPerSec.push(Math.round(sum / 30));
+            sum = 0;
+          }
           job.signal.throwIfAborted();
         }
         job.signal.throwIfAborted();
+        if (frames.length % 30) lumaPerSec.push(Math.round(sum / (frames.length % 30)));
+        metadata = { ...metadata, lumaPerSec };
         const result = await analyze(
           schedule,
           frames,
