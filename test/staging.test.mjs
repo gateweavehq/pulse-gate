@@ -1983,12 +1983,12 @@ test("finish rejects plan mismatch, wrong side and out-of-window timing", async 
     const eye = step.action === "close-eyes";
     const change = fields => attempt(result.challenge.map(s => s === step ? { ...s, ...fields } : s));
     await change({ side: step.side === "left" ? "right" : "left" });
-    for (const reactionMs of eye ? [229, 1321] : [179, 1321]) await change({ reactionMs });
+    for (const reactionMs of eye ? [229, 1321] : [179, 2021]) await change({ reactionMs });
     for (const cueDelayMs of eye ? [999, 4001] : [999, 5001]) await change({ cueDelayMs });
   }
   a.reactionMs = 230;
   b.reactionMs = 180;
-  c.reactionMs = 1320;
+  c.reactionMs = 2020;
   await ok(await submit());
 });
 

@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Eye, EyeClosed, AudioLines, Smile, Volume2, VolumeX }
 import { instructions } from "../liveness";
 import { cameraHint, type Snapshot } from "./controller";
 
+const intro = ["Watch the camera.", "When you hear the tone, do what the screen says."];
 const preference = "pulsegate.voiceMuted";
 export function voiceMuted() {
   try { return localStorage.getItem(preference) === "1"; } catch { return false; }
@@ -25,17 +26,19 @@ export function guidePrompt(s: Snapshot) {
   if (s.phase !== "waiting" && s.phase !== "submitting" && s.phase !== "verified") return "";
   if (s.dim) return cameraHint(s.code);
   if (s.completed.length === 3) return "Done";
+  if (s.countdown) return intro.join(" ");
+  if (s.retryMessage) return s.retryMessage;
   if (!s.challenge || s.phase !== "waiting") return "";
   if (s.reason === "face_lost") return "Center your face in the frame";
-  if (s.reason === "anticipated_turn") return "Wait for the tone";
   if (s.holding) return s.turned ? "Hold the turn" : "Hold still";
   if (s.challenge === "close-eyes") {
     if (s.openEyes) return "Open your eyes";
-    return s.closing ? "Now" : instructions["close-eyes"];
+    return s.closing ? "Close your eyes" : instructions["close-eyes"];
   }
   if (s.returning) return "Face forward";
   if (s.turned) return "Hold until the next tone";
-  return s.turnNow ? "Now" : instructions[s.challenge];
+  if (!s.turnNow || s.challenge === "turn") return instructions.turn;
+  return s.challenge === "turn-right" ? "Turn right" : "Turn left";
 }
 
 export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean }) {
@@ -61,6 +64,9 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
   const success = flash && (active || s.phase === "verified" || s.phase === "submitting");
   const closing = s.challenge === "close-eyes" && s.closing && !opening;
   const showCue = active && !s.dim && s.challenge;
+  const turning = now && s.challenge !== "close-eyes" && !s.returning;
+  const message = s.dim || showCue || s.retryMessage ? prompt :
+    !s.countdown && !success && (s.completed.length ? "Hold still" : "Look at the camera");
   return <>
     {(active || s.phase === "consent") && <div className="guide">
       {s.virtual && s.stream && <strong role="alert" className="virtual-warning">Virtual camera allowed (debug)</strong>}
@@ -68,17 +74,17 @@ export function Guide({ state: s, reduced }: { state: Snapshot; reduced: boolean
         saveVoiceMuted(!muted);
         setMuted(!muted);
       }}>{muted ? <VolumeX /> : <Volume2 />}{muted ? "Unmute" : "Mute"}</button>
-      <span className="sr-only" aria-live="assertive">{now && "Now"}</span>
-      {active && <div data-cue={now} role="status" aria-live="polite" aria-atomic="true">
-        {s.countdown > 0 && <><b aria-hidden="true">{s.countdown}</b>Get ready</>}
+      <span className="sr-only" aria-live="assertive">{now && prompt}</span>
+      {active && <div data-cue={now} role="status" aria-live={now ? "off" : "polite"} aria-atomic="true">
+        {s.countdown > 0 && <><b aria-hidden="true">{s.countdown}</b><span className="px-14 text-lg leading-tight">{intro[0]}<br />{intro[1]}</span></>}
         {showCue && <div aria-hidden="true" key={s.challenge} className={reduced || (!closing && !s.turnNow) ? "cue" : "cue animate-guide"}>
           {closing ? <div className="eye-cue">
             {!reduced && <Eye />}<EyeClosed /><AudioLines />
-          </div> : s.challenge === "close-eyes" ? <Eye /> : <div className="turn" data-right={(s.challenge === "turn-right") !== s.returning}>
+          </div> : s.challenge === "close-eyes" ? <Eye /> : !s.turnNow ? <Smile /> : <div className="turn" data-right={(s.challenge === "turn-right") !== s.returning}>
             <ArrowLeft /><Smile />
           </div>}
         </div>}
-        {s.dim || showCue ? prompt : !s.countdown && !success && (s.completed.length ? "Hold still" : "Look at the camera")}
+        {turning ? <span>Turn now · {s.challenge === "turn-right" ? "Right" : "Left"}</span> : message}
       </div>}
     </div>}
     {success && <div className="step-success" data-next={!!showCue} aria-hidden="true"><Check /></div>}

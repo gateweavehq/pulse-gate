@@ -127,7 +127,7 @@ test("verification releases the camera and recording once and ignores late SDK s
   assert.equal(ui.snapshot(), before);
   assert.equal(recording.sample.mock.callCount(), 250);
   const events = recording.stop.mock.calls[0].arguments[0].slice().reverse().join("\n");
-  assert.match(events, /Step 1 of 3: close-eyes.*Completed close-eyes in 2.6s.*Step 2 of 3: turn-left.*Completed turn-left in 2.2s.*Step 3 of 3: turn-right/s);
+  assert.match(events, /Step 1 of 3: close-eyes.*Completed close-eyes in 2.6s.*Step 2 of 3: turn.*Completed turn-left in 2.2s.*Step 3 of 3: turn/s);
   ui.answer(response(true));
   assert.equal(ui.snapshot().phase, "approved");
   assert.equal(signal.stop.mock.callCount(), 1);
@@ -741,7 +741,7 @@ test("SDK packets with a held closure and reopening pass with attention ok", asy
     packet.face.landmarks[0].timestamp = (ms + 1340) * 1000;
     s.events.emit("metrics", packet);
     if (ms === 2320) assert.equal(s.ui.snapshot().openEyes, true);
-    if (ms === 2640) assert.equal(s.ui.snapshot().challenge, "turn-left");
+    if (ms === 2640) assert.equal(s.ui.snapshot().challenge, "turn");
     if (ms === 4480) assert.equal(s.ui.snapshot().returning, true);
   }
   assert.equal(s.ui.snapshot().attention, "ok");
@@ -766,7 +766,7 @@ test("repeated SDK landmarks and status events cannot form a baseline", async t 
   packet.face.landmarks[0].timestamp += 33000;
   s.events.emit("metrics", packet);
   t.mock.timers.tick(3000);
-  assert.equal(s.ui.snapshot().challenge, "turn-right");
+  assert.equal(s.ui.snapshot().challenge, "turn");
   assert.equal(s.ui.snapshot().fallback, true);
 });
 

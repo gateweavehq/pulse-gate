@@ -95,7 +95,7 @@ test("spoken guide respects persistent mute and skips unavailable speech", t => 
   assert.deepEqual(spoken, []);
   saveVoiceMuted(false);
   sequence();
-  assert.deepEqual(spoken, ["Close your eyes at the tone, open them at the next tone.", "Now", "Open your eyes", "Turn left at the tone", "Now", "Face forward", "Now", "Done"]);
+  assert.deepEqual(spoken, ["Close your eyes at the tone, open them at the next tone.", "Close your eyes", "Open your eyes", "Hold still. Wait for the tone.", "Turn left", "Face forward", "Turn right", "Done"]);
 });
 
 test("reduced motion keeps static cues, sound waves and mute control", t => {
@@ -109,17 +109,19 @@ test("reduced motion keeps static cues, sound waves and mute control", t => {
   assert.doesNotMatch(html, /animate-guide|presence-motion/);
   assert.match(html, /lucide-eye-closed/);
   assert.match(html, /lucide-audio-lines/);
-  assert.match(html, /aria-live="assertive">Now</);
+  assert.match(html, /aria-live="assertive">Close your eyes</);
   assert.match(html, /Mute voice/);
-  assert.doesNotMatch(html.split("<details")[0], /Close your eyes/);
+  assert.match(html.split("<details")[0], /Close your eyes/);
   state.challenge = null;
   state.countdown = 3;
   assert.match(render(controller), /<b aria-hidden="true">3<\/b>/);
+  assert.match(render(controller), /Watch the camera\.<br\/>When you hear the tone, do what the screen says\./);
   state.countdown = 0;
   state.challenge = "turn-right";
-  assert.match(render(controller), /Turn right at the tone/);
-  assert.match(render(controller), /lucide-arrow-left/);
+  assert.match(render(controller), /Hold still. Wait for the tone/);
+  assert.doesNotMatch(render(controller), /lucide-arrow-left/);
   state.turnNow = true;
-  assert.match(render(controller), /aria-live="assertive">Now<.*data-cue="true"/);
+  assert.match(render(controller), /lucide-arrow-left/);
+  assert.match(render(controller), /aria-live="assertive">Turn right<.*data-cue="true"/);
   assert.match(render(controller), /data-right="true"/);
 });

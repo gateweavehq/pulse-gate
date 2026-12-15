@@ -23,13 +23,13 @@ interface Sources {
 }
 
 const failures = {
-  anticipated_turn: "You turned too soon. Wait for the tone before turning.",
-  wrong_side: "You turned the other way. Follow the arrow at the tone.",
-  too_slow: "That took too long. Move as soon as you hear the tone.",
+  anticipated_turn: "You turned too soon. Wait for the tone.",
+  wrong_side: "Wrong way. Follow the arrow.",
+  too_slow: "That took too long. Move at the tone.",
   early_return: "Hold your turn until the second tone.",
   closed_early: "Keep your eyes open until the first tone.",
-  reopened_early: "You opened your eyes too soon. Keep them closed until the second tone.",
-  reopened_late: "Open your eyes as soon as you hear the second tone.",
+  reopened_early: "Keep your eyes closed until the second tone.",
+  reopened_late: "Open your eyes at the second tone.",
   face_lost: "We lost sight of your face. Center it in the frame.",
   low_fps: "The camera is sending too few frames. Close other apps that use the camera.",
   low_light: "Too dark. Turn on a light facing you.",
@@ -44,8 +44,8 @@ const initial = () => ({
   stream: null as MediaStream | null, code: null as number | null, status: "",
   resolution: "", fps: null as number | null, lastData: null as number | null,
   landmarks: undefined as SignalSample["landmarks"],
-  challenge: null as Action | null, completed: [] as StepResult[], promptedAt: 0,
-  virtual: false, turnNow: false, closing: false, holding: false, turned: false, reason: null as Failure | null,
+  challenge: null as Action | "turn" | null, completed: [] as StepResult[], promptedAt: 0,
+  retryMessage: "", virtual: false, turnNow: false, closing: false, holding: false, turned: false, reason: null as Failure | null,
   approverName: "", dim: false, previewOnly: false, countdown: 0, openEyes: false, returning: false, fallback: false, timedOut: false,
   log: [] as string[], wasReal: false,
 });
@@ -62,7 +62,8 @@ const tooLong = "Took too long. Start a new check.";
 
 export class Controller {
   private tone = new Tone();
-  private restarted = false;
+  private retries = 0;
+  private faceRestarted = false;
   private state = initial();
   private listeners = new Set<() => void>();
   private active?: RealSignal;
@@ -195,18 +196,26 @@ export class Controller {
   }
   private failStep(reason: Failure, notice = failures[reason]) {
     this.update({ reason });
-    this.failCheck(reason === "too_slow"
-      ? `${notice} If you use Bluetooth headphones, try the computer's speakers.`
-      : notice);
+    this.failCheck(notice);
   }
-  private timingMiss(reason: "too_slow" | "anticipated_turn") {
-    if (this.restarted) return this.failStep(reason);
-    this.prompt(false, true);
-    if (reason === "anticipated_turn") this.update({ reason });
+  private timingMiss(reason: Exclude<Failure, "face_lost" | "low_light" | "low_fps">) {
+    const pauseMs = 1500;
+    if (this.retries >= 3 || Date.now() + pauseMs >= this.capAt) return this.failStep(reason);
+    clearTimeout(this.stepTimer);
+    clearTimeout(this.eyeTimer);
+    this.eyeDue = undefined;
+    this.detect = undefined;
+    if (this.state.challenge === "close-eyes") this.closure.excludeThrough(Date.now() * 1000);
+    this.update({ reason, retryMessage: failures[reason], challenge: null, turnNow: false,
+      closing: false, openEyes: false, holding: false, turned: false, returning: false });
+    // Use spare session time for retries without moving either hard deadline.
+    this.setWindow(this.capAt);
+    this.stepTimer = setTimeout(() => this.prompt(false, true), pauseMs);
   }
   private lostFace = () => {
     if (!this.state.challenge) return this.pause();
-    if (this.restarted || this.state.turnNow || this.state.closing) return this.failStep("face_lost");
+    if (this.faceRestarted || this.retries >= 3 || this.state.turnNow || this.state.closing) return this.failStep("face_lost");
+    this.faceRestarted = true;
     this.missingSince = Date.now();
     clearTimeout(this.missingTimer);
     this.latestFrame = {};
@@ -259,6 +268,11 @@ export class Controller {
       }
       if (this.session !== session) return this.abandon(id, result.nonce, []);
       this.nonce = result.nonce;
+      if (result.expiresAt !== undefined && result.expiresAt < this.capAt) {
+        this.capAt = result.expiresAt;
+        clearTimeout(this.cap);
+        this.cap = setTimeout(() => this.failCheck(tooLong), this.capAt - Date.now());
+      }
       if (result.plan?.length !== 3) return this.presenceFailed(session);
       this.plan = result.plan;
       this.update({ approverName: result.approverName ?? "" });
@@ -348,7 +362,8 @@ export class Controller {
     this.stepTimer = setTimeout(this.countdown, Math.min(1000, remaining));
   };
   private prompt(fallback = false, restart = false) {
-    if (restart) this.restarted = true;
+    if (Date.now() >= this.capAt) return this.failCheck(tooLong);
+    if (restart) this.retries++;
     const step = this.state.completed.length;
     this.plan ??= pickPlan(this.sources.rng);
     this.invalidSince = undefined;
@@ -357,7 +372,7 @@ export class Controller {
     if (this.state.challenge === "close-eyes") this.closure.excludeThrough(Date.now() * 1000);
     if (fallback) {
       if (this.nonce) {
-        if (!this.restarted && !this.state.closing) return this.lostFace();
+        if (!this.faceRestarted && !this.state.closing) return this.lostFace();
         return this.failStep("face_lost", "We couldn’t see your eyes clearly. Start a new check.");
       }
       this.log("Eye step unavailable. Switching to a turn.");
@@ -373,16 +388,16 @@ export class Controller {
     }
     this.delay = this.schedule[step].primary;
     const extraDelay = this.schedule[step].secondary;
-    // Long pairs of draws can use spare measurement time. Neither deadline
-    // for the overall check moves, even on a local restart.
+    // Long pairs of draws can use spare time within the check deadline.
     this.stepBudget = Math.max(STEP_MS, this.delay + extraDelay + stepOverheadMs);
     this.active?.holdCrop?.(challenge !== "close-eyes");
     this.detect = challenge === "close-eyes" ? undefined :
       new TurnStep(challenge, this.delay, restart ? {} : this.latestFrame, step && !restart ? this.lastMesh / 1000 : undefined,
         !!this.plan[step + 1]?.startsWith("turn-"), extraDelay);
-    this.update({ challenge, promptedAt: Date.now() - this.started, countdown: 0,
-      returning: false, turnNow: false, closing: !this.state.real, holding: false, turned: false, reason: null, openEyes: false, fallback });
-    this.log(`Step ${step + 1} of 3: ${challenge}`);
+    const cue = challenge === "close-eyes" ? challenge : "turn";
+    this.update({ challenge: cue, retryMessage: "", promptedAt: Date.now() - this.started, countdown: 0,
+      returning: false, turnNow: false, closing: false, holding: false, turned: false, reason: null, openEyes: false, fallback });
+    this.log(`Step ${step + 1} of 3: ${cue}`);
     clearTimeout(this.stepTimer);
     if (this.state.real && challenge === "close-eyes") {
       this.eyes.begin(this.delay, extraDelay);
@@ -392,10 +407,16 @@ export class Controller {
     if (this.state.real) {
       this.stepTimer = setTimeout(() => this.timeoutStep(), this.stepBudget);
     } else {
-      // Simulate the intermediate cue as well as completion in camera-free mode.
+      // Keep the two-second simulation, including a tone for each eye cue.
+      if (challenge === "close-eyes") {
+        this.eyeTimer = setTimeout(() => {
+          this.tone.play(0, performance.now());
+          this.update({ closing: true });
+        }, 500);
+      }
       this.stepTimer = setTimeout(() => {
         this.tone.play(0, performance.now());
-        this.update(challenge === "close-eyes" ? { openEyes: true } : { turnNow: true });
+        this.update(challenge === "close-eyes" ? { openEyes: true } : { challenge, turnNow: true });
         this.stepTimer = setTimeout(() => this.completeStep(1000), 1000);
       }, 1000);
     }
@@ -444,21 +465,16 @@ export class Controller {
     if (this.debug) console.debug(`presence step failed: ${challenge} timeout (baseline=${ready}, longestMs=${Math.round(longestMs)}, reopened=${reopened})`);
     if (this.closure.low(Date.now() - this.started)) return this.pause();
     if (this.missingSince !== undefined) return this.lostFace();
-    if (this.detect?.holding && !this.restarted) return this.prompt(false, true);
-    if (challenge === "close-eyes" && cued) return this.failStep("reopened_late");
-    const side = challenge === "turn-left" ? "left" : "right";
-    this.failStep("too_slow", challenge === "close-eyes"
-      ? "We couldn't see your eyes close. Close them fully at the first tone."
-      : `We didn't see the full turn. Turn your head ${side}, then look back at the second tone.`);
+    this.timingMiss(challenge === "close-eyes" && cued ? "reopened_late" : "too_slow");
   }
   private completeStep(reactionMs: number) {
     const { challenge, completed, promptedAt } = this.state;
-    if (!challenge) return;
+    if (!challenge || challenge === "turn") return;
     clearTimeout(this.stepTimer);
     clearTimeout(this.eyeTimer);
     this.log(`Completed ${challenge} in ${((Date.now() - this.started - promptedAt) / 1000).toFixed(1)}s`);
     this.detect = undefined;
-    this.update({ challenge: null, completed: [...completed, { action: challenge, side: sideOf(challenge), cueDelayMs: this.delay, reactionMs }] });
+    this.update({ challenge: null, turnNow: false, completed: [...completed, { action: challenge, side: sideOf(challenge), cueDelayMs: this.delay, reactionMs }] });
     if (this.state.completed.length < 3) this.prompt();
     else {
       this.active?.holdCrop?.(false);
@@ -562,8 +578,7 @@ export class Controller {
         }
         this.invalidSince = undefined;
         this.eyes.observe(pair, stamp / 1000, faceHeight(s), packetEnd, play);
-        if (this.eyes.failure === "too_slow") return this.timingMiss("too_slow");
-        if (this.eyes.failure) return this.failStep(this.eyes.failure);
+        if (this.eyes.failure) return this.timingMiss(this.eyes.failure);
         if (this.eyes.closing && !this.state.closing) this.update({ closing: true });
         if (this.eyes.ready && !this.state.openEyes) {
           this.eyeDue = undefined;
@@ -584,11 +599,11 @@ export class Controller {
         switch (result) {
           case undefined: break;
           case "hold": this.update({ turned: true }); break;
-          case "anticipated_turn": return this.timingMiss(result);
-          case "too_slow": return detector.awaitingReturn ? this.timingMiss(result) : this.failStep(result);
-          case "wrong_side": case "early_return":
-            return this.failStep(result);
-          case "cue": this.update({ turnNow: true, reason: null }); break;
+          case "anticipated_turn": case "too_slow": case "wrong_side": case "early_return":
+            return this.timingMiss(result);
+          case "cue":
+            this.update({ challenge: detector.action, turnNow: true, reason: null });
+            break;
           case "return": this.update({ returning: true }); break;
           case "done": return this.completeStep(detector.reactionMs!);
         }
@@ -623,7 +638,8 @@ export class Controller {
     this.firstGood = undefined;
     this.plan = undefined;
     this.schedule = [];
-    this.restarted = false;
+    this.retries = 0;
+    this.faceRestarted = false;
     this.detect = undefined;
     this.pulseReady = false;
     this.recordingLog = [];

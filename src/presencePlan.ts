@@ -21,7 +21,7 @@ export function pickPlan(rng = random): Plan {
 export const sideOf = (action: Action) => action === E ? null : action === L ? "left" : "right";
 export const timing = (action: Action) => action === E
   ? { minDelay: 1000, maxDelay: 4000, minReaction: 250, maxReaction: 1300 }
-  : { minDelay: 1000, maxDelay: 5000, minReaction: 200, maxReaction: 1300 };
+  : { minDelay: 1000, maxDelay: 5000, minReaction: 200, maxReaction: 2000 };
 
 // Discard the incomplete final bucket so each millisecond has exactly
 // the same number of 32-bit inputs. Tests can supply a deterministic RNG.
@@ -40,16 +40,16 @@ export function cueDelay(action: Action, rng?: () => number, slack = Infinity) {
 
 // Local timing for closing the eyes or starting the return to center.
 // This local check adds no new biometric or timing fields to the receipt.
-export const secondaryWindow = { minReaction: 150, maxReaction: 1300 };
+export const secondaryWindow = { minReaction: 150, maxReaction: 2000 };
 const secondaryMin = (action: Action) => action === E ? 1000 : 500;
 export function secondaryDelay(action: Action, rng?: () => number, slack = Infinity) {
   return secondaryMin(action) + draw(Math.min(5000, slack) + 1, rng);
 }
 
 // Reserve the countdown, two full reactions plus 900 ms of motion and
-// sampling per step, and four seconds of slack within the measurement window.
-export const stepOverheadMs = 3500;
-export const delayCapMs = 39000 - 3000 - 3 * stepOverheadMs - 4000;
+// sampling per step within the measurement window.
+export const stepOverheadMs = 4900;
+export const delayCapMs = 39000 - 3000 - 3 * stepOverheadMs;
 
 export function planDelays(plan: Action[], rng?: () => number, cap = delayCapMs) {
   // A retry may have very little budget left after completed steps.

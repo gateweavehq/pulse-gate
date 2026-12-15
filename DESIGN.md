@@ -61,18 +61,23 @@ are unavailable, the companion estimates P from the start call and reported
 output latency. With no audio it uses the visual cue dispatch. This mapping
 cannot measure transport jitter or when sound actually reaches the ear.
 
-* **Turn.** The arrow and voice announce the side immediately. The first tone
-  follows after 1000–5000 ms. A rolling 500 ms median tracks the resting
+The countdown explains how to follow the tones. The two-second response
+windows allow for audio output latency and time to reach the head-turn threshold.
+
+* **Turn.** The guide says “Hold still. Wait for the tone.” The controller
+  reveals the side to the arrow, text, voice and assertive live region when
+  it starts the first tone after 1000–5000 ms, including with reduced motion.
+  A rolling 500 ms median tracks the resting
   position. Drift over 2% can hold the cue up to three seconds. A 3% move
   toward the target anticipates it. After the tone, onset at 1.5% must occur
-  within 200–1300 ms. Dips up to 300 ms are allowed on the way to 6%.
+  within 200–2000 ms. Dips up to 300 ms are allowed on the way to 6%.
   A move over 6% the other way fails. Once turned, wait 500–5500 ms
   for the second tone. The median of the first 300 ms sets the hold position.
   Relaxing over 3% prompts a reminder. Returning past halfway fails.
-  Move back 1.5% from the position at the tone within 150–1300 ms,
+  Move back 1.5% from the position at the tone within 150–2000 ms,
   then face forward.
 * **Eyes.** The companion calibrates each eye from at least ten open frames.
-  After 1000–6000 ms the first tone asks for closure within 150–1300 ms.
+  After 1000–6000 ms the first tone asks for closure within 150–2000 ms.
   Hold both eyes below 55% of the calibrated median for 1000–4000 ms
   and reopen above 80% within 250–1300 ms of the second tone. A required
   check cannot substitute a turn for missing eye evidence.
@@ -81,13 +86,18 @@ The Worker verifies the ordered actions, sides and primary delays (turn or
 eye hold) and accepts a 20 ms tolerance on the reported primary reactions.
 The close and return checks stay local. No extra timing fields are sent.
 The three-second countdown and three nominal 12-second steps share a
-39-second window. Allowing 3500 ms per step for reactions and movement
-leaves four seconds spare. Camera pauses and setup still count toward
-the 45-second SDK cap. All three steps share one local restart per nonce
-for pre-cue face loss, drift timeout, an early turn or a late close or return.
-A restart redraws delays for the current and later steps within the remaining
-delay budget. It does not extend the deadline. A terminal failure or
-interruption sends a low result.
+39-second window. Reserving 4900 ms per step for both reactions and motion
+leaves 21,300 ms for randomized delays. The individual delay ranges stay fixed.
+
+An early, late or wrong-way response shows a short reason for 1.5 seconds,
+then repeats that step automatically. The three steps share up to three
+retries. Pre-cue face loss can use one of those retries once per check.
+Each restart keeps completed steps and the nonce, redrawing delays for the
+current and later steps within the remaining delay budget. Timing retries
+can use spare time beyond the nominal window. Setup, pauses and retries
+all count toward the 45-second SDK cap and the nonce expiry, whichever
+comes first. After the last miss the companion shows one reason and
+“Try again”. A terminal failure or interruption sends a low result.
 Only the latest attempt for each device and proposal counts, even if the
 interruption report fails to arrive. Both ceremony checks and the receipt
 trigger require an active companion key still linked to the same account. Re-check after ten seconds or defer without deciding.
@@ -108,17 +118,19 @@ this action, but it is not remote proof against a modified client.
 
 A prerecorded clip can carry a live signal. Random cues reject most
 fixed recordings, including clips timed for the published delay ranges.
-One draw alone would leave about 1100/4000 = 27.5% of turn delays and
-1050/3000 = 35% of eye holds open to well-timed clips. The second response
-adds roughly a 1150/5000 = 23% factor for a single fixed movement.
-Before conditioning on the cap, that suggests about 6.3% per turn and 8.1%
-per eye step, or 0.032% for two turns and an eye step given the correct plan.
-The cap correlates delays. The crafted-clip tests sample capped schedules
-with fixed transitions and one restart on an eligible timing miss. In 20,000
-seeded trials per matched plan, the retimed turn–eye–turn clip passed 12 times
-(0.060%, including 8 after a restart). The all-turn clip passed 16 times
-(0.080%, including 7 after a restart). These are sample rates. Frame sampling,
-jitter and movement shape can change the actual rates.
+For a fixed movement, the primary window spans about 1800/4000 = 45%
+of turn delays or 1050/3000 = 35% of eye holds. The second window spans
+about 1850/5000 = 37% of delays. Conditioning on the schedule cap
+correlates the draws.
+
+Wider windows and retries increase replay acceptance. The previous test
+targets of under 10% per initial step and 0.1% per matched plan are exceeded.
+In 20,000 seeded trials each, a retimed turn–eye–turn clip passed 44 times
+initially and 609 times including retries (3.045%). The all-turn clip passed
+56 times initially and 818 times including retries (4.09%). The test restarts
+the clip on each retry, keeps completed steps and ignores the wall-clock
+cap. It tracks increases against these seeded counts. Actual results depend
+on sampling, jitter, motion and time available.
 
 A single guessed plan matches with probability 1/10 per nonce. Five nonces
 per device and proposal in two minutes give about 1 − 0.9⁵ = 41% chance

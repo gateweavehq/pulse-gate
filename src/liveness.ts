@@ -2,6 +2,7 @@ import { secondaryWindow, timing, type Action } from "./presencePlan";
 import type { SignalSample } from "./types";
 
 export const instructions = {
+  turn: "Hold still. Wait for the tone.",
   "close-eyes": "Close your eyes at the tone, open them at the next tone.",
   "turn-left": "Turn left at the tone",
   "turn-right": "Turn right at the tone",
@@ -41,7 +42,7 @@ export class TurnStep {
   reactionMs?: number;
   get holding() { return this.driftSince !== undefined; }
 
-  constructor(private action: Exclude<Action, "close-eyes">, private delay: number,
+  constructor(readonly action: Exclude<Action, "close-eyes">, private delay: number,
     initial: Partial<SignalSample>, start: number | undefined, private nextIsTurn: boolean,
     private returnDelay: number) {
     this.baseline = centre(initial);

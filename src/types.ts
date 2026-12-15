@@ -78,7 +78,7 @@ declare global {
       pending(): Promise<StagingProposal[]>;
       status(id: string): Promise<{ status: ProposalStatus; approverName?: string }>;
       watchStatus(id: string, update: (status: ProposalStatus) => void): () => void;
-      startPresence(id: string): Promise<{ nonce: string; plan: import("./presencePlan").Plan; approverName?: string } | { limited: boolean }>;
+      startPresence(id: string): Promise<{ nonce: string; expiresAt?: number; plan: import("./presencePlan").Plan; approverName?: string } | { limited: boolean }>;
       finishPresence(input: { id: string; nonce: string; result: PresenceResult }): Promise<{ expiresAt: number }>;
       openApproval(id: string): Promise<void>;
       saveRecording?(session: string, name: string, bytes: Uint8Array): Promise<void>;
