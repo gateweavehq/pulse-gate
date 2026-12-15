@@ -247,7 +247,7 @@ test("public assets, copy, form accessibility, privacy and deployment", () => {
     "<h1>PulseGate <span>Founding Beta</span></h1>", "An AI agent asks", "phone or computer",
     "what runs automatically and what always asks", "You need a seat to join the beta.", "single-use invite link, set up a passkey, then complete a live camera check",
     "Presage SmartSpectra SDK", "desktop companion on your computer", "QR code with your phone",
-    "If a seat is not taken up, it goes to the first person on the reserve list.", "live presence signal", "History", "Single-use signed receipts", 'src="/beta.js"',
+    "A confirmed place is not yet a seat: we approve seat holders by hand, in waves, and send each one a single-use invite link.", "If a seat is not approved or not taken up, it goes to the first person on the reserve list.", "live presence signal", "History", "Single-use signed receipts", 'src="/beta.js"',
   ]) assert.ok(html.includes(text), text);
   assert.match(html, /<input id="email"[^>]*type="email" autocomplete="email" required/);
   assert.match(html, /class="sr-only" name="pg_extra" tabindex="-1" autocomplete="off" aria-hidden="true"/);
