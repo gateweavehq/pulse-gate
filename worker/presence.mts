@@ -1,4 +1,3 @@
-import { instructions } from "../src/liveness.js";
 import { base64url } from "jose";
 import { z } from "zod";
 import { canonicalJSON } from "../shared/action.mjs";
@@ -138,15 +137,24 @@ export function browserPlan(nonce: string) {
   return [draw < 0.5 ? "turn-left" : "turn-right"] as const;
 }
 
+const browserTiming = {
+  countdown: 2000,
+  steadyBefore: 4500,
+  jitter: 500,
+  prepareLead: 2000,
+  turnAndHold: 2500,
+  returnWindow: 2000,
+  steadyAfter: 4500,
+};
+
 export function browserSchedule(nonce: string) {
   const plan = browserPlan(nonce);
-  // Use separate random UUID bits to vary the wait without revealing the side.
-  const jitter = Number.parseInt(nonce.slice(-4), 16) % 501;
-  const start = COUNTDOWN_MS;
-  const first = start + 2750 + jitter;
-  const second = first + 2500;
-  const end = second + 2000;
-  return { plan, cues: [{ start, first, second, end, instruction: instructions[plan[0]] }], duration: second + 4000 };
+  const { countdown: start, steadyBefore, jitter, prepareLead, turnAndHold, returnWindow, steadyAfter } = browserTiming;
+  const first = start + steadyBefore + Number.parseInt(nonce.slice(-4), 16) % (jitter + 1);
+  const prepare = first - prepareLead;
+  const second = first + turnAndHold;
+  const end = second + returnWindow;
+  return { plan, cues: [{ start, prepare, first, second, end }], duration: end + steadyAfter };
 }
 
 export async function startBrowser(db: PolicyDatabase, owner: string, body: Record<string, unknown>) {

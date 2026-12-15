@@ -1327,6 +1327,21 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   stroke: black;
   stroke-width: 5;
 }
+.approve-app #live-arrow:not(.active) { opacity: 0.45; }
+.approve-app #live-hold {
+  position: absolute;
+  inset: auto 15% 8%;
+  height: 10px;
+  border: 2px solid black;
+  border-radius: 6px;
+  background: white;
+  transform-origin: left;
+  animation: live-fill linear forwards;
+}
+@keyframes live-fill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
 .approve-app #live-arrow.right { transform: scaleX(-1); }
 .approve-app #live-preview {
   display: block;

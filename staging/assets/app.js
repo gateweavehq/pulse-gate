@@ -431,6 +431,7 @@ function stopCapture(attempt) {
     byId("live-record").hidden = true;
     byId("live-record").onclick = null;
     byId("live-arrow").hidden = true;
+    byId("live-hold").hidden = true;
     try { window.speechSynthesis?.cancel(); } catch {}
   }
   if (attempt.audio) void attempt.audio.close();
@@ -484,26 +485,33 @@ function recordLive(attempt, schedule, mimeType) {
     const clock = attempt.audio.currentTime;
     const at = (ms, fn) => attempt.timers.push(setTimeout(fn, ms));
     const arrow = byId("live-arrow");
-    const { start, first, second, end } = cues[0];
+    const hold = byId("live-hold");
+    const { start, prepare, first, second, end } = cues[0];
     const left = plan[0] === "turn-left";
-    const turn = left ? "Turn your head to the left" : "Turn your head to the right";
     const announce = text => {
       status.textContent = text;
       speakLive(text);
     };
-    for (let n = 3; n; n--) at((3 - n) * 1000, () => { status.textContent = "Face the camera. Starting in " + n; });
+    for (let ms = 0; ms < start; ms += 1000) {
+      at(ms, () => { status.textContent = "Face the camera. Starting in " + Math.ceil((start - ms) / 1000); });
+    }
     at(start, () => announce("Look at the camera"));
-    // Start the sentence early so the direction is audible near the tone.
-    at(first - 800, () => speakLive(turn));
-    at(first, () => {
-      status.textContent = turn;
+    at(prepare, () => {
       // Only the video is mirrored. Screen left is the viewer's own left.
       arrow.className = left ? "" : "right";
       arrow.hidden = false;
+      announce(left ? "Get ready to turn left" : "Get ready to turn right");
+    });
+    at(first, () => {
+      arrow.className = left ? "active" : "right active";
+      hold.style.animationDuration = (second - first) + "ms";
+      hold.hidden = false;
+      announce("Turn now and hold");
     });
     at(second, () => {
       arrow.hidden = true;
-      announce("Now look back at the camera");
+      hold.hidden = true;
+      announce("Look back at the camera");
     });
     at(end, () => announce("Hold still"));
     for (const ms of [first, second]) {
@@ -597,7 +605,7 @@ async function startLive() {
     } else if (response.status === 429) message = "Too many checks. Wait two minutes before trying again.";
     else if (result.reason === "no_face") message = "We lost your face. Hold the phone at arm's length with your face in the oval.";
     else if (result.reason === "no_live_signal") message = "We couldn't read a live signal. Face a window or a lamp and hold still before and after the turn.";
-    else if (result.reason?.startsWith("step_missed:")) message = "We didn't see the head turn. Turn your head when you hear the voice, then look back.";
+    else if (result.reason?.startsWith("step_missed:")) message = "We didn't see the whole turn. Turn when you hear 'turn now', hold until 'look back', then face the camera.";
     else if (result.reason === "too_short") message = "The video was too short. Keep this page open during the check.";
   } catch {
     // Only display local copy, never camera or server error details.

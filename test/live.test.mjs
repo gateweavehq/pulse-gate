@@ -4,6 +4,7 @@ import { EventEmitter, once } from "node:events";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { test } from "node:test";
+import { collector } from "../live/evaluate.mjs";
 import { decode, liveServer } from "../live/server.mjs";
 
 const schedule = {
@@ -169,15 +170,72 @@ test("browser ignores lost landmarks during the hold and return", async t => {
   assert.equal(result.pass, true);
 });
 
-for (const lag of [1200, 1500, 2000]) {
+for (const lag of [1200, 1500, 1900, 2000, 2300]) {
   test("browser turn onset at " + lag + " ms with dropped frames", async t => {
     const ctx = await setup(t, lag);
     const result = await (await ctx.post()).json();
-    assert.equal(result.pass, lag <= 1500);
-    assert.equal(result.reason, lag <= 1500 ? null : "step_missed:turn-left");
+    assert.equal(result.pass, lag <= 2000);
+    assert.equal(result.reason, lag <= 2000 ? null : "step_missed:turn-left");
     if (result.pass) assert.equal(result.steps[0].reactionMs, lag);
   });
 }
+
+function browserResult(offset, frames = 480, first = 7000) {
+  const check = collector({
+    plan: ["turn-left"],
+    cues: [{ start: 2000, prepare: 5000, first, second: 9500, end: 11500 }],
+    duration: 16000,
+  }, 0);
+  for (let i = 0; i < frames; i++) {
+    const timestamp = Math.round(i * 1e6 / 30);
+    const x = 0.5 + offset(i - 210);
+    check.add({
+      cardio: { pulseRate: [{ value: 77, stable: true }] },
+      face: { landmarks: [{ timestamp, value: [{ x, y: 0.5 }] }] },
+    });
+  }
+  return check.result(frames);
+}
+
+const turn = frame => frame >= 12 && frame < 87 ? 0.08 : 0;
+for (const [name, offset] of [
+  ["wrong direction", frame => -turn(frame)],
+  ["turn starting before 200 ms", frame => frame >= 5 && frame < 87 ? 0.08 : 0],
+  ["no return", frame => frame >= 12 ? 0.08 : 0],
+  ["early return", frame => frame < 70 ? turn(frame) : 0],
+  ["anticipated full turn", frame => frame >= -24 && frame < 87 ? 0.06 : turn(frame)],
+  ["anticipated turn followed by a valid turn", frame => frame === -8 ? 0.06 : turn(frame)],
+  ["excessive drift at the tone", frame => frame === 0 ? 0.045 : turn(frame)],
+]) {
+  test("browser rejects " + name, () => {
+    assert.equal(browserResult(offset).reason, "step_missed:turn-left");
+  });
+}
+
+test("browser accepts a turn starting at 200 ms", () => {
+  const result = browserResult(frame => frame >= 6 && frame < 87 ? 0.08 : 0);
+  assert.equal(result.pass, true);
+  assert.equal(result.steps[0].reactionMs, 200);
+});
+
+test("browser uses the median despite 0.03 handheld drift at the first tone", () => {
+  const result = browserResult(frame => frame === -1 || frame === 0 ? 0.03 : turn(frame));
+  assert.equal(result.pass, true);
+  assert.equal(result.steps[0].reactionMs, 400);
+});
+
+test("browser accepts 0.04 drift on the frame spanning a tone between frames", () => {
+  assert.equal(browserResult(frame => frame === 0 ? 0.04 : turn(frame), 480, 6981).pass, true);
+});
+
+test("browser judges depth relative to the last 500 ms", () => {
+  const result = browserResult(frame => frame < -15 ? 0 : frame === -1 ? 0 : -0.02 + turn(frame) * 0.75);
+  assert.equal(result.pass, true);
+});
+
+test("browser with zero samples is too short", () => {
+  assert.equal(browserResult(turn, 0).reason, "too_short");
+});
 
 test("container removes stale clips before serving", { skip: process.platform !== "linux" }, async t => {
   const clipDir = mkdtempSync("/dev/shm/live-test-");

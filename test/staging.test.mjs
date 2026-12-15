@@ -2838,11 +2838,13 @@ test("browser schedule deterministically issues one turn on either side", async 
     assert.deepEqual(schedule.plan, ["turn-" + side]);
     assert.equal(schedule.cues.length, 1);
     const [cue] = schedule.cues;
-    assert.equal(cue.start, 3000);
-    assert.ok(cue.first >= 5750 && cue.first <= 6250);
+    assert.equal(cue.start, 2000);
+    assert.equal(cue.first - cue.prepare, 2000);
+    assert.ok(cue.first >= 6500 && cue.first <= 7000);
     assert.equal(cue.second - cue.first, 2500);
-    assert.equal(schedule.duration - cue.second, 4000);
-    assert.ok(schedule.duration >= 12250 && schedule.duration <= 12750);
+    assert.equal(cue.end - cue.second, 2000);
+    assert.equal(schedule.duration - cue.end, 4500);
+    assert.ok(schedule.duration >= 15500 && schedule.duration <= 16000);
   }
 });
 
@@ -2862,6 +2864,26 @@ test("browser verdict log has only a safe reason, rounded coverage, frame count 
     ]);
   }
   assert.equal(log.mock.callCount(), 3);
+});
+
+test("browser logs only after acceptance and reports not_accepted on a lost race", async t => {
+  const { sql, start, submit, enable } = await liveAccount(t);
+  const events = [];
+  t.mock.method(console, "log", line => {
+    const { count } = sql.prepare("SELECT count(*) AS count FROM staging_presence WHERE result_hash IS NOT NULL").get();
+    events.push([line, count]);
+  });
+  const verdict = () => Response.json({ pass: true, faceCoverage: 1, frames: 480 });
+  enable(true, verdict);
+  assert.equal((await submit((await ok(await start())).nonce)).status, 200);
+  assert.deepEqual(events, [["live_check verdict reason=pass coverage=1.0 frames=480 ua=desktop", 1]]);
+  const { nonce } = await ok(await start());
+  enable(true, () => {
+    sql.prepare("DELETE FROM staging_presence WHERE id = ?").run(nonce);
+    return verdict();
+  });
+  assert.equal((await submit(nonce)).status, 409);
+  assert.deepEqual(events.slice(1), [["live_check verdict reason=not_accepted coverage=1.0 frames=480 ua=desktop", 1]]);
 });
 
 test("browser legacy three-step server row still binds its receipt claim", async t => {
@@ -2896,8 +2918,8 @@ test("browser live plan, single-use claim, minimized pass and real passkey recei
   assert.deepEqual(plan, browserPlan(nonce));
   assert.equal(plan.length, 1);
   assert.equal(expiresAt - sql.prepare("SELECT created_at FROM staging_presence").get().created_at, 120000);
-  assert.equal(cues[0].start, 3000);
-  assert.ok(duration >= 12250 && duration <= 12750);
+  assert.equal(cues[0].start, 2000);
+  assert.ok(duration >= 15500 && duration <= 16000);
   assert.deepEqual(await ok(await submit(nonce)), { pass: true, reason: null });
   assert.equal((await submit(nonce)).status, 409);
   assert.deepEqual(calls, [{ url: "http://live/analyze", schedule: { plan, cues, duration }, bytes: "PRIVATE-CLIP" }]);

@@ -150,12 +150,13 @@
         <div hidden id="live-arrow" aria-hidden="true">
           <svg viewBox="0 0 100 64"><path d="M4 32 39 4v17h56v22H39v17Z"/></svg>
         </div>
+        <div hidden id="live-hold" aria-hidden="true"></div>
       </div>
       <div id="live-copy">
-        <p>After you frame your face and choose Start, we record about 12 seconds of video of your face, without sound. The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. We delete it right away and never store it.</p>
+        <p>After you frame your face and choose Start, we record about 16 seconds of video of your face, without sound. The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. We delete it right away and never store it.</p>
         <p>If the server is busy or times out, we may resend the same clip once.</p>
-        <p>Only measurements without video may reach Presage. We still need to verify this traffic independently. We log the check's outcome, how much of the clip showed a face, and the device type, without any reading. Your approval receipt includes the step names and check time.</p>
-        <p>Turn up the volume. Face the camera in good light. At the first tone, turn your head toward the arrow. At the second, look back at the camera.</p>
+        <p>Only measurements without video may reach Presage. We still need to verify this traffic independently. We log the check's outcome, how much of the clip showed a face, the clip's length in frames and the device type, without any reading. Logs are kept for a short time by our hosting provider. Your approval receipt includes the step names and check time.</p>
+        <p>Turn up the volume. Face the camera in good light. Turn toward the arrow when you hear “turn now”. Hold until you hear “look back”, then face the camera and hold still. Without speech, turn when the arrow brightens and look back when it disappears.</p>
       </div>
       <button type="button" id="live-start">Start the camera</button>
       <button hidden type="button" id="live-record">Start</button>

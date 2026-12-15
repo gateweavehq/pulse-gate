@@ -1,30 +1,50 @@
-import { TurnStep } from "./steps.mjs";
+import { median, TurnStep } from "./steps.mjs";
 
 export function failure(reason, frames = 0, faceCoverage = 0) {
   return { pass: false, reason, steps: [], liveSignal: false, faceCoverage, frames };
 }
 
-// The tones belong to the video timeline. Use the last known position at
-// each tone so the first frame after a gap can already show motion.
+// Match TurnStep's horizontal coordinate for both pixel and normalized landmarks.
+function position(points) {
+  const width = points.every(({ x, y }) => x <= 1.5 && y <= 1.5) ? 1 : 640;
+  return points.reduce((sum, point) => sum + point.x, 0) / points.length / width;
+}
+
 function detect(action, cue, samples) {
-  const step = new TurnStep(action, 0, {}, cue.start, false, 0);
-  const tones = [cue.first, cue.second];
-  let previous;
+  const before = samples.filter(s => s.ms >= cue.start && s.ms < cue.first);
+  const recent = before.filter(s => s.ms >= cue.first - 500);
+  if (!recent.length) return;
+
+  // Check anticipation separately so an early turn cannot become the new baseline.
+  const initial = median(before.filter(s => s.ms < before[0].ms + 500).map(s => s.x));
+  const direction = action === "turn-left" ? 1 : -1;
+  if (before.some(s => (s.x - initial) * direction >= 0.05 - Number.EPSILON)) return;
+  const baseline = median(recent.map(s => s.x));
+  if (Math.abs(recent.at(-1).x - baseline) > 0.04 + Number.EPSILON) return;
+
+  // Start the shared step at the scheduled tone with the smoothed position.
+  const step = new TurnStep(action, 0, {}, cue.first, false, 0);
+  let previous = { landmarks: [[baseline, 0]] };
+  step.observe(previous, cue.first, true);
+  let returning = false;
   for (const s of samples) {
-    if (s.ms < cue.start) continue;
+    if (s.ms < cue.first) continue;
     if (s.ms > cue.end) break;
-    if (s.ms >= tones[0]) {
-      const tone = tones.shift();
-      const limit = tone === cue.first ? 1500 : 2000;
-      if (!previous || s.ms - tone > limit) break;
-      const state = step.observe(previous, tone, true);
-      if (state !== (tone === cue.first ? "cue" : "return")) break;
+    // The randomized tone can fall between two 30 fps frames.
+    if (s.ms - cue.first < 1000 / 30) {
+      if (Math.abs(s.x - baseline) > 0.04 + Number.EPSILON) return;
+      continue;
     }
-    const state = step.observe(s, s.ms, false);
-    if (step.reactionMs > 1500) break;
+    if (!returning && s.ms >= cue.second) {
+      // A gap can hide the return. Require visible motion from the last known hold.
+      if (step.observe(previous, cue.second, true) !== "return") return;
+      returning = true;
+    }
+    const sample = { landmarks: [[s.x, 0]] };
+    const state = step.observe(sample, s.ms, false);
     if (state === "done") return step.reactionMs;
-    if (state && state !== "hold") break;
-    previous = s;
+    if (state && state !== "hold") return;
+    previous = sample;
   }
 }
 
@@ -39,9 +59,8 @@ export function collector({ plan, cues, duration }, origin) {
       for (const { timestamp, value } of m.face?.landmarks ?? []) {
         const i = frame(timestamp);
         if (!value?.length || faces.has(i)) continue;
-        const landmarks = value.map((p) => [p.x, p.y]);
-        if (landmarks.every((p) => p.every(Number.isFinite))) {
-          faces.set(i, { landmarks, frameWidth: 640, frameHeight: 480, ms: (i * 1000) / 30 });
+        if (value.every(({ x, y }) => Number.isFinite(x) && Number.isFinite(y))) {
+          faces.set(i, { x: position(value), ms: (i * 1000) / 30 });
         }
       }
     },

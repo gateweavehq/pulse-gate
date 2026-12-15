@@ -251,24 +251,36 @@ confirmation. No live keys, test cards only, amount bound in action hash.
 
 After consent, the camera opens a mirrored preview with an oval. Start requests
 a nonce and begins recording. The Worker uses the first 32 random UUID bits
-to choose one left or right turn. Separate bits vary the first tone from
-5.75 to 6.25 seconds, including the three-second countdown. The arrow points
-to the viewer's own side. Speech starts the turn instruction 800 ms before
-the tone so the direction is audible near it. The return tone follows 2.5
-seconds later. Recording continues for four more seconds.
+to choose one left or right turn. After a two-second countdown the voice
+says “Look at the camera”. Separate UUID bits vary the steady interval
+from 4.5 to 5 seconds. Two seconds before the first tone, a dim arrow
+points to the viewer's own side and the voice says “Get ready to turn
+left” or “Get ready to turn right”. At 6.5 to 7 seconds the first tone
+sounds, the arrow brightens and the voice says “Turn now and hold”.
+A bar fills over 2.5 seconds. At the second tone the arrow and bar
+disappear and the voice says “Look back at the camera”. Two seconds
+later the voice says “Hold still”. Recording continues for 4.5 more
+seconds, for a total of 15.5 to 16 seconds.
 
 D1 binds this timeline to the proposal, digest and account. The Worker spends
 the nonce before forwarding a bounded clip to a single-session SmartSpectra
-process. The container replays the tones at their scheduled times using the
-last visible position. The turn must start within 1.5 seconds of the first
-tone and the face must return within two seconds of the second. At least
-60% of frames outside that entire interval must show a face. The detector
-still needs evidence of motion in the requested direction and back. It
-requires a live presence signal from a stable pulse or breathing sample.
-It does not assess blinks.
+process. The container checks for anticipation before the first tone.
+A shift of 5% of frame width toward the requested side from the initial
+position fails. The median horizontal face position in the last 500 ms
+before the tone sets the baseline. Drift at the tone can reach 4% of
+frame width. The turn must start 200 to 2,000 ms after the first tone,
+reach 6% depth and hold until the second tone. The face must return
+within two seconds of that tone. The detector uses the last visible
+hold position at the second tone. An early return during a landmark gap
+around that tone can go unseen.
 
-The Worker logs the verdict reason, rounded coverage, frame count and device
-class. A current pass enters the hashed presence and passkey transaction as
+At least 60% of frames outside the turn and return window must show a
+face. For a browser pass, `attention: "ok"` rests only on the timed turn
+and return and a live presence signal from a stable pulse or breathing
+sample. There is no eyes step or blink assessment.
+
+The Worker logs the final verdict reason, rounded coverage, frame count and
+device class. A container pass that fails acceptance logs `not_accepted`. A current pass enters the hashed presence and passkey transaction as
 `smartspectra-server`. Receipts carry the one turn or all three step names
 for an older accepted result. A single turn offers less replay resistance
 than three steps. The browser knows the timeline and can fabricate footage.
