@@ -13,10 +13,9 @@ window.createRealSignal = (): RealSignal => {
   const supportsBlinking = typeof MetricType.BLINKING === "number";
   const sdk = new SmartSpectraSDK({
     enableTelemetry: false,
-    // Pulse is measured from the face. Breathing needs the chest in view and is
-    // not needed to tell a live person is present, so it is not requested.
-    // Face landmarks drive the live guide around the face in the debug view.
-    requestedMetrics: [MetricType.PULSE_RATE, MetricType.FACE_LANDMARKS, ...(supportsBlinking ? [MetricType.BLINKING] : [])],
+    // Face landmarks drive the camera guide and turn prompts.
+    requestedMetrics: [MetricType.PULSE_RATE, MetricType.FACE_LANDMARKS,
+      ...(supportsBlinking ? [MetricType.BLINKING] : [])],
   });
   let stopped = false;
   let stream: MediaStream | undefined;
@@ -61,7 +60,7 @@ window.createRealSignal = (): RealSignal => {
     async start(onSample, onError, onStream) {
       if (stopped) return;
       const sample: SignalSample = {
-        freshPulse: false, pulseBpm: null, breathRate: null, waveform: 0, validation: "pending", ts: 0,
+        freshPulse: false, pulseBpm: null, validation: "pending", ts: 0,
       };
       const publish = (freshPulse = false) => {
         if (!stopped) onSample({ ...sample, freshPulse, ts: Date.now() });
@@ -99,20 +98,22 @@ window.createRealSignal = (): RealSignal => {
           const pulseTs = Number(reading?.timestamp?.toString?.() ?? reading?.timestamp ?? 0);
           const freshPulse = typeof pulse === "number" && Number.isFinite(pulse) && pulse > 0
             && Number.isFinite(pulseTs) && pulseTs > lastPulseTs;
-          if (freshPulse) lastPulseTs = pulseTs;
-          if (freshPulse) sample.pulseBpm = pulse;
+          if (freshPulse) {
+            lastPulseTs = pulseTs;
+            sample.pulseBpm = pulse;
+            sample.pulseStable = reading.stable;
+          }
           if (!hadPulse && sample.pulseBpm !== null && tuner) {
             // Remember what worked for this camera; a frame-rate floor only if the camera accepted it.
             saveTuning(camera, { ...tuner.tuning, minFps: applied.frameRate ? tuner.tuning.minFps : 0 });
-            sample.note = `pulse found: saved settings for this camera (gain ${tuner.tuning.gain}, min fps ${tuner.tuning.minFps || "any"})`;
+            sample.note = `live presence signal found: saved settings for this camera (gain ${tuner.tuning.gain}, min fps ${tuner.tuning.minFps || "any"})`;
           }
-          sample.breathRate = metrics.breathing?.rate?.at(-1)?.value ?? sample.breathRate;
           const latest = metrics.face?.landmarks?.at(-1);
           if (latest) {
             const points = (latest.value ?? [])
               .map((p: { x?: number | null; y?: number | null }) => [p.x, p.y])
               .filter((p: unknown[]): p is [number, number] => p.every(v => typeof v === "number" && Number.isFinite(v)));
-            sample.landmarks = points.length ? points : undefined;
+            sample.landmarks = points;
             frame?.update(sample.landmarks);
           }
           sample.blinking = metrics.face?.blinking?.map((b: { detected: boolean; timestamp: number | { toString(): string } }) =>

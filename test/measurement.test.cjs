@@ -37,13 +37,14 @@ function renderer(t, signal, record) {
   const mock = { start: t.mock.fn(), stop: t.mock.fn() };
   const ui = new Controller({ mock, rng: () => 0, real: () => signal, record });
   ui.configure({ realAvailable: true });
-  return { mock, ui, realStart() { ui.selectReal(true); return ui.start(); } };
+  return { mock, ui, realStart() { ui.selectReal(true); ui.start(); return ui.continueCheck(); } };
 }
 
 test("mock is the default even when real is available", async t => {
   const start = t.mock.fn();
   const { ui, mock } = renderer(t, { start });
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   assert.equal(start.mock.callCount(), 0);
   assert.equal(mock.start.mock.callCount(), 1);
   assert.equal(ui.snapshot().real, false);
@@ -52,7 +53,8 @@ test("mock is the default even when real is available", async t => {
 
 test("mock unlocks and stops after two continuous seconds of pulse", async t => {
   const { ui, mock } = renderer(t, {});
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   const emit = mock.start.mock.calls[0].arguments[0];
   emit(sample(72));
   t.mock.timers.tick(1800);
@@ -125,7 +127,8 @@ test("verification releases the camera and recording once and ignores late SDK s
 
 test("Approve expires after 60 seconds in verified", async t => {
   const { ui, mock } = renderer(t, {});
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   continuousPulse(t, mock.start.mock.calls[0].arguments[0]);
   t.mock.timers.tick(59_999);
   assert.equal(ui.snapshot().phase, "verified");
@@ -177,7 +180,7 @@ test("reject during startup ignores a late stream, error and sample", async t =>
   await pending;
   assert.equal(stop.mock.callCount(), 1);
   assert.equal(ui.snapshot().phase, "rejected");
-  assert.equal(ui.snapshot().pulse, null);
+  assert.equal(ui.snapshot().stableAt, null);
   assert.equal(ui.snapshot().stream, null);
 });
 
@@ -341,7 +344,7 @@ test("verified destroys the SDK and stops its input track before preview detach"
     window, exports: {}, navigator: { mediaDevices: { getUserMedia: async () => stream } },
     require: name => {
       if (name.endsWith("/renderer")) return { SmartSpectraSDK: class { constructor(options) { assert.deepEqual([...options.requestedMetrics], [15, 11, 12]); return sdk; } },
-        MetricType: { PULSE_RATE: 15, FACE_LANDMARKS: 11, BLINKING: 12 }, ValidationCode: { kOk: 0 } };
+        MetricType: { PULSE_RATE: 15, FACE_LANDMARKS: 11, ARTERIAL_PRESSURE_TRACE: 16, BLINKING: 12 }, ValidationCode: { kOk: 0 } };
       if (name.endsWith("/messages")) return { decodeMetrics: packet => packet };
       return {};
     },
@@ -404,13 +407,14 @@ test("mock start clears the previous real check's diagnostics", async t => {
   await realStart();
   assert.equal(ui.snapshot().status, "kRunning");
   ui.answer(response(false));
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   const s = ui.snapshot();
   assert.equal(s.wasReal, false);
   assert.equal(s.stream, null);
   assert.equal(s.status, "");
   assert.equal(s.code, null);
-  assert.equal(s.pulse, null);
+  assert.equal(s.stableAt, null);
   assert.equal(s.lastData, null);
   assert.equal(s.landmarks, undefined);
   assert.equal(s.resolution, "");
@@ -447,7 +451,10 @@ test("recording appends chunks in order and continues after a rejected chunk", a
     t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
   }
   const { ui, realStart } = renderer(t, {
-    start: (_, __, opened) => opened({ getVideoTracks: () => [] }), stop() {},
+    start(emit, _, opened) {
+      opened({ getVideoTracks: () => [] });
+      emit({ ...sample(73), trace: [99], arterialPressureTrace: [99] });
+    }, stop() {},
   }, recordStream);
   ui.configure({ realAvailable: true, record: true });
   await realStart();
@@ -461,6 +468,7 @@ test("recording appends chunks in order and continues after a rejected chunk", a
   assert.equal(writes[1].name, "log.json");
   const id = writes[0].id;
   assert.equal(JSON.parse(writes[1].data).id, id);
+  assert.deepEqual(JSON.parse(writes[1].data).samples, [{ t: 0, code: 0, liveSignal: true }]);
   await realStart();
   recordings[1].emit("new session");
   await flush();
@@ -660,4 +668,18 @@ test("video append without O_NOFOLLOW refuses a substituted symlink", t => {
   }
   write("second");
   assert.equal(fs.readFileSync(outside, "utf8"), "original");
+});
+
+test("unsolicited pressure data cannot supply the signal or reach the display", async t => {
+  const s = cameraSession(t);
+  await s.open();
+  s.code(0);
+  const packet = { cardio: { arterialPressureTrace: [
+    { timestamp: 100000, value: -.2 }, { timestamp: 133333, value: .4 },
+  ] } };
+  s.events.emit("metrics", packet);
+  s.events.emit("metrics", packet);
+  assert.equal(s.ui.snapshot().wave, undefined);
+  assert.equal(s.ui.snapshot().stableAt, null);
+  s.ui.close();
 });

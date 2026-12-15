@@ -157,3 +157,30 @@ test("companion renders the amount and recipient from the approver socket", t =>
   assert.match(html, /class="request-amount">€4,900\.00</);
   assert.match(html, /class="request-recipient">.*vendor@example\.com</);
 });
+
+test("linked companion sends only the presence allowlist over the authenticated channel", async t => {
+  t.mock.method(globalThis, "WebSocket", function () { throw Error("offline"); });
+  const origin = "https://staging.test";
+  const id = crypto.randomUUID(), nonce = crypto.randomUUID();
+  const entry = { id, tool: "data.delete", args: { resource: "orders" }, requirePresence: true, summary: "Delete orders",
+    digest: "a".repeat(64), approvalUrl: origin + "/#approve=" + id, expiresAt: Date.now() + 300000 };
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.headers.authorization, "Bearer test");
+    if (url.endsWith("/pending")) return Response.json([entry]);
+    posts.push([url, JSON.parse(options.body)]);
+    return Response.json({ nonce });
+  });
+  const client = stagingClient(origin, "test", async () => {});
+  t.after(client.stop);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(client.pending()[0].requirePresence, true);
+  assert.equal(client.pending()[0].args, undefined);
+  assert.equal((await client.startPresence(id)).nonce, nonce);
+  const result = { method: "smartspectra", liveSignal: true, attention: "ok", completedAt: Date.now(),
+    challenge: [{ action: "turn-right", duration: 1100 }, { action: "turn-left", duration: 920 }] };
+  await client.finishPresence({ id, nonce, result: { ...result, pulseBpm: 72, trace: [1, 2],
+    challenge: result.challenge.map(step => ({ ...step, landmarks: [[.4, .5]] })) } });
+  assert.deepEqual(posts, [[origin + "/api/agent/presence/start", { id }],
+    [origin + "/api/agent/presence/finish", { id, nonce, result }]]);
+});

@@ -3,11 +3,11 @@ import type { Connection } from "agents";
 
 import { approverEntry, type ApproverEntry } from "../src/approverEntry.js";
 
-export interface QueueRow { id: string; tool: string; summary: string; expiresAt: number; args_json: string }
+export interface QueueRow { id: string; tool: string; summary: string; expiresAt: number; requirePresence: number; args_json: string }
 
 export function entryFromRow(row: QueueRow) {
   try {
-    return approverEntry({ ...row, args: JSON.parse(row.args_json) });
+    return approverEntry({ ...row, requirePresence: row.requirePresence === 1, args: JSON.parse(row.args_json) });
   } catch { return; }
 }
 
@@ -18,7 +18,7 @@ export class Approver extends StagingSocketAgent<Queue> {
 
   async onStart() {
     const now = Date.now();
-    const { results } = await this.env.DB.prepare(`SELECT id, tool, args_json, summary, expires_at AS expiresAt
+    const { results } = await this.env.DB.prepare(`SELECT id, tool, args_json, summary, require_presence AS requirePresence, expires_at AS expiresAt
       FROM staging_proposals WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at LIMIT 50`)
       .bind(now).all<QueueRow>();
     await this.update(results.flatMap(row => entryFromRow(row) ?? []), now);

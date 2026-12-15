@@ -1,5 +1,5 @@
 import { approverEntry } from "./approverEntry";
-import type { StagingProposal, ProposalStatus } from "./types";
+import type { StagingProposal, ProposalStatus, PresenceResult } from "./types";
 
 import { openLive, liveState, liveStatus } from "../shared/live.cjs";
 
@@ -23,13 +23,12 @@ function pendingProposal(origin: string, item: unknown): StagingProposal | undef
   if (!item || typeof item !== "object") return;
   const { id, summary, tool, args, digest, expiresAt, approvalUrl } = item as StagingProposal;
   if (!validApproval(origin, id, approvalUrl) || typeof summary !== "string" || !summary || summary.length > 512
-    || tool !== "payments.send" || args?.currency !== "EUR" || Object.keys(args).length !== 3
-    || !Number.isInteger(args.amountMinor) || args.amountMinor < 1 || args.amountMinor > 1_000_000
-    || typeof args.recipient !== "string" || args.recipient.length > 254 || !/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(args.recipient)
+    || (tool === "payments.send" && (!args || Object.keys(args).length !== 3
+    || !/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(args.recipient)))
     || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)
     || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return;
-  return { id, summary, tool, args: { currency: "EUR", amountMinor: args.amountMinor, recipient: args.recipient },
-    digest, expiresAt, approvalUrl };
+  const entry = approverEntry(item);
+  if (entry) return { ...entry, digest, approvalUrl };
 }
 
 export function stagingClient(origin: string, key: string, open: (url: string) => Promise<void>,
@@ -174,6 +173,18 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
   return {
     pending: () => cached.filter(p => p.expiresAt > Date.now()),
     status, watch,
+    async startPresence(id: unknown) {
+      if (!cached.some(p => p.id === id && p.requirePresence)) throw new Error("Unknown proposal");
+      return post("presence/start", { id });
+    },
+    async finishPresence(input: unknown) {
+      const { id, nonce, result } = input as { id: string; nonce: string; result: PresenceResult };
+      if (!uuid.test(id) || !uuid.test(nonce)) throw new Error("Invalid presence reference");
+      return post("presence/finish", { id, nonce, result: {
+        method: result.method, liveSignal: result.liveSignal, completedAt: result.completedAt,
+        attention: result.attention, challenge: result.challenge.map(({ action, duration }) => ({ action, duration })),
+      } });
+    },
     async openApproval(id: unknown) {
       const p = cached.find(p => p.id === id);
       if (!p || p.expiresAt <= Date.now() || !validApproval(origin, id, p.approvalUrl)) throw new Error("Invalid approval link");

@@ -27,6 +27,7 @@ export function useStagingQueue(enabled: boolean, controller: Controller) {
       for (const [id, expiry] of hidden.current) if (expiry <= Date.now()) hidden.current.delete(id);
       const queue = list.filter(p => !hidden.current.has(p.id) && p.expiresAt > Date.now());
       const selected = proposal ?? queue.at(-1);
+      if (selected && !proposal) controller.review(selected);
       select(selected);
       setWaiting(queue.filter(p => p.id !== selected?.id).length);
     }
@@ -72,7 +73,7 @@ function Handoff({ proposal }: { proposal: StagingProposal }) {
 
 const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
 
-export function StagingConfirmation({ proposal, waiting, status, dismiss, verified }: ReturnType<typeof useStagingQueue> & { verified: boolean }) {
+export function StagingConfirmation({ proposal, waiting, status, dismiss, verified, paused }: ReturnType<typeof useStagingQueue> & { verified: boolean; paused?: boolean }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!proposal) return;
@@ -85,17 +86,18 @@ export function StagingConfirmation({ proposal, waiting, status, dismiss, verifi
   const seconds = Math.max(0, Math.ceil((proposal.expiresAt - now) / 1000));
   return <Item variant="outline" className={`request ${status !== "pending" ? "answered" : ""} ${approved ? "approved" : ""}`}>
     <ItemMedia variant="icon"><Icon /></ItemMedia>
-    <ItemContent className="min-w-0 wrap-anywhere"><p className="request-kind">Payment request</p>
+    <ItemContent className="min-w-0 wrap-anywhere"><p className="request-kind">{proposal.args ? "Payment request" : proposal.tool}</p>
       <ItemTitle role="heading" aria-level={2} aria-label={proposal.summary} className="payment-title">
-        <span className="request-amount">{euro.format(proposal.args.amountMinor / 100)}</span>
-        <span className="request-recipient"><span className="request-to">to</span> {proposal.args.recipient}</span>
+        {proposal.args ? <><span className="request-amount">{euro.format(proposal.args.amountMinor / 100)}</span>
+        <span className="request-recipient"><span className="request-to">to</span> {proposal.args.recipient}</span></> : proposal.summary}
       </ItemTitle>
-      <ItemDescription className="request-summary">Agent request: {proposal.summary}</ItemDescription>
+      {proposal.args && <ItemDescription className="request-summary">Agent request: {proposal.summary}</ItemDescription>}
+      {proposal.requirePresence && <p>A live presence signal is required.</p>}
       <ItemDescription role="status">{approved ? "Approved · receipt issued to the agent" : status === "rejected" ? "Rejected"
         : status === "expired" ? "Expired" : `Expires in ${seconds} s`}</ItemDescription>
       {waiting > 0 && <p>{waiting} more waiting</p>}
       {status === "pending" && verified && seconds > 0 && <Handoff key={proposal.id} proposal={proposal} />}
     </ItemContent>
-    {status === "pending" && <ItemActions><Button variant="outline" onClick={dismiss}>Dismiss</Button></ItemActions>}
+    {status === "pending" && !paused && <ItemActions><Button variant="outline" onClick={dismiss}>Dismiss</Button></ItemActions>}
   </Item>;
 }

@@ -4,6 +4,15 @@ A receipt records a successful approval for one exact action and executor. The
 executor must redeem it with the issuer before acting. Rejections produce no
 receipt. This is a proposed shared profile for PulseGate, Track and Guard.
 
+## PulseGate staging executor rule
+
+High-risk receipts must carry presence. Executors must require the signed
+`presence` claim for critical actions, EUR payments or refunds of €100 or more,
+and any request marked `requirePresence`. Determine the tier from the validated
+action and request policy. Reject `practice: true` for real actions. Use
+`node scripts/verify-receipt.mjs <receipt-file> --require-presence` to check
+the claim before single-use redemption.
+
 ## Token
 
 The issuer signs a compact JWT using Ed25519. The protected header contains
@@ -28,7 +37,7 @@ expiry. A revoked key must cease to be trusted immediately.
 | `iat`, `exp` | Whole UTC epoch seconds. Expiry is later than issuance, at most 120 seconds later and at or before the underlying approval expires |
 
 `passkey` attests user verification. `passkey+presence` additionally attests
-the issuer's verified presence signal. `track` attests an authorized human's
+the issuer's live presence signal. `track` attests an authorized human's
 revision-bound Track approval. The executor checks the approver and evidence
 method its policy accepts for the action. Keep emails, biometrics, raw action
 inputs and the raw token out of receipt logs.

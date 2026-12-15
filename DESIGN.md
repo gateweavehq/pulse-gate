@@ -1,39 +1,58 @@
 # PulseGate design: cross-device approval
 
-## Surfaces
-- Desktop companion (Electron): camera/mic permissions, SmartSpectra, waveform.
-- Phone (web/PWA first, native later): passkey + camera validation.
-- Web: pulse.gateweave.com demo + approval page (QR target).
-- API: REST /challenge /verify + JWKS. MCP: request_human_approval + status.
-- SDKs: TypeScript first, Python second; `await pulsegate.approve(action)`.
+## Staging surfaces and permissions
 
-## No-camera flow (QR handoff)
-1. Agent requests approval; desktop shows action summary + QR (approval_url
-   with challenge id + nonce, 60 s expiry).
-2. Phone scans QR, opens pulse.gateweave.com/a/<id>, shows same summary.
-3. Phone: passkey user verification + pulse/breathing challenge (mobile SDK
-   or mock), explicit Approve/Reject.
-4. Service issues Ed25519 single-use token bound to action hash; desktop
-   polls/websocket, continues. Replay/expiry/tamper refused.
-5. Fallbacks: push notification, approval link, desktop camera if present,
-   voice code via microphone where camera is absent.
-
-## Permissions
-Camera/mic asked only at approval time, with plain-language reason; denial
-falls back to passkey-only tier, never blocks silently. No raw video/vitals
-stored; telemetry off.
+An agent proposes an action through REST or MCP. The Electron companion
+shows the request and asks for consent on each check and re-check. Cancel
+leaves the proposal pending. Only Continue allows a nonce request or camera use.
+The live presence signal cannot identify a person or assess how well they are.
+The phone or desktop browser shows the server summary and action arguments.
+A signed-in approver can reject without a camera. Camera denial leaves a
+required proposal pending. The standalone practice ceremony has no agent proposal
+and signs receipts with `practice: true`.
 
 ## Risk tiers
-Auto (low) → passkey (medium) → passkey + live presence (irreversible).
 
-## Decisions (12 Dec)
-- QR handoff is the main flow; desktop camera optional, phone is universal.
-- Passkey mandatory anchor; pulse is premium step-up.
-- Approval screen states consequences plainly ("€4,900 will be sent, irreversible").
-- Attack demos in the video; trust story comes from refusal cases.
-- One framework adapter + MCP elicitation first; SDK matrix later.
-- Sentry metrics from day one: latency, rejection rate, cost per approval.
-- Privacy one-pager + consent text before launch.
+- Automatic approval is limited to eligible payments, refunds and single-recipient
+  emails under an active rule and its rolling allowance.
+- A passkey is required otherwise, including when the agent sets `requireHuman`.
+- A passkey plus presence is required for `requirePresence: true`, every
+  catalog `critical` action (production deletion, admin grants and risky shell
+  commands), and payments or refunds at or above the policy per-request
+  ceiling of 10,000 EUR cents. The ceiling is inclusive for step-up, so the
+  largest automatic payment is €99.99. Neither a rule nor an explicit false
+  flag can lower this tier. The tier is stored when a proposal is created.
+
+## Device check and binding
+
+A provisioned companion key maps to one enrolled approver. The Worker issues
+a random record ID as a nonce bound to that device, approver, proposal and
+digest for at most 120 seconds. A device can have up to five unexpired
+records per proposal. New starts prune expired records. A conditional update spends it once. A low
+submission spends it without an accepted result. An accepted result is valid
+for up to 60 seconds from acceptance, capped by nonce and proposal expiry.
+
+The companion pauses if review took under three seconds for a required check
+or the €240 local example, or the face disappears for over one second.
+SDK 3.5 exposes blink detections without a direct eye-openness measure.
+As a conservative proxy it counts adjacent positive detections at most
+500 ms apart and pauses if they cover over half the check at completion or
+timeout. No blinking support means turn prompts only. After a nonce is issued, a pause or interruption sends a low result.
+Only the latest attempt for each device and proposal counts, even if the
+interruption report fails to arrive. Both ceremony checks and the receipt
+trigger require an active companion key still linked to the same account. Re-check after ten seconds or defer without deciding.
+
+The WebAuthn challenge is base64url SHA-256 of canonical JSON
+`["pulsegate-presence-v1", challengeId, actionDigest, recordId, resultHash]`.
+The result hash uses the same encoding over the canonical submitted result.
+The fresh challenge ID permits a new ceremony after abandonment. Finish
+recomputes the binding for the same account and record. Migration 0012
+guards the receipt insert alongside 0003, checking ownership, digest,
+acceptance, expiry and pending status. The signed optional `presence` claim
+contains the method, ordered step names and server acceptance time in epoch ms.
+
+The check runs on the device. The passkey binds its result to the account and
+this action, but it is not remote proof against a modified client.
 
 ## Passkey assertion verification
 
@@ -47,7 +66,7 @@ The verifier returns the new signature counter. Issuance must use current
 credential state and commit the applicable counter update with the challenge
 transition. Authenticators that report zero can do so on every assertion.
 The challenge transition must still be atomic and bound to the reviewed
-action. Passkey verification does not establish a pulse signal or camera
+action. Passkey verification does not establish a live presence signal or camera
 liveness. Approval policies that require those signals need separate checks.
 
 ## Single-use receipt storage

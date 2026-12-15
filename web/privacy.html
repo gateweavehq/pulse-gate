@@ -34,13 +34,14 @@
       <p>Draft. Last updated 14 December 2026. Not legal advice.</p>
     </div>
     <section class="section">
-      <h2>Passkey first, camera optional</h2>
-      <p>You approve a request manually with a passkey in your browser. The camera is not needed for that. Rules you set can also approve eligible actions automatically. The desktop companion, still in testing, offers an optional presence check that you start yourself. It asks for video only, never the microphone.</p>
+      <h2>Passkeys and camera checks</h2>
+      <p>You approve a request manually with a passkey in your browser. Some requests also require a camera check. Rules you set can also approve eligible actions automatically. The desktop companion, still in testing, offers a presence check that you start yourself. It asks for video only, never the microphone.</p>
     </section>
     <section class="section">
       <h2>The camera check</h2>
-      <p>The companion passes camera frames to the SmartSpectra SDK on your computer, which reads your pulse (and your breathing rate if the SDK supplies it), facial landmarks and simple movements such as a blink. PulseGate uses them to sense that a person is present and to guide the camera. It does not use them to identify you, and it does not send frames or readings to the approval service. SmartSpectra telemetry is turned off in our configuration; we have not yet verified the SDK's own network traffic, and will before launch.</p>
-      <p>The check stops when it ends. The companion keeps your camera settings on your computer. An optional developer recording mode can save video, still frames, pulse readings, breathing readings when available and diagnostic logs on your computer. PulseGate does not delete these files automatically.</p>
+      <p>Every check and re-check asks for consent. Only Continue allows the companion to request a check code or open the camera. Cancel leaves the request pending. SmartSpectra processes video on this computer to measure a live presence signal using small changes in skin colour, facial landmarks and blinks when supported. This cannot identify you or tell how well you are. The approval service receives no frames or raw readings. SmartSpectra telemetry is off. We still need to verify the SDK’s network traffic before launch.</p>
+      <p>For required checks the linked companion sends the request ID, single-use code, method, live presence signal flag, completed step names and durations, completion time and attention result. An interrupted check reports a failure after a code has been issued. The service stores the account and device link, request and code details, accepted result and its hash. The receipt shares only the method, step names and verification time from the check. A modified client can misreport the result.</p>
+      <p>The camera stops when the check ends. Camera settings stay on this computer. Optional developer recording saves video, still frames and live presence signal logs locally. These logs include signal availability, timing, camera settings, processing status, validation codes and check events. PulseGate does not delete these files automatically.</p>
     </section>
     <section class="section">
       <h2>What the service stores</h2>

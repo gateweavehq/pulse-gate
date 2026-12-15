@@ -33,7 +33,7 @@ export function Camera({ state, controller }: { state: Snapshot; controller: Con
   return <figure className="camera" data-simulated={!wasReal} data-verified={verified}>
     <figcaption role="status">
       <span className="camera-on" aria-hidden={verified}><CameraIcon />{wasReal ? (stream ? "Camera on" : "Opening camera…") : "Simulated view"}</span>
-      {verified && <span className="camera-off"><CameraOff />Camera off · pulse verified</span>}
+      {verified && <span className="camera-off"><CameraOff />Camera off · live presence signal detected</span>}
     </figcaption>
     {!closed && <div className="camera-collapse"><div className="camera-clip">
       <div ref={frame} className={`frame ${faceGuide(code)}`} onAnimationEnd={event => {

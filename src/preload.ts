@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld("pulsegate", {
       void ipcRenderer.invoke("pulsegate:watch", null);
     };
   },
+  startPresence: (id: string) => ipcRenderer.invoke("pulsegate:startPresence", id),
+  finishPresence: (input: unknown) => ipcRenderer.invoke("pulsegate:finishPresence", input),
   openApproval: (id: string) => ipcRenderer.invoke("pulsegate:openApproval", id),
   config: () => ipcRenderer.invoke("pulsegate:config"),
   saveRecording: (session: string, name: string, bytes: Uint8Array) =>
