@@ -19,8 +19,8 @@ const create = (path, value) => writeFileSync(path, value, { flag: "wx", mode: 0
 function configureWorker() {
   if (existsSync(vars)) {
     const settings = parseEnv(read(vars));
-    if (settings.STAGING_ENABLED !== "true" || ![origin, "http://127.0.0.1:8787"].includes(settings.STAGING_ORIGIN)) {
-      throw Error(`${vars} is not local. Set STAGING_ENABLED=true and STAGING_ORIGIN to ${origin} or http://127.0.0.1:8787, or move the file aside and rerun setup.`);
+    if (settings.STAGING_ENABLED !== "true" || settings.STAGING_ORIGIN !== origin) {
+      throw Error(`${vars} requires STAGING_ENABLED=true. STAGING_ORIGIN must be ${origin} because the companion and demo agent allow plain http only on localhost. Update the file or move the file aside and rerun setup.`);
     }
     if (process.platform !== "win32") chmodSync(vars, 0o600);
     return;

@@ -109,10 +109,11 @@ test("git ignores local secrets and Wrangler state", () => {
   assert.deepEqual(output.trim().split(/\r?\n/), paths);
 });
 
-test("rejects non-local Worker settings before running Wrangler without disclosing values", t => {
+test("rejects incompatible Worker settings before running Wrangler without disclosing values", t => {
   const { run, output } = fixture(t);
   const child = t.mock.fn(run);
   for (const settings of [
+    "STAGING_ENABLED=true\nSTAGING_ORIGIN=http://127.0.0.1:8787",
     "STAGING_ENABLED=true\nSTAGING_ORIGIN=https://private.example",
     "STAGING_ENABLED=false\nSTAGING_ORIGIN=http://localhost:8787",
     "STAGING_ORIGIN=http://localhost:8787",
@@ -121,8 +122,8 @@ test("rejects non-local Worker settings before running Wrangler without disclosi
     const original = `${settings}\nSTAGING_AGENT_KEY=private-key`;
     writeFileSync("staging/.dev.vars", original);
     assert.throws(() => setup([], child), error => {
-      assert.match(error.message, /staging\/\.dev\.vars.*STAGING_ENABLED=true.*STAGING_ORIGIN/);
-      assert.doesNotMatch(output() + error.message, /private|false/);
+      assert.match(error.message, /staging\/\.dev\.vars.*STAGING_ENABLED=true.*STAGING_ORIGIN must be http:\/\/localhost:8787/);
+      assert.doesNotMatch(output() + error.message, /private|false|127\.0\.0\.1/);
       return true;
     });
     assert.equal(read("staging/.dev.vars"), original);
@@ -130,14 +131,12 @@ test("rejects non-local Worker settings before running Wrangler without disclosi
   assert.equal(child.mock.callCount(), 0);
 });
 
-test("accepts both loopback Worker origins and keeps existing settings", t => {
+test("accepts the localhost Worker origin and keeps existing settings", t => {
   const { start } = fixture(t);
-  for (const host of ["127.0.0.1", "localhost"]) {
-    const settings = `STAGING_ENABLED="true"\r\nSTAGING_ORIGIN='http://${host}:8787' # local\r\n`;
-    writeFileSync("staging/.dev.vars", settings);
-    start();
-    assert.equal(read("staging/.dev.vars"), settings);
-  }
+  const settings = `STAGING_ENABLED="true"\r\nSTAGING_ORIGIN='http://localhost:8787' # local\r\n`;
+  writeFileSync("staging/.dev.vars", settings);
+  start();
+  assert.equal(read("staging/.dev.vars"), settings);
 });
 
 test("backs up the entire old .env privately only when replacing a companion key", t => {
