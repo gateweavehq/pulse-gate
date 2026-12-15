@@ -181,7 +181,7 @@ export function stagingClient(origin: string, key: string, open: (url: string) =
       const { id, nonce, result } = input as { id: string; nonce: string; result: PresenceResult };
       if (!uuid.test(id) || !uuid.test(nonce)) throw new Error("Invalid presence reference");
       return post("presence/finish", { id, nonce, result: {
-        method: result.method, pulseDetected: result.pulseDetected, completedAt: result.completedAt,
+        method: result.method, liveSignal: result.liveSignal, completedAt: result.completedAt,
         attention: result.attention, challenge: result.challenge.map(({ action, duration }) => ({ action, duration })),
       } });
     },

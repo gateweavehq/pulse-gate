@@ -351,6 +351,16 @@ test("a verified fixture approval issues one token and redeems once", async t =>
   const assertion = structuredClone(response);
   assertion.response.userHandle = userHandle;
   const { token } = await ok(await finish(assertion));
+  assert.equal(decodeJwt(token).practice, true);
+  const dir = await mkdtemp(join(tmpdir(), "practice-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const jwks = join(dir, "jwks.json"), receipt = join(dir, "receipt.jwt");
+  await writeFile(jwks, JSON.stringify(await ok(await request(jwksPath, publicGet))));
+  await writeFile(receipt, token, { mode: 0o600 });
+  const cli = spawnSync(process.execPath, ["scripts/verify-receipt.mjs", receipt, "--jwks", jwks, "--issuer", origin],
+    { encoding: "utf8" });
+  assert.equal(cli.status, 0);
+  assert.equal(JSON.parse(cli.stdout).practice, true);
   assert.equal(typeof token, "string");
   await refused(await finish(assertion), 409, "approval_unavailable");
 
@@ -1446,6 +1456,7 @@ test("offline verification of Worker-issued receipts", async t => {
   const { aud, jti, iat, exp, act } = decodeJwt(token);
   const expected = { valid: true, kid: "pulsegate-staging-1", iss: origin, aud, jti, iat, exp };
   assert.deepEqual(await verify(token, "--issuer", origin), { ...expected, actionHashMatched: null });
+  assert.deepEqual(await verify(token, "--issuer", origin, "--require-presence"), { valid: false, reason: "presence_required" });
   assert.deepEqual(await verify(token, "--issuer", origin, "--action-hash", act), { ...expected, actionHashMatched: true });
 
   await t.test("rejects a signed token with another type", async () => {
@@ -1944,11 +1955,11 @@ async function presenceAccount(t) {
   const { id } = proposal;
   const start = () => browser("start", { proposalId: id, credentialId: credential.id });
   const { nonce, expiresAt } = await ok(await request("agent/presence/start", { key: device.key, body: { id } }));
-  const result = { method: "smartspectra", pulseDetected: true, attention: "ok", completedAt: Date.now(),
+  const result = { method: "smartspectra", liveSignal: true, attention: "ok", completedAt: Date.now(),
     challenge: [{ action: "blink-twice", duration: 1280 }, { action: "turn-left", duration: 934 }] };
   const submit = (patch = {}, key = device.key) => request("agent/presence/finish", { key, body: { id, nonce, result, ...patch } });
   const receipts = () => sql.prepare("SELECT count(*) AS n FROM approval_receipts").get().n;
-  return { ...ctx, browser, proposal, start, submit, id, nonce, result, expiresAt, receipts };
+  return { ...ctx, device, browser, proposal, start, submit, id, nonce, result, expiresAt, receipts };
 }
 
 test("presence required without a record refuses approval and writes no receipt", async t => {
@@ -1978,7 +1989,7 @@ test("presence nonce refuses another proposal with identical digest and another 
   sql.exec("INSERT INTO staging_approvers VALUES ('other', 'Other', 1, NULL)");
   sql.prepare("INSERT INTO staging_companions VALUES (?, 'other')").run(device.id);
   await refused(await submit({}, device.key), 409, "presence_refused");
-  await refused(await submit({ result: { ...result, pulseDetected: false } }), 409, "presence_refused");
+  await refused(await submit({ result: { ...result, liveSignal: false } }), 409, "presence_refused");
   await refused(await submit({ result: { ...result, pulseBpm: 73 } }), 409, "presence_refused");
   await ok(await submit());
 });
@@ -2047,7 +2058,7 @@ test("passkey binds digest, presence id and result hash and issues exact signed 
   const jwks = join(dir, "jwks.json"), receipt = join(dir, "receipt.jwt");
   await writeFile(jwks, JSON.stringify(await ok(await request(jwksPath, publicGet))));
   await writeFile(receipt, token, { mode: 0o600 });
-  const cli = spawnSync(process.execPath, ["scripts/verify-receipt.mjs", receipt, "--jwks", jwks, "--issuer", origin],
+  const cli = spawnSync(process.execPath, ["scripts/verify-receipt.mjs", receipt, "--jwks", jwks, "--issuer", origin, "--require-presence"],
     { encoding: "utf8" });
   assert.equal(cli.status, 0);
   assert.deepEqual(JSON.parse(cli.stdout).presence, claim);
@@ -2110,4 +2121,73 @@ test("default required tiers reach the companion queue without exposing non-paym
     assert.equal(p.requirePresence, true);
     assert.deepEqual(queueCalls.at(-1), ["upsert", { id: p.id, tool, summary: p.summary, expiresAt: p.expiresAt, requirePresence: true }]);
   }
+});
+
+test("newer low result invalidates an older pass", async t => {
+  const { sql, request, device, id, start, submit, result, receipts } = await presenceAccount(t);
+  await ok(await submit());
+  const { nonce } = await ok(await request("agent/presence/start", { key: device.key, body: { id } }));
+  await refused(await submit({ nonce, result: { ...result, attention: "low", liveSignal: false, challenge: [] } }),
+    409, "presence_refused");
+  const low = sql.prepare("SELECT used_at, result_hash FROM staging_presence WHERE id = ?").get(nonce);
+  assert.ok(low.used_at);
+  assert.equal(low.result_hash, null);
+  await refused(await start(), 409, "presence_required");
+  assert.equal(receipts(), 0);
+});
+
+test("a revoked device cannot authorize approval with its earlier pass", async t => {
+  const { sql, device, start, submit, receipts } = await presenceAccount(t);
+  await ok(await submit());
+  sql.prepare("UPDATE staging_agents SET revoked_at = ? WHERE id = ?").run(Date.now(), device.id);
+  await refused(await start(), 409, "presence_required");
+  assert.equal(receipts(), 0);
+});
+
+for (const change of ["DELETE FROM staging_companions", "UPDATE staging_agents SET revoked_at = 1"]) {
+  test("receipt insert rechecks device link after passkey verification: " + change, async t => {
+    const { sql, env, start, submit, browser, receipts } = await presenceAccount(t);
+    const assertion = authenticator(sql);
+    await ok(await submit());
+    const { id, options } = await ok(await start());
+    const prepare = env.DB.prepare;
+    env.DB.prepare = query => {
+      if (query.includes("INSERT INTO approval_receipts")) sql.exec(change);
+      return prepare(query);
+    };
+    await refused(await browser("finish", { id, response: assertion(options.challenge) }), 403, "passkey_or_approval_refused");
+    assert.equal(receipts(), 0);
+  });
+}
+
+test("five unexpired nonces per device and proposal, then 429 until lazy cleanup", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { sql, request, id, device, propose, submit, start } = await presenceAccount(t);
+  await ok(await submit());
+  await ok(await start()); // pruning must also work with a challenge reference
+  const mint = () => request("agent/presence/start", { key: device.key, body: { id } });
+  const count = () => sql.prepare("SELECT count(*) AS n FROM staging_presence WHERE proposal_id = ?").get(id).n;
+  for (let i = 1; i < 5; i++) await ok(await mint());
+  await refused(await mint(), 429, "nonce_limit");
+  assert.equal(count(), 5);
+  const other = await propose({ ...payment, requirePresence: true });
+  await ok(await request("agent/presence/start", { key: device.key, body: { id: other.id } }));
+  t.mock.timers.tick(120001);
+  await ok(await mint());
+  assert.equal(count(), 1);
+});
+
+test("session reject falls through to the linked passkey-only challenge", async t => {
+  const { browser, propose, agent } = await presenceAccount(t);
+  const { id: proposalId } = await propose();
+  const { id } = await ok(await browser("start", { proposalId, credentialId: credential.id }));
+  await ok(await browser("reject", { proposalId, id }));
+  assert.equal((await ok(await agent("status", { id: proposalId }))).status, "rejected");
+});
+
+test("staging refuses redemption without a required presence claim", async t => {
+  const { sql, agent, id } = await approveProposal(t);
+  const { token } = await ok(await agent("status", { id }));
+  sql.prepare("UPDATE staging_proposals SET require_presence = 1 WHERE id = ?").run(id);
+  await refused(await agent("redeem", { id, token, ...payment }), 409, "receipt_refused");
 });

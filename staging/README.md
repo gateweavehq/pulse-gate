@@ -112,17 +112,36 @@ After verifying account sign-in, remove `STAGING_ACCESS_KEY` from local configur
 ## Agent handoff
 
 Apply all migrations through `0012_presence.sql` before publishing
-the staging Worker and assets. Give each executor its own agent key and use a
-key named `companion` for the companion. See **Hosted deploy** below.
+the staging Worker and assets. Requests pending when 0012 is applied stay
+passkey-only until they expire (at most 5 minutes). Wait 5 minutes before
+demonstrating enforcement, then create a fresh request.
+
+Give each executor its own agent key. The linked device key must be active
+and named exactly `companion`. See **Hosted deploy** below.
 For required checks, enroll the approver first. Link the device's existing
 agent ID to the intended account in D1, using the IDs from `staging_agents`
 and `staging_approvers`. Verify the account and device with their owner.
 
 ```sql
+SELECT id, name, revoked_at FROM staging_agents WHERE name = 'companion' AND revoked_at IS NULL;
+SELECT id, name FROM staging_approvers WHERE revoked_at IS NULL;
+
 INSERT INTO staging_companions (agent_id, approver_id)
 VALUES ('<companion-agent-id>', '<enrolled-approver-id>');
 ```
 
+To unlink a revoked device, run the DELETE. To reassign an active device,
+use the UPDATE instead after confirming the new approver ID.
+
+```sql
+DELETE FROM staging_companions WHERE agent_id = '<companion-agent-id>';
+
+UPDATE staging_companions SET approver_id = '<new-enrolled-approver-id>'
+WHERE agent_id = '<companion-agent-id>';
+```
+
+Each check and re-check asks for consent before requesting a nonce or opening
+the camera to measure a live presence signal. Cancel leaves the request pending.
 The shared legacy key cannot attest. Use real measurement and sign into that
 account in the browser. Add `"requirePresence":true` beside `"tool"` in the
 example below to test this with a small payment.

@@ -956,7 +956,7 @@ async function review() {
   byId("facts").replaceChildren(...reviewed.facts.flatMap(([label, value]) => [element("dt", label), element("dd", value)]));
   byId("summary").textContent = reviewed.summary;
   byId("consequences").textContent = reviewed.consequence +
-    (reviewed.requirePresence ? " Complete a live check in your linked companion before approving." : "");
+    (reviewed.requirePresence ? " Complete a live check in your linked companion before approving. The camera is used only for this check. Video is processed on this computer and never leaves it. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time." : "");
   byId("reason").hidden = !reviewed.reason;
   byId("reason").textContent = reviewed.reason ? "Reason: " + reviewed.reason : "";
   byId("details").textContent = reviewed.title + "\n" + JSON.stringify(reviewed.args, null, 2);

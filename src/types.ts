@@ -1,4 +1,4 @@
-export type GateState = "paused" | "submitting" | "idle" | "waiting" | "verified" | "approved" | "rejected";
+export type GateState = "consent" | "paused" | "submitting" | "idle" | "waiting" | "verified" | "approved" | "rejected";
 
 export interface SignalSample {
   /** beats per minute, null until locked */
@@ -6,11 +6,6 @@ export interface SignalSample {
   /** This event carries a newly measured pulse. */
   freshPulse: boolean;
   pulseStable?: boolean;
-  /** breaths per minute, null until locked */
-  breathRate: number | null;
-  /** normalized pulse waveform point, -1..1 */
-  waveform: number;
-  trace?: number[];
   /** SDK validation hint, e.g. "kOk", "kFaceNotFound" */
   validation: string;
   /** numeric SDK validation code, when the SDK reported one */
@@ -58,7 +53,7 @@ export interface RealSignal {
 export type ProposalStatus = "pending" | "approved" | "redeemed" | "expired" | "rejected";
 export interface PresenceResult {
   method: "smartspectra";
-  pulseDetected: true;
+  liveSignal: boolean;
   challenge: { action: import("./liveness").Action; duration: number }[];
   completedAt: number;
   attention: "ok" | "low";

@@ -14,7 +14,6 @@ function CheckDetails({ state: s }: { state: Snapshot }) {
   const rows = [
     ["Elapsed time", `${(s.elapsed / 1000).toFixed(1)} s`], ["Camera resolution", s.resolution],
     ["Measured frame rate", s.fps !== null && `${s.fps} fps`], ["SDK status", s.status], ["Validation code", s.code],
-    ["Pulse", s.pulse !== null && `${Math.round(s.pulse)} bpm`], ["Breathing", s.breath !== null && `${s.breath.toFixed(1)} /min`],
     ["Challenge", s.challenge && instructions[s.challenge]], ["Steps completed", `${s.completed.length} of 2`],
     ...s.completed.map(({ action, duration }, i) => [`Step ${i + 1}`, `${instructions[action]} · ${(duration / 1000).toFixed(1)} s`]),
     ["Prompt appeared", s.challenge && `${(s.promptedAt / 1000).toFixed(1)} s${s.retry ? " (retry)" : ""}`],
@@ -32,15 +31,13 @@ export function App({ controller, staging = false }: { controller: Controller; s
   const queue = useStagingQueue(staging, controller);
   const active = running(s);
   const paused = s.phase === "paused";
+  const consent = s.phase === "consent";
   const busy = s.phase === "submitting";
-  const status = s.phase === "waiting" ? "Measuring" : s.phase === "verified" ? "Pulse confirmed" :
-    busy ? "Connecting…" : s.phase === "idle" ? "Awaiting check" : "Check ended";
+  const status = s.phase === "waiting" ? "Measuring" : s.phase === "verified" ? "Signal detected" :
+    consent ? "Awaiting consent" : busy ? "Connecting…" : s.phase === "idle" ? "Awaiting check" : "Check ended";
   const verified = s.phase === "verified";
   const quality = s.code !== 0 ? "Waiting for a clear view" :
     s.stableAt === null || s.elapsed - s.stableAt > 1500 ? "Finding signal" : "Good";
-  const min = Math.min(...s.wave);
-  const range = Math.max(...s.wave) - min || 1;
-  const points = s.wave.map((v, i) => `${(160 - s.wave.length + i) * 480 / 159},${63 - 58 * (v - min) / range}`).join(" ");
   const seconds = Math.ceil(s.remaining / 1000);
   let mode = "Mock mode";
   if (verified && s.wasReal) mode = "Real measurement ended";
@@ -57,8 +54,18 @@ export function App({ controller, staging = false }: { controller: Controller; s
     {staging ? <StagingConfirmation {...queue} paused={paused} verified={verified && s.remaining > 0} /> : <Confirmation part={request} phase={s.phase} simulated={!s.wasReal} answer={controller.answer} />}
     <section className="presence" aria-labelledby="presence-title">
       <div className="section-head"><h2 id="presence-title">Presence check</h2>
-        {!paused && <Button onClick={() => void controller.start()} disabled={blocked} className="start"><Play />Start check</Button>}</div>
-      {!paused && <div className="camera-option"><div><label id="camera-label" htmlFor="real">Use real camera measurement</label>
+        {active || busy ? <Button variant="outline" onClick={controller.close}>Cancel</Button>
+          : !paused && !consent && <Button onClick={() => controller.start()} disabled={blocked} className="start"><Play />Start check</Button>}</div>
+      {consent && <div className="consent" role="group" aria-label="Camera consent">
+        <p id="consent-text">The camera is used only for this check. Video is processed on this computer and never leaves it. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time.</p>
+        {!s.real && <p>This simulation uses no camera and sends no result.</p>}
+        {s.real && s.recordEnabled && <p>Developer recording is on. Video, stills and check logs will be saved on this computer until you delete them.</p>}
+        <div className="section-head">
+          <Button variant="outline" onClick={controller.close}>Cancel</Button>
+          <Button aria-describedby="consent-text" onClick={() => void controller.continueCheck()}>Continue</Button>
+        </div>
+      </div>}
+      {!paused && !consent && <div className="camera-option"><div><label id="camera-label" htmlFor="real">Use real camera measurement</label>
         <p id="camera-cost">Up to 45 seconds · uses one measurement credit</p></div>
         <Switch id="real" aria-labelledby="camera-label" aria-describedby="camera-cost" checked={s.real}
           disabled={!s.available || active || verified || busy || paused} onCheckedChange={value => controller.selectReal(value)} /></div>}
@@ -71,19 +78,14 @@ export function App({ controller, staging = false }: { controller: Controller; s
         </div>}
       </div>
       {paused && <div className="camera-option">
-        <Button onClick={() => void controller.start()} disabled={blocked}>{seconds ? `Re-check in ${seconds} s` : "Re-check"}</Button>
+        <Button onClick={() => controller.start()} disabled={blocked}>{seconds ? `Re-check in ${seconds} s` : "Re-check"}</Button>
         <Button variant="outline" onClick={staging ? queue.dismiss : controller.close}>Defer</Button>
       </div>}
       {(active || verified) && <Camera state={s} controller={controller} />}
       {!paused && <div className="instrument">
-        <div className="instrument-head"><span><Activity />Pulse signal</span><span>{status}</span></div>
+        <div className="instrument-head"><span><Activity />Live presence signal</span><span>{status}</span></div>
         {active && <p>Signal quality · {quality}</p>}
-        <svg className="trace" viewBox="0 0 480 68" preserveAspectRatio="none" aria-hidden="true">
-          <defs><pattern id="grid" width="24" height="17" patternUnits="userSpaceOnUse"><path d="M0 17V0H24" /></pattern></defs>
-          <rect width="480" height="68" fill="url(#grid)" />
-          <polyline points={points} />
-          {verified && <polyline points={points} className="verified-trace" />}
-        </svg>
+        {active && <div aria-hidden="true" className="quality-indicator" data-good={quality === "Good"} />}
         {(active || verified) && <div className="window-time"><span>{verified ? "Approval expires in" : "Time remaining"}</span><span>{seconds} s</span></div>}
         {active && <Progress aria-label="Measurement time remaining" value={s.remaining} max={s.budget} />}
       </div>}

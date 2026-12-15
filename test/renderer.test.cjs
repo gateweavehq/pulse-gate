@@ -31,13 +31,14 @@ test("verified shows the camera-off status, countdown and enabled Approve in the
   const controller = new Controller({ mock: {
     start(callback) { emit = callback; }, stop() {},
   } });
-  await controller.start();
+  controller.start();
+  await controller.continueCheck();
   for (let i = 0; i < 3; i++) {
     if (i) t.mock.timers.tick(1000);
     emit({ freshPulse: true, pulseBpm: 72, validationCode: 0, breathRate: null, waveform: 0 });
   }
   const html = render(controller);
-  assert.match(html, /Camera off · pulse verified/);
+  assert.match(html, /Camera off · live presence signal detected/);
   assert.match(html, /Approval expires in/);
   assert.match(html, /class="presence-motion" data-phase="verified"/);
   const approve = html.match(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Approve<\/button>/)?.[0];

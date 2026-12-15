@@ -26,6 +26,7 @@ interface IssuanceDatabase {
 
 export interface VerifiedApproval {
   challenge: { id: string; nonce: string; actionHash: string; audience: string;
+    practice?: boolean;
     presence?: { method: "smartspectra"; challenge: string[]; verifiedAt: number } };
   credential: { id: string; publicKey: string; userHandle: string; counter: number };
   newCounter: number;

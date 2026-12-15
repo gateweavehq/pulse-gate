@@ -261,11 +261,12 @@ async function stagingJwks(env: Env) {
   }
 }
 
-async function redeem(env: Env, token: string, digest: string) {
+async function redeem(env: Env, token: string, digest: string, tier: "practice" | "presence" | "standard") {
   const { kty, crv, x } = JSON.parse(env.STAGING_SIGNING_JWK) as JWK;
   const publicKey = await importJWK({ kty, crv, x } as JWK, "Ed25519");
   if (publicKey instanceof Uint8Array || publicKey.type !== "public") return json({ error: "staging_unavailable" }, 503);
-  const used = await redeemSignedApproval(env.DB, token, { audience, actionHash: digest }, { issuer: env.STAGING_ORIGIN, keyId: signingKeyId, publicKey });
+  const used = await redeemSignedApproval(env.DB, token, { audience, actionHash: digest,
+    practice: tier === "practice", requirePresence: tier === "presence" }, { issuer: env.STAGING_ORIGIN, keyId: signingKeyId, publicKey });
   return used ? json({ simulated: true }) : json({ error: "receipt_refused" }, 409);
 }
 
@@ -414,6 +415,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
     case "presence/finish": {
       if (!agent.isApprover || agent.id === "legacy") return missingProposal();
       const result = await presenceOperation(db, agent.id, body, route === "presence/start");
+      if (result === "limit") return json({ error: "nonce_limit" }, 429);
       return result ? json(result) : json({ error: "presence_refused" }, 409);
     }
     case "propose": {
@@ -488,7 +490,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
         WHERE id = ? AND action_hash = ? AND status = 'approved' AND token = ?`)
         .bind(p.id, digest, token).first();
       if (!match) return json({ error: "receipt_refused" }, 409);
-      const response = await redeem(env, token, digest);
+      const response = await redeem(env, token, digest, p.require_presence ? "presence" : "standard");
       if (!response.ok) return response;
       const stripe = tool === "payments.send" ? await sandboxPayment(env.STRIPE_SANDBOX_KEY, p.id, agent.id, args) : {};
       await publish(env, "redeemed", p.id);
@@ -803,7 +805,7 @@ const handler = {
             ? await acceptedPresence(db, proposalId, digest, session.id, id, presence_id) : undefined;
           if ((require_presence || presence_id) && presence?.nonce !== nonce) return unavailable();
           const token = await approveWithPasskey(db, body.response as AuthenticationResponseJSON, {
-            challenge: { id, nonce, actionHash: digest, audience, presence: presence?.claim }, credential,
+            challenge: { id, nonce, actionHash: digest, audience, practice: !proposalId, presence: presence?.claim }, credential,
           }, { ...keyConfig, origin, rpID, privateKey });
           if (!token) return json({ error: "passkey_or_approval_refused" }, 403);
           if (!proposalId) return json({ token });
@@ -820,17 +822,21 @@ const handler = {
               WHERE id = ? AND require_presence = 1 AND status = 'pending' AND expires_at > ?
                 AND NOT EXISTS (SELECT 1 FROM approval_receipts WHERE challenge_id = staging_proposals.challenge_id)
               RETURNING id`).bind(Date.now(), field(body.proposalId), Date.now()).first<{ id: string }>();
-            if (!rejected) return unavailable();
-            await publish(env, "rejected", rejected.id);
-            return json({ rejected: true });
+            if (rejected) {
+              await publish(env, "rejected", rejected.id);
+              return json({ rejected: true });
+            }
           }
           // Success is the returned row: D1 counts the proposal trigger's write in meta.changes.
           const rejected = await db.prepare(`UPDATE challenges SET status = 'rejected'
             WHERE id = ? AND approval_audience = ? AND status = 'pending' AND expires_at > ?
+              AND (? IS NULL OR EXISTS (SELECT 1 FROM staging_proposals p
+                WHERE p.id = ? AND p.challenge_id = challenges.id AND p.require_presence = 0))
               AND NOT EXISTS (SELECT 1 FROM staging_proposals p WHERE p.challenge_id = challenges.id
                 AND (p.action_hash <> challenges.action_hash OR p.status <> 'pending'))
             RETURNING id`)
-            .bind(field(body.id), audience, Date.now()).first<{ id: string }>();
+            .bind(field(body.id), audience, Date.now(), body.proposalId ? field(body.proposalId) : null,
+              field(body.proposalId)).first<{ id: string }>();
           if (rejected) {
             await db.prepare(`UPDATE staging_proposals SET decided_by = 'rejected', decided_at = ?
               WHERE challenge_id = ? AND status = 'rejected'`).bind(Date.now(), rejected.id).run();
@@ -839,7 +845,7 @@ const handler = {
           return rejected ? json({ rejected: true }) : json({ error: "approval_unavailable" }, 409);
         }
         case "/api/redeem":
-          return redeem(env, field(body.token), await actionHash(action.tool, action.args));
+          return redeem(env, field(body.token), await actionHash(action.tool, action.args), "practice");
         default:
           return json({ error: "not_found" }, 404);
       }

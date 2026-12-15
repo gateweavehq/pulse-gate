@@ -23,12 +23,12 @@ const initial = () => ({
   stableAt: null as number | null,
   attention: "ok" as "ok" | "low", retryAt: 0,
   phase: "idle" as GateState, real: false, available: false, unavailable: true,
-  remaining: 0, budget: 0, notice: "", error: false, starting: false, elapsed: 0, pulse: null as number | null,
+  remaining: 0, budget: 0, notice: "", error: false, starting: false, elapsed: 0, recordEnabled: false,
   stream: null as MediaStream | null, code: null as number | null, status: "",
   resolution: "", fps: null as number | null, lastData: null as number | null,
-  breath: null as number | null, landmarks: undefined as SignalSample["landmarks"],
+  landmarks: undefined as SignalSample["landmarks"],
   challenge: null as Action | null, completed: [] as { action: Action; duration: number }[], promptedAt: 0, retry: false,
-  wave: [] as number[], log: [] as string[], wasReal: false,
+  log: [] as string[], wasReal: false,
 });
 export type Snapshot = ReturnType<typeof initial>;
 export const running = (s: Snapshot) => s.phase === "waiting";
@@ -64,7 +64,6 @@ export class Controller {
   private clock?: ReturnType<typeof setInterval>;
   private lastNote?: string;
   private detachPreview?: () => void;
-  private recordEnabled = false;
   private recording?: Recording;
 
   constructor(private sources: Sources) {}
@@ -79,13 +78,12 @@ export class Controller {
   }
   private log(message: string) {
     const entry = `${((Date.now() - this.started) / 1000).toFixed(1)}s  ${message}`;
-    if (this.recordEnabled) this.recordingLog.push(entry);
+    if (this.state.recordEnabled) this.recordingLog.push(entry);
     this.update({ log: [entry, ...this.state.log].slice(0, 12) });
   }
   configure(config: { realAvailable: boolean; record?: boolean }) {
     const available = config.realAvailable && !!this.sources.real;
-    this.recordEnabled = !!config.record;
-    this.update({ real: this.state.real && available, available, unavailable: !available });
+    this.update({ recordEnabled: !!config.record, real: this.state.real && available, available, unavailable: !available });
   }
   review(proposal: Pick<StagingProposal, "id" | "requirePresence">, highValue = !!proposal.requirePresence) {
     this.close();
@@ -96,7 +94,7 @@ export class Controller {
   private pause() {
     this.finish("Attention pause");
     const retryAt = Date.now() + 10_000;
-    this.update({ phase: "paused", attention: "low", retryAt, remaining: 10_000, pulse: null,
+    this.update({ phase: "paused", attention: "low", retryAt, remaining: 10_000,
       notice: "Not now: take a second look", error: false });
     this.clock = setInterval(() => {
       const remaining = Math.max(0, retryAt - Date.now());
@@ -142,13 +140,13 @@ export class Controller {
       : "The measurement window ended. Start a new check.";
     if (this.blinkMs > (Date.now() - this.started) / 2) return this.pause();
     this.finish(notice);
-    this.update({ phase: "idle", real: false, pulse: null, remaining: 0, notice });
+    this.update({ phase: "idle", real: false, remaining: 0, notice });
   };
   private expireDecision = () => {
     clearInterval(this.clock);
     clearTimeout(this.deadline);
     this.releasePreview();
-    this.update({ phase: "idle", real: false, pulse: null, remaining: 0,
+    this.update({ phase: "idle", real: false, remaining: 0,
       notice: "Presence check expired. Start a new check." });
   };
   releasePreview = () => {
@@ -172,14 +170,16 @@ export class Controller {
   private verify = () => {
     if (Date.now() >= this.endsAt) return this.expireMeasurement();
     if (this.blinkMs > (Date.now() - this.started) / 2) return this.pause();
-    this.finish("Pulse verified", true);
+    const nonce = this.nonce;
+    this.nonce = undefined;
+    this.finish("Live presence signal detected", true);
     if (this.proposal?.requirePresence) {
       const session = this.session = Symbol();
       this.releasePreview();
       this.update({ phase: "submitting" });
       const completedAt = Date.now();
-      void this.sources.presence!.finishPresence({ id: this.proposal.id, nonce: this.nonce!, result: {
-        method: "smartspectra", pulseDetected: true, challenge: this.state.completed, completedAt, attention: this.state.attention,
+      void this.sources.presence!.finishPresence({ id: this.proposal.id, nonce: nonce!, result: {
+        method: "smartspectra", liveSignal: true, challenge: this.state.completed, completedAt, attention: this.state.attention,
       } }).then(({ expiresAt }) => {
         if (this.session !== session) return;
         this.session = undefined;
@@ -224,7 +224,7 @@ export class Controller {
     if (!this.state.retry) return this.prompt(true);
     const notice = "Challenge not completed. Start a new check.";
     this.finish(notice);
-    this.update({ phase: "idle", real: false, pulse: null, remaining: 0, notice, error: true });
+    this.update({ phase: "idle", real: false, remaining: 0, notice, error: true });
   }
   private completeStep() {
     const { challenge, completed, promptedAt } = this.state;
@@ -277,13 +277,9 @@ export class Controller {
     }
     if (s.status && this.state.status !== s.status) this.log(`SDK ${s.status}`);
     if (code !== null && code !== this.state.code) this.log(`${s.validation}: ${HINTS[code] ?? code}`);
-    if (this.state.pulse === null && s.pulseBpm !== null) this.log(`First pulse ${Math.round(s.pulseBpm)} bpm`);
-    if (this.state.breath === null && s.breathRate !== null) this.log(`First breathing ${s.breathRate.toFixed(1)} /min`);
     this.recording?.sample(s);
-    const points = this.state.real ? s.trace ?? [] : [s.waveform];
     const stableAt = s.freshPulse ? (s.pulseStable === false ? null : now - this.started) : this.state.stableAt;
-    this.update({ pulse: s.pulseBpm, stableAt,
-      breath: s.breathRate, wave: [...this.state.wave, ...points].slice(-160), code,
+    this.update({ stableAt, code,
       status: s.status ?? this.state.status, landmarks: s.landmarks, lastData: now - this.started });
     const turnGrace = turn && (code === 3 || code === 4 || (code !== null && code >= 13 && code <= 17));
     if ((code !== 0 && !turnGrace) || s.pulseBpm === null || (this.lastPulseAt !== undefined && now - this.lastPulseAt > 1500)) {
@@ -300,18 +296,23 @@ export class Controller {
     if (detector && (code === 0 || turnGrace) && detector(s)) this.completeStep();
     else this.checkVerification();
   }
-  async start() {
+  start() {
     if (this.session || this.state.phase === "verified" || Date.now() < this.state.retryAt) return;
     clearInterval(this.clock);
+    this.update({ phase: "consent", error: false, notice: "" });
+  }
+  async continueCheck() {
+    if (this.state.phase !== "consent") return;
     if (this.needsReview && Date.now() - this.reviewedAt < 3000) return this.pause();
-    const { available, unavailable, real } = this.state;
+    const { available, unavailable, real, recordEnabled } = this.state;
     const session = this.session = Symbol();
     if (this.proposal?.requirePresence) {
       if (!real || !this.sources.presence) return this.presenceFailed(session);
       this.update({ phase: "submitting", notice: "Preparing live check…", error: false });
       try {
-        const { nonce } = await this.sources.presence.startPresence(this.proposal.id);
-        if (this.session !== session) return;
+        const id = this.proposal.id;
+        const { nonce } = await this.sources.presence.startPresence(id);
+        if (this.session !== session) return this.abandon(id, nonce, []);
         this.nonce = nonce;
       } catch { return this.presenceFailed(session); }
     }
@@ -326,7 +327,7 @@ export class Controller {
     this.recordingLog = [];
     this.endsAt = this.started + 15_000;
     this.deadline = setTimeout(this.expireMeasurement, 15_000);
-    this.update({ ...initial(), phase: "waiting", budget: 15_000, remaining: 15_000, available, unavailable, real, wasReal: real, starting: real });
+    this.update({ ...initial(), phase: "waiting", budget: 15_000, remaining: 15_000, available, unavailable, real, recordEnabled, wasReal: real, starting: real });
     this.log(real ? "Real check started" : "Mock check started");
     this.clock = setInterval(() => this.update({ elapsed: Date.now() - this.started, remaining: Math.max(0, this.endsAt - Date.now()) }), 250);
     const sample = (s: SignalSample) => { if (this.session === session) this.onSample(s); };
@@ -334,10 +335,10 @@ export class Controller {
       this.sources.mock.start(sample);
       return;
     }
-    const fail = (detail?: string) => {
+    const fail = () => {
       if (this.session !== session) return;
-      this.finish(detail || "Measurement unavailable");
-      this.update({ phase: "idle", real: false, unavailable: true, pulse: null, error: true,
+      this.finish("Measurement unavailable");
+      this.update({ phase: "idle", real: false, unavailable: true, error: true,
         notice: this.proposal?.requirePresence ? "Camera unavailable. Try again or dismiss this request."
           : "Real measurement unavailable. Start a new check to simulate." });
     };
@@ -349,7 +350,7 @@ export class Controller {
         const resolution = settings ? `${settings.width ?? "?"} × ${settings.height ?? "?"} @ ${settings.frameRate?.toFixed(0) ?? "?"} fps requested` : "";
         this.update({ stream, resolution });
         this.log(`Camera opened ${resolution}`);
-        if (this.recordEnabled) {
+        if (this.state.recordEnabled) {
           this.recording = this.sources.record?.(stream, this.started);
           if (this.recording) this.log(`Recording to folder ${this.recording.id}`);
         }
@@ -357,9 +358,19 @@ export class Controller {
       if (this.session === session) this.update({ starting: false });
     } catch { fail(); }
   }
+  private abandon(id: string, nonce: string, challenge: Snapshot["completed"]) {
+    // A low result spends the nonce. The server also blocks older passes at issuance.
+    void this.sources.presence!.finishPresence({ id, nonce, result: {
+      method: "smartspectra", liveSignal: false, attention: "low", challenge, completedAt: Date.now(),
+    } }).catch(() => {});
+  }
   private finish(reason: string, keepPreview = false) {
     if (!this.session) return;
     this.session = undefined;
+    if (this.nonce) {
+      this.abandon(this.proposal!.id, this.nonce, this.state.completed);
+      this.nonce = undefined;
+    }
     clearTimeout(this.missingTimer);
     this.missingSince = undefined;
     clearTimeout(this.stepTimer);
@@ -395,10 +406,14 @@ export class Controller {
     this.releasePreview();
   }
   close = () => {
+    if (this.state.phase === "consent") {
+      this.update({ phase: "idle", notice: "" });
+      return;
+    }
     if (!this.session && this.state.phase !== "verified" && this.state.phase !== "paused") return;
     this.clearDecision();
-    this.finish("Window closed");
+    this.finish("Check cancelled");
     this.releasePreview();
-    this.update({ phase: "idle", real: false, pulse: null, retryAt: 0, notice: "" });
+    this.update({ phase: "idle", real: false, retryAt: 0, notice: "" });
   };
 }

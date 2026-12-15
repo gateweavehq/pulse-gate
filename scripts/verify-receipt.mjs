@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { createLocalJWKSet, createRemoteJWKSet, jwtVerify } from "jose";
 
 const staging = "https://pulse-staging.gateweave.com";
-const help = `Usage: node scripts/verify-receipt.mjs <receipt-file> [--jwks <https-url-or-file>] [--action-hash <hex>] [--issuer <origin>]
+const help = `Usage: node scripts/verify-receipt.mjs <receipt-file> [--jwks <https-url-or-file>] [--action-hash <hex>] [--issuer <origin>] [--require-presence]
 
 Reads the token from a file and requires alg "Ed25519" and typ "pulsegate-approval+jwt".
 Use a trusted HTTPS JWKS URL or verify offline with a local JWKS file. Whether a receipt was already consumed is server state.
@@ -25,6 +25,7 @@ async function verify() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      "require-presence": { type: "boolean" },
       help: { type: "boolean" },
       issuer: { type: "string", default: staging },
       jwks: { type: "string", default: staging + "/.well-known/jwks.json" },
@@ -54,7 +55,9 @@ async function verify() {
   if (expected !== undefined && (!/^[0-9a-f]{64}$/i.test(expected) || payload.act !== expected.toLowerCase())) {
     return { valid: false, reason: "action_hash" };
   }
-  return { valid: true, ...(payload.presence && { presence: payload.presence }), kid, iss, aud, jti, iat, exp, actionHashMatched: expected === undefined ? null : true };
+  const practice = payload.practice === undefined ? {} : { practice: payload.practice };
+  if (values["require-presence"] && !payload.presence) return { valid: false, reason: "presence_required", ...practice };
+  return { valid: true, ...practice, ...(payload.presence && { presence: payload.presence }), kid, iss, aud, jti, iat, exp, actionHashMatched: expected === undefined ? null : true };
 }
 
 try {

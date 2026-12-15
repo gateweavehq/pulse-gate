@@ -47,11 +47,20 @@ taking the receipt. Once approved, call again with the default to claim it
 once. Pass the single-use receipt directly to the executor for redemption
 against the approved action digest.
 
+High-risk receipts must carry presence. Executors must require the signed
+`presence` claim for critical actions, EUR payments or refunds of €100 or more,
+and any request marked `requirePresence`. Determine the tier from the validated
+action and request policy. Reject `practice: true` for real actions. Use
+`node scripts/verify-receipt.mjs <receipt-file> --require-presence` to check
+the claim before single-use redemption.
+
 ## How it works
 
 1. Review the proposal in the companion. For required checks, select real
-   measurement. The companion requests a single-use nonce, looks for a live
-   pulse and prompts two random blink or turn steps. Low attention pauses the
+   measurement. Each check and re-check asks for consent. Cancel leaves the
+   request pending. Only after Continue does the companion request a single-use
+   nonce and open the camera. It checks for a live presence signal and prompts
+   two random blink or turn steps. Low attention pauses the
    check. Re-check after ten seconds or defer and leave the proposal pending.
    An accepted check gives up to 60 seconds to scan the QR code or open the
    approval page locally, review the action and approve with a passkey.
@@ -134,18 +143,18 @@ Main reads `SMARTSPECTRA_API_KEY` from the launching environment or from
 a local `.env` beside the root `package.json`. Restart the companion after
 changing the environment. Keep credentials out of Git and distributed builds.
 
-Run `npm start`, select **Use real measurement**, then **Start check**.
-The companion requests video, displays signal quality, the pulse trace
-and step instructions, and can run a real check for up to 45 seconds. Approve,
-Reject and closing the window end it earlier. Telemetry is disabled. When
+Run `npm start`, select **Use real camera measurement**, then **Start check**.
+Read the consent panel and choose **Continue** to open the camera.
+The companion displays signal quality and step instructions for up to
+45 seconds. Cancel or close the window to end the check early. Telemetry is disabled. When
 real measurement is unavailable, **Start check** can still run a labeled
 simulation. In staging mode, the browser passkey completes approval.
 [Get a SmartSpectra API key](https://physiology.presagetech.com)
 
 ## Honest limits
 
-The check runs on the device. The passkey binds its result to this person
-and this action, but it is not remote proof against a modified client.
-Virtual cameras can spoof camera-based liveness. The approval service receives no camera frames or pulse
-readings. The optional developer recording mode saves them locally; see
-PRIVACY.md.
+The live presence signal cannot identify you or tell how well you are.
+The passkey binds the result to the approver account and action. A modified
+client or virtual camera can mislead the check. The approval service receives
+no frames or raw readings. Optional developer recording saves video, stills
+and check logs locally. See PRIVACY.md.

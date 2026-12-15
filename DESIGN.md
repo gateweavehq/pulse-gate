@@ -3,10 +3,13 @@
 ## Staging surfaces and permissions
 
 An agent proposes an action through REST or MCP. The Electron companion
-shows the request and asks for video only when the user starts a real check.
+shows the request and asks for consent on each check and re-check. Cancel
+leaves the proposal pending. Only Continue allows a nonce request or camera use.
+The live presence signal cannot identify a person or assess how well they are.
 The phone or desktop browser shows the server summary and action arguments.
 A signed-in approver can reject without a camera. Camera denial leaves a
-required proposal pending. The standalone practice ceremony has no agent proposal.
+required proposal pending. The standalone practice ceremony has no agent proposal
+and signs receipts with `practice: true`.
 
 ## Risk tiers
 
@@ -24,7 +27,8 @@ required proposal pending. The standalone practice ceremony has no agent proposa
 
 A provisioned companion key maps to one enrolled approver. The Worker issues
 a random record ID as a nonce bound to that device, approver, proposal and
-digest for at most 120 seconds. A conditional update spends it once. A low
+digest for at most 120 seconds. A device can have up to five unexpired
+records per proposal. New starts prune expired records. A conditional update spends it once. A low
 submission spends it without an accepted result. An accepted result is valid
 for up to 60 seconds from acceptance, capped by nonce and proposal expiry.
 
@@ -33,8 +37,10 @@ or the €240 local example, or the face disappears for over one second.
 SDK 3.5 exposes blink detections without a direct eye-openness measure.
 As a conservative proxy it counts adjacent positive detections at most
 500 ms apart and pauses if they cover over half the check at completion or
-timeout. No blinking support means turn prompts only. An interrupted check
-sends no result. Re-check after ten seconds or defer without deciding.
+timeout. No blinking support means turn prompts only. After a nonce is issued, a pause or interruption sends a low result.
+Only the latest attempt for each device and proposal counts, even if the
+interruption report fails to arrive. Both ceremony checks and the receipt
+trigger require an active companion key still linked to the same account. Re-check after ten seconds or defer without deciding.
 
 The WebAuthn challenge is base64url SHA-256 of canonical JSON
 `["pulsegate-presence-v1", challengeId, actionDigest, recordId, resultHash]`.
@@ -45,7 +51,7 @@ guards the receipt insert alongside 0003, checking ownership, digest,
 acceptance, expiry and pending status. The signed optional `presence` claim
 contains the method, ordered step names and server acceptance time in epoch ms.
 
-The check runs on the device. The passkey binds its result to this person and
+The check runs on the device. The passkey binds its result to the account and
 this action, but it is not remote proof against a modified client.
 
 ## Passkey assertion verification
@@ -60,7 +66,7 @@ The verifier returns the new signature counter. Issuance must use current
 credential state and commit the applicable counter update with the challenge
 transition. Authenticators that report zero can do so on every assertion.
 The challenge transition must still be atomic and bound to the reviewed
-action. Passkey verification does not establish a pulse signal or camera
+action. Passkey verification does not establish a live presence signal or camera
 liveness. Approval policies that require those signals need separate checks.
 
 ## Single-use receipt storage

@@ -23,9 +23,9 @@ export function Confirmation({ part, phase, simulated, answer }: ConfirmationPro
   const Icon = done ? (approved ? Check : X) : ArrowUpRight;
   const respond = (approved: boolean) => answer({ id: part.approval.id, approved });
   let description = "Start a presence check to unlock approval.";
-  if (phase === "waiting") description = "Approval unlocks after two seconds of steady pulse.";
+  if (phase === "waiting") description = "Follow the prompts while we check for a live presence signal.";
   if (phase === "paused") description = "Review the request before trying again.";
-  if (ready) description = "Pulse confirmed. You can approve or reject.";
+  if (ready) description = "Live presence signal detected. You can approve or reject.";
   if (approved) description = simulated ? "Approved in mock mode." : "Approved locally. Measurement stopped.";
   if (phase === "rejected") description = "Rejected. The request was declined.";
 

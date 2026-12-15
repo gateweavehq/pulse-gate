@@ -45,7 +45,7 @@ export function recordStream(stream: MediaStream, started: number) {
     id,
     sample(s: SignalSample) {
       code = s.validationCode ?? null;
-      samples.push({ t: Date.now() - started, code, status: s.status, pulse: s.pulseBpm, breath: s.breathRate });
+      samples.push({ t: Date.now() - started, code, status: s.status, liveSignal: s.freshPulse });
     },
     stop(log: readonly string[], resolution: string, fps: number | null) {
       clearInterval(timer);

@@ -9,7 +9,8 @@ async function setup(t, supportsBlinking = true) {
   const ui = new Controller({ mock: { stop() {} }, real, rng: () => .5 }); // left then blink
   ui.configure({ realAvailable: true });
   ui.selectReal(true);
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   t.after(ui.close);
   function frame(ms, { bpm = 72, code = 0, x = .5, detected = false } = {}) {
     t.mock.timers.tick(ms);
@@ -102,7 +103,8 @@ test("photo with face and no pulse never completes even with both mock steps", a
   const ui = simulated(t, s => ({ ...s, pulseBpm: null, freshPulse: false, waveform: 0, validationCode: 0 }));
   let verified = false;
   ui.subscribe(() => { if (ui.snapshot().phase === "verified") verified = true; });
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   for (let i = 0; i < 320; i++) t.mock.timers.tick(100);
   assert.equal(ui.snapshot().completed.length, 2);
   assert.equal(ui.snapshot().phase, "idle");
@@ -111,7 +113,8 @@ test("photo with face and no pulse never completes even with both mock steps", a
 
 test("1.5 seconds without a face shows the attention brake and enforces a ten-second pause", async t => {
   const ui = simulated(t, s => s.ts < 11000 ? s : { ...s, landmarks: undefined, validationCode: 1 });
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   t.mock.timers.tick(1000);
   t.mock.timers.tick(1500);
   const state = ui.snapshot();
@@ -127,10 +130,12 @@ test("1.5 seconds without a face shows the attention brake and enforces a ten-se
   assert.match(html, /Re-check/);
   assert.doesNotMatch(html.replace(/<[^>]+>/g, ""), /stress|fatigue|tired|health|heart|medical|diagnos/i);
   t.mock.timers.tick(state.retryAt - Date.now() - 1);
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   assert.equal(ui.snapshot().phase, "paused");
   t.mock.timers.tick(1);
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   assert.equal(ui.snapshot().phase, "waiting");
 });
 
@@ -138,10 +143,12 @@ test("2999 ms review pauses before camera or nonce and mock cannot attest", asyn
   const ui = simulated(t, s => s);
   ui.review({ id: "payment", requirePresence: true });
   t.mock.timers.tick(2999);
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   assert.equal(ui.snapshot().attention, "low");
   t.mock.timers.tick(10000);
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   assert.equal(ui.snapshot().phase, "idle");
   assert.equal(ui.snapshot().error, true);
 });
@@ -162,7 +169,8 @@ test("real check waits for acceptance and sends only completed steps and presenc
   ui.review({ id, requirePresence: true });
   ui.selectReal(true);
   t.mock.timers.tick(3000);
-  await ui.start();
+  ui.start();
+  await ui.continueCheck();
   for (let i = 0; i < 8; i++) {
     if (i) t.mock.timers.tick(300);
     emit({ pulseBpm: 72, freshPulse: true, breathRate: null, waveform: .3, validationCode: 0,
@@ -170,7 +178,7 @@ test("real check waits for acceptance and sends only completed steps and presenc
   }
   assert.equal(ui.snapshot().phase, "submitting");
   assert.deepEqual(sent, { id, nonce, result: { method: "smartspectra", attention: "ok", completedAt: 15100,
-    pulseDetected: true, challenge: [{ action: "blink-twice", duration: 1200 }, { action: "turn-left", duration: 600 }] } });
+    liveSignal: true, challenge: [{ action: "blink-twice", duration: 1200 }, { action: "turn-left", duration: 600 }] } });
   resolve({ expiresAt: Date.now() + 45000 });
   await Promise.resolve();
   assert.equal(ui.snapshot().phase, "verified");
@@ -183,4 +191,82 @@ test("sustained blink detection across most of the check pauses at step timeout"
   t.mock.timers.tick(500);
   assert.equal(ui.snapshot().phase, "paused");
   assert.equal(ui.snapshot().attention, "low");
+});
+
+test("consent gates getUserMedia and nonce on every check and Cancel keeps the request pending", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 10000 });
+  const window = {};
+  const events = new (require("node:events").EventEmitter)();
+  const getUserMedia = t.mock.fn(async () => ({ getVideoTracks: () => [], getTracks: () => [] }));
+  require("node:vm").runInNewContext(require("node:fs").readFileSync(require.resolve("../dist/smartspectra"), "utf8"), {
+    window, exports: {}, navigator: { mediaDevices: { getUserMedia } },
+    require: name => name.endsWith("/renderer") ? {
+      MetricType: {}, SmartSpectraSDK: class {
+        on = events.on.bind(events);
+        useMediaStream() {}
+        start() {}
+        destroy() { events.removeAllListeners(); }
+      },
+    } : {},
+  });
+  const id = crypto.randomUUID();
+  const startPresence = t.mock.fn(async () => ({ nonce: crypto.randomUUID() }));
+  const finishPresence = t.mock.fn(async () => ({}));
+  const ui = new Controller({ mock: new MockSignal(), real: window.createRealSignal, presence: { startPresence, finishPresence } });
+  t.after(ui.close);
+  ui.configure({ realAvailable: true });
+  ui.review({ id, requirePresence: true });
+  ui.selectReal(true);
+  t.mock.timers.tick(3000);
+  function consent(count) {
+    ui.start();
+    assert.equal(getUserMedia.mock.callCount(), count);
+    assert.equal(startPresence.mock.callCount(), count);
+    assert.equal(ui.snapshot().phase, "consent");
+    const html = require("react-dom/server").renderToStaticMarkup(require("react").createElement(
+      require("../dist/ui/App").App, { controller: ui }));
+    assert.match(html, /Continue/);
+    assert.match(html, /Cancel/);
+    const copy = html.match(/id="consent-text">([^<]+)/)[1];
+    assert.match(copy, /live presence signal/);
+    assert.ok(require("node:fs").readFileSync("staging/assets/app.js", "utf8").includes(copy));
+  }
+  consent(0);
+  ui.close();
+  await ui.continueCheck();
+  assert.equal(ui.snapshot().phase, "idle");
+  assert.equal(finishPresence.mock.callCount(), 0);
+  consent(0);
+  await ui.continueCheck();
+  assert.equal(startPresence.mock.calls[0].arguments[0], id);
+  assert.equal(getUserMedia.mock.callCount(), 1);
+  events.emit("validationStatus", 1);
+  t.mock.timers.tick(1001);
+  assert.equal(ui.snapshot().phase, "paused");
+  const low = finishPresence.mock.calls[0].arguments[0];
+  assert.equal(low.result.attention, "low");
+  assert.equal(low.result.liveSignal, false);
+  assert.equal(low.nonce, (await startPresence.mock.calls[0].result).nonce);
+  t.mock.timers.tick(10000);
+  consent(1);
+  await ui.continueCheck();
+  assert.equal(getUserMedia.mock.callCount(), 2);
+  ui.close();
+  assert.equal(finishPresence.mock.calls[1].arguments[0].result.attention, "low");
+  ui.selectReal(true);
+  consent(2);
+  const pending = ui.continueCheck();
+  ui.close();
+  await pending;
+  assert.equal(getUserMedia.mock.callCount(), 2);
+  assert.equal(finishPresence.mock.calls[2].arguments[0].nonce, (await startPresence.mock.calls[2].result).nonce);
+});
+
+test("companion and browser UI avoid forbidden wording", () => {
+  const forbidden = /\bbpm\b|heart|health|stress|fatigue|tired|medical|diagnos|breathing|pulse\s+(confirmed|verified)/i;
+  for (const path of ["src/ui/App.tsx", "src/ui/Camera.tsx", "src/ui/Confirmation.tsx",
+    "src/ui/StagingConfirmation.tsx", "src/ui/controller.ts", "staging/assets/app.js"]) {
+    const source = require("node:fs").readFileSync(path, "utf8");
+    assert.equal(source.match(forbidden)?.[0], undefined, path);
+  }
 });

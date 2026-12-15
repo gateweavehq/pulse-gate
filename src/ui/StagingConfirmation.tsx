@@ -92,7 +92,7 @@ export function StagingConfirmation({ proposal, waiting, status, dismiss, verifi
         <span className="request-recipient"><span className="request-to">to</span> {proposal.args.recipient}</span></> : proposal.summary}
       </ItemTitle>
       {proposal.args && <ItemDescription className="request-summary">Agent request: {proposal.summary}</ItemDescription>}
-      {proposal.requirePresence && <p>Live camera check required</p>}
+      {proposal.requirePresence && <p>A live presence signal is required.</p>}
       <ItemDescription role="status">{approved ? "Approved · receipt issued to the agent" : status === "rejected" ? "Rejected"
         : status === "expired" ? "Expired" : `Expires in ${seconds} s`}</ItemDescription>
       {waiting > 0 && <p>{waiting} more waiting</p>}
