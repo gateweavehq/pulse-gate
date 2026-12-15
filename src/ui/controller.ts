@@ -1,5 +1,5 @@
 import type { GateState, RealSignal, SignalSample, StagingProposal } from "../types";
-import { detectAction, pickPlan, type Action } from "../liveness";
+import { ClosureTracker, EyeStep, eyeRatios, STEP_MS, detectTurn, pickPlan, type Action } from "../liveness";
 import { HINTS } from "./guidance";
 
 export interface ApprovalRequest { approval: { id: string }; input: { summary: string } }
@@ -27,7 +27,8 @@ const initial = () => ({
   stream: null as MediaStream | null, code: null as number | null, status: "",
   resolution: "", fps: null as number | null, lastData: null as number | null,
   landmarks: undefined as SignalSample["landmarks"],
-  challenge: null as Action | null, completed: [] as { action: Action; duration: number }[], promptedAt: 0, retry: false,
+  challenge: null as Action | null, completed: [] as { action: Action; duration: number }[], promptedAt: 0,
+  countdown: 0, openEyes: false, returning: false, fallback: false, timedOut: false,
   log: [] as string[], wasReal: false,
 });
 export type Snapshot = ReturnType<typeof initial>;
@@ -46,14 +47,19 @@ export class Controller {
   private needsReview = false;
   private nonce?: string;
   private missingSince?: number;
-  private lastBlink?: { detected: boolean; timestamp: number };
-  private blinkMs = 0;
+  private closure = new ClosureTracker();
+  private eyes = new EyeStep();
+  private lastMesh = 0;
+  private cueAt?: number;
+  private unusableMesh = false;
+  private debug = false;
+  private eyeTimer?: ReturnType<typeof setTimeout>;
   private missingTimer?: ReturnType<typeof setTimeout>;
   private started = 0;
   private firstGood?: number;
   private endsAt = 0;
   private plan?: [Action, Action];
-  private detect?: ReturnType<typeof detectAction>;
+  private detect?: ReturnType<typeof detectTurn>;
   private stepTimer?: ReturnType<typeof setTimeout>;
   private latestFrame: Pick<SignalSample, "landmarks" | "frameWidth"> = {};
   private recordingLog: string[] = [];
@@ -81,7 +87,8 @@ export class Controller {
     if (this.state.recordEnabled) this.recordingLog.push(entry);
     this.update({ log: [entry, ...this.state.log].slice(0, 12) });
   }
-  configure(config: { realAvailable: boolean; record?: boolean }) {
+  configure(config: { realAvailable: boolean; record?: boolean; debug?: boolean }) {
+    this.debug = config.debug === true;
     const available = config.realAvailable && !!this.sources.real;
     this.update({ recordEnabled: !!config.record, real: this.state.real && available, available, unavailable: !available });
   }
@@ -136,9 +143,10 @@ export class Controller {
     return detach;
   }
   private expireMeasurement = () => {
+    if (this.state.challenge) return this.timeoutStep();
     const notice = this.firstGood === undefined ? "Couldn't get a clear view. Start a new check."
       : "The measurement window ended. Start a new check.";
-    if (this.blinkMs > (Date.now() - this.started) / 2) return this.pause();
+    if (this.closure.low(Date.now() - this.started)) return this.pause();
     this.finish(notice);
     this.update({ phase: "idle", real: false, remaining: 0, notice });
   };
@@ -153,23 +161,9 @@ export class Controller {
     this.detachPreview?.();
     if (this.state.stream) this.update({ stream: null });
   };
-  // SDK 3.5 reports blink states in microseconds, without an eye-openness field.
-  // Count only adjacent positive samples, never extrapolate across a gap.
-  private trackBlinks(sample: SignalSample, now: number) {
-    for (const blink of sample.blinking ?? []) {
-      const previous = this.lastBlink;
-      if (!Number.isSafeInteger(blink.timestamp) || blink.timestamp < this.started * 1000 ||
-          blink.timestamp > now * 1000 || (previous && blink.timestamp <= previous.timestamp)) continue;
-      if (previous?.detected && blink.detected) {
-        const elapsed = (blink.timestamp - previous.timestamp) / 1000;
-        if (elapsed <= 500) this.blinkMs += elapsed;
-      }
-      this.lastBlink = blink;
-    }
-  }
   private verify = () => {
     if (Date.now() >= this.endsAt) return this.expireMeasurement();
-    if (this.blinkMs > (Date.now() - this.started) / 2) return this.pause();
+    if (this.closure.low(Date.now() - this.started)) return this.pause();
     const nonce = this.nonce;
     this.nonce = undefined;
     this.finish("Live presence signal detected", true);
@@ -202,34 +196,66 @@ export class Controller {
     this.clock = setInterval(() => this.update({ remaining: Math.max(0, this.endsAt - Date.now()) }), 250);
     this.update({ phase: "verified", remaining });
   }
-  private prompt(retry = false) {
+  private countdown = () => {
+    const remaining = 3000 - (Date.now() - this.firstGood!);
+    if (remaining <= 0) return this.prompt();
+    this.update({ countdown: Math.ceil(remaining / 1000) });
+    this.stepTimer = setTimeout(this.countdown, Math.min(1000, remaining));
+  };
+  private prompt(fallback = false) {
     const step = this.state.completed.length;
-    const blinks = this.active?.supportsBlinking !== false;
-    if (retry || !this.plan) this.plan = pickPlan(blinks, this.sources.rng, this.plan, step);
+    this.plan ??= pickPlan(this.sources.rng);
+    if (this.state.real && this.plan[step] === "close-eyes" && this.unusableMesh) fallback = true;
+    clearTimeout(this.eyeTimer);
+    if (this.state.challenge === "close-eyes") this.closure.excludeThrough(Date.now() * 1000);
+    if (fallback) {
+      this.log("Eye check unavailable. Switching to a turn.");
+      const other = this.plan[1 - step];
+      this.plan[step] = other === "turn-left" ? "turn-right" : "turn-left";
+    }
     const challenge = this.plan[step];
-    this.active?.holdCrop?.(challenge !== "blink-twice");
-    this.detect = detectAction(challenge, this.latestFrame);
-    this.update({ challenge, promptedAt: Date.now() - this.started, retry });
-    this.log(`Step ${step + 1} of 2${retry ? " retry" : ""}: ${challenge}`);
+    this.active?.holdCrop?.(challenge !== "close-eyes");
+    this.detect = challenge === "close-eyes" ? undefined :
+      detectTurn(challenge, this.latestFrame, () => this.update({ returning: true }));
+    this.update({ challenge, promptedAt: Date.now() - this.started, countdown: 0,
+      returning: false, openEyes: false, fallback });
+    this.log(`Step ${step + 1} of 2: ${challenge}`);
     clearTimeout(this.stepTimer);
-    this.stepTimer = setTimeout(() => {
-      if (Date.now() >= this.endsAt) return this.expireMeasurement();
-      if (this.state.real) this.timeoutStep();
-      else this.completeStep();
-    }, this.state.real ? 8000 : 600);
+    if (this.state.real && challenge === "close-eyes") {
+      this.eyes.begin();
+      clearTimeout(this.missingTimer);
+      this.missingSince = undefined;
+      // Also cover a mesh stream that stops just after calibration.
+      this.eyeTimer = setTimeout(() => this.prompt(true), 3000);
+    }
+    if (this.state.real) {
+      this.stepTimer = setTimeout(() => this.timeoutStep(), STEP_MS);
+    } else {
+      // Simulate the intermediate cue as well as completion in camera-free mode.
+      this.stepTimer = setTimeout(() => {
+        this.update(challenge === "close-eyes" ? { openEyes: true } : { returning: true });
+        this.stepTimer = setTimeout(() => this.completeStep(), 1000);
+      }, 1000);
+    }
   }
   private timeoutStep() {
-    if (this.blinkMs > (Date.now() - this.started) / 2) return this.pause();
-    this.log(`Timed out: ${this.state.challenge}`);
-    if (!this.state.retry) return this.prompt(true);
-    const notice = "Challenge not completed. Start a new check.";
+    const { challenge } = this.state;
+    const { ready, longestMs, reopened, cued } = this.eyes;
+    if (this.debug) console.debug(`presence step failed: ${challenge} timeout (baseline=${ready}, longestMs=${Math.round(longestMs)}, reopened=${reopened})`);
+    if (this.closure.low(Date.now() - this.started)) return this.pause();
+    const side = challenge === "turn-left" ? "left" : "right";
+    const notice = challenge === "close-eyes" ? (cued
+      ? "Open your eyes when you hear the tone."
+      : "We couldn't see your eyes close. Close them fully for a moment.")
+      : `We didn't see the full turn. Turn your head ${side}, then look back at the camera.`;
     this.finish(notice);
-    this.update({ phase: "idle", real: false, remaining: 0, notice, error: true });
+    this.update({ phase: "idle", challenge: null, remaining: 0, notice, error: true, timedOut: true });
   }
   private completeStep() {
     const { challenge, completed, promptedAt } = this.state;
     if (!challenge) return;
     clearTimeout(this.stepTimer);
+    clearTimeout(this.eyeTimer);
     const duration = Date.now() - this.started - promptedAt;
     this.log(`Completed ${challenge} in ${(duration / 1000).toFixed(1)}s`);
     this.detect = undefined;
@@ -249,7 +275,8 @@ export class Controller {
     const code = s.validationCode ?? null;
     if (now >= this.endsAt) return this.expireMeasurement();
     if (this.missingSince !== undefined && now - this.missingSince > 1000) return this.pause();
-    if (code === 1 || s.landmarks?.length === 0) {
+    const eyeStep = this.state.challenge === "close-eyes";
+    if (!eyeStep && (code === 1 || s.landmarks?.length === 0)) {
       if (this.missingSince === undefined) {
         this.missingSince = now;
         this.missingTimer = setTimeout(() => this.pause(), 1001);
@@ -258,14 +285,22 @@ export class Controller {
       clearTimeout(this.missingTimer);
       this.missingSince = undefined;
     }
-    this.trackBlinks(s, now);
+    if (eyeStep) {
+      // Discard delayed BLINKING packets too, including across step boundaries.
+      this.closure.excludeThrough(now * 1000);
+    } else {
+      for (const b of s.blinking ?? []) {
+        if (typeof b.detected === "boolean" && Number.isSafeInteger(b.timestamp) &&
+            b.timestamp >= this.started * 1000 && b.timestamp <= now * 1000) this.closure.observe(b);
+      }
+    }
+    if (this.closure.sustained) return this.pause();
     this.latestFrame = { landmarks: s.landmarks, frameWidth: s.frameWidth };
     const detector = this.detect;
-    const turn = !!this.state.challenge && this.state.challenge !== "blink-twice";
+    const turn = !!this.state.challenge && this.state.challenge !== "close-eyes";
     if (this.firstGood === undefined && code === 0) {
       this.firstGood = now;
-      if (this.active?.supportsBlinking === false) this.log("auto: SDK blinking unavailable, using turn prompts");
-      this.prompt();
+      this.countdown();
       this.endsAt = measurementDeadline(this.started, now);
       clearTimeout(this.deadline);
       this.deadline = setTimeout(this.expireMeasurement, this.endsAt - now);
@@ -292,14 +327,33 @@ export class Controller {
       this.pulseSince ??= now;
       if (now - this.pulseSince >= 2000) this.pulseReady = true;
     }
-    if (detector && now - this.started - this.state.promptedAt >= 8000) return this.timeoutStep();
+    if (this.state.challenge && now - this.started - this.state.promptedAt >= STEP_MS) return this.timeoutStep();
+    if (eyeStep && this.cueAt !== undefined && now - this.cueAt >= 3000) return this.timeoutStep();
+    const stamp = s.landmarkTimestamp ?? now * 1000;
+    if (this.state.real && code === 0 && s.landmarks && stamp > this.lastMesh) {
+      this.lastMesh = stamp;
+      const pair = eyeRatios(s);
+      this.unusableMesh = !pair;
+      if (eyeStep) {
+        if (stamp < (this.cueAt ?? (this.started + this.state.promptedAt)) * 1000) return;
+        if (!pair) return this.prompt(true);
+        this.eyes.observe(pair, stamp / 1000);
+        if (this.eyes.ready && this.cueAt === undefined) clearTimeout(this.eyeTimer);
+        if (this.eyes.cued && this.cueAt === undefined) {
+          this.cueAt = now;
+          this.eyeTimer = setTimeout(() => this.timeoutStep(), 3000);
+          this.update({ openEyes: true });
+        }
+        if (this.eyes.reopened) return this.completeStep();
+      } else if (this.state.countdown && pair) this.eyes.calibrate(pair);
+    }
     if (detector && (code === 0 || turnGrace) && detector(s)) this.completeStep();
     else this.checkVerification();
   }
   start() {
     if (this.session || this.state.phase === "verified" || Date.now() < this.state.retryAt) return;
     clearInterval(this.clock);
-    this.update({ phase: "consent", error: false, notice: "" });
+    this.update({ phase: "consent", completed: [], challenge: null, timedOut: false, error: false, notice: "" });
   }
   async continueCheck() {
     if (this.state.phase !== "consent") return;
@@ -317,8 +371,11 @@ export class Controller {
       } catch { return this.presenceFailed(session); }
     }
     this.started = Date.now();
-    this.lastBlink = undefined;
-    this.blinkMs = 0;
+    this.closure = new ClosureTracker();
+    this.eyes = new EyeStep();
+    this.lastMesh = 0;
+    this.cueAt = undefined;
+    this.unusableMesh = false;
     this.lastNote = undefined;
     this.firstGood = undefined;
     this.plan = undefined;
@@ -367,6 +424,7 @@ export class Controller {
   private finish(reason: string, keepPreview = false) {
     if (!this.session) return;
     this.session = undefined;
+    this.detect = undefined;
     if (this.nonce) {
       this.abandon(this.proposal!.id, this.nonce, this.state.completed);
       this.nonce = undefined;
@@ -374,6 +432,7 @@ export class Controller {
     clearTimeout(this.missingTimer);
     this.missingSince = undefined;
     clearTimeout(this.stepTimer);
+    clearTimeout(this.eyeTimer);
     clearTimeout(this.deadline);
     clearInterval(this.clock);
     this.lastPulseAt = undefined;

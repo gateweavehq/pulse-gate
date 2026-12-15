@@ -33,7 +33,7 @@ test("verified shows the camera-off status, countdown and enabled Approve in the
   } });
   controller.start();
   await controller.continueCheck();
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 8; i++) {
     if (i) t.mock.timers.tick(1000);
     emit({ freshPulse: true, pulseBpm: 72, validationCode: 0, breathRate: null, waveform: 0 });
   }
@@ -66,4 +66,51 @@ test("real proposal shows its summary and gates QR handoff on verification", () 
   assert.match(card(true), /Approve with your passkey/);
   assert.match(card(true), /Scan with your phone/);
   assert.match(card(true), /Open on this computer/);
+});
+
+test("spoken guide respects persistent mute and skips unavailable speech", t => {
+  const { guidePrompt, speak, saveVoiceMuted, voiceMuted } = require("../dist/ui/Guide");
+  const saved = new Map();
+  const spoken = [];
+  const names = ["localStorage", "speechSynthesis", "SpeechSynthesisUtterance"];
+  const originals = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+  t.after(() => names.forEach((name, i) => {
+    if (originals[i]) Object.defineProperty(globalThis, name, originals[i]);
+    else delete globalThis[name];
+  }));
+  Object.defineProperty(globalThis, "localStorage", { configurable: true,
+    value: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) } });
+  assert.equal(voiceMuted(), false);
+  speak("Close your eyes", false);
+  globalThis.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  globalThis.speechSynthesis = { cancel() {}, speak(message) { spoken.push(message.text); } };
+  function sequence() {
+    for (const state of [{ challenge: "close-eyes" }, { challenge: "close-eyes", openEyes: true }, { challenge: "turn-left" },
+      { challenge: "turn-left", returning: true }, { challenge: "turn-right" }, { completed: [{}, {}] }]) {
+      speak(guidePrompt({ phase: "waiting", completed: [], ...state }), voiceMuted());
+    }
+  }
+  saveVoiceMuted(true);
+  sequence();
+  assert.deepEqual(spoken, []);
+  saveVoiceMuted(false);
+  sequence();
+  assert.deepEqual(spoken, ["Close your eyes", "Open your eyes", "Turn your head left", "Now look back", "Turn your head right", "Done"]);
+});
+
+test("reduced motion keeps static cues, sound waves and mute control", t => {
+  const controller = new Controller({ mock: {} });
+  const state = { ...controller.snapshot(), phase: "waiting", challenge: "close-eyes" };
+  controller.snapshot = () => state;
+  assert.match(render(controller), /animate-guide/);
+  globalThis.matchMedia = () => ({ matches: true });
+  t.after(() => { delete globalThis.matchMedia; });
+  const html = render(controller);
+  assert.doesNotMatch(html, /animate-guide|presence-motion/);
+  assert.match(html, /lucide-eye-closed/);
+  assert.match(html, /lucide-audio-lines/);
+  assert.match(html, /Close your eyes. Open them when you hear the tone./);
+  assert.match(html, /Mute voice/);
+  state.challenge = "turn-right";
+  assert.match(render(controller), /data-right="true"/);
 });

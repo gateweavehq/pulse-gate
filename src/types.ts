@@ -14,9 +14,12 @@ export interface SignalSample {
   status?: string;
   /** latest self-tuning action, shown in the debug log */
   note?: string;
-  /** latest face landmark points in input-frame pixels */
+  /** latest face landmark points in input-frame pixels or normalized units */
   landmarks?: [number, number][];
   frameWidth?: number;
+  frameHeight?: number;
+  landmarkTimestamp?: number;
+  invalidMesh?: boolean;
   blinking?: { detected: boolean; timestamp: number }[];
   ts: number;
 }
@@ -29,7 +32,7 @@ export interface ChallengeRequest {
 export interface Challenge {
   challengeId: string;
   nonce: string;
-  /** e.g. "blink-twice" | "turn-left" | "say-code" */
+  /** e.g. "close-eyes" | "turn-left" | "say-code" */
   prompt: string;
   expiresAt: number;
 }
@@ -40,7 +43,6 @@ export interface VerifyResult {
 }
 
 export interface RealSignal {
-  supportsBlinking?: boolean;
   holdCrop?(held: boolean): void;
   start(
     onSample: (sample: SignalSample) => void,
@@ -67,7 +69,7 @@ export interface StagingProposal {
 declare global {
   interface Window {
     pulsegate: {
-      config(): Promise<{ realAvailable: boolean; record?: boolean; staging?: boolean }>;
+      config(): Promise<{ debug?: boolean; realAvailable: boolean; record?: boolean; staging?: boolean }>;
       pending(): Promise<StagingProposal[]>;
       status(id: string): Promise<{ status: ProposalStatus }>;
       watchStatus(id: string, update: (status: ProposalStatus) => void): () => void;

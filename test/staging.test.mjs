@@ -1706,7 +1706,8 @@ async function policyAccount(t) {
     const { id } = await propose(action);
     assert.equal((await ok(await ctx.agent("status", { id }))).status, "pending");
   };
-  return { ...ctx, policy, history, propose, pending };
+  const overview = () => ctx.request("policy?overview=1", { cookie, key: null, method: "GET" });
+  return { ...ctx, policy, overview, history, propose, pending };
 }
 
 test("policy issues a distinguishable receipt without push, redeemable once and counted for 24 hours", async t => {
@@ -1962,6 +1963,14 @@ async function presenceAccount(t) {
   return { ...ctx, device, browser, proposal, start, submit, id, nonce, result, expiresAt, receipts };
 }
 
+for (const action of ["close-eyes", "blink-twice"]) {
+  test(`presence accepts ${action}`, async t => {
+    const { submit, result } = await presenceAccount(t);
+    result.challenge[0].action = action;
+    await ok(await submit());
+  });
+}
+
 test("presence required without a record refuses approval and writes no receipt", async t => {
   const { start, receipts } = await presenceAccount(t);
   await refused(await start(), 409, "presence_required");
@@ -2190,4 +2199,27 @@ test("staging refuses redemption without a required presence claim", async t => 
   const { token } = await ok(await agent("status", { id }));
   sql.prepare("UPDATE staging_proposals SET require_presence = 1 WHERE id = ?").run(id);
   await refused(await agent("redeem", { id, token, ...payment }), 409, "receipt_refused");
+});
+
+test("presence accepts a twelve-second step and rejects longer durations", async t => {
+  const { submit, result } = await presenceAccount(t);
+  result.challenge[0].duration = 12001;
+  assert.equal((await submit()).status, 409);
+  result.challenge[0].duration = 12000;
+  await ok(await submit());
+});
+
+test("policy overview matches the enforced payment and refund boundary", async t => {
+  const { overview, policy, propose, request } = await policyAccount(t);
+  await refused(await request("policy?overview=1", { method: "GET" }), 401, "unauthorized");
+  const { guide, rules } = await ok(await overview());
+  assert.deepEqual(rules, await ok(await policy()));
+  assert.deepEqual(guide.rows.map(row => row.live), [false, true, false, true, true, false, false]);
+  assert.equal(guide.requested.live, true);
+  for (const { tool, args } of [payment, { tool: "payments.refund", args: { currency: "EUR", chargeId: "ch_123456" } }]) {
+    for (const delta of [-1, 0, 1]) {
+      const result = await propose({ tool, args: { ...args, amountMinor: guide.maxPayment + delta } });
+      assert.equal(Boolean(result.requirePresence), delta >= 0);
+    }
+  }
 });

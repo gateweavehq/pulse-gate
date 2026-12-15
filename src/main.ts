@@ -71,6 +71,7 @@ function createWindow(): void {
     bindSmartSpectraIpc(win, { logger: () => {} });
   });
   wc.ipc.handle("pulsegate:config", () => ({
+    debug: (process.env.PULSEGATE_DEBUG || env.PULSEGATE_DEBUG) === "1",
     realAvailable: available, hasApiKey: Boolean(key.trim()),
     apiUrl: process.env.PULSEGATE_API_URL || env.PULSEGATE_API_URL || "http://localhost:8787",
     record, staging: Boolean(origin && agentKey),

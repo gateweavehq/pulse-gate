@@ -329,6 +329,7 @@ function showAccess() {
     navigation++;
     if (!byId("snack").hidden) dismissSnack();
     byId("rules").replaceChildren();
+    byId("rule-count").textContent = "";
     byId("decisions").replaceChildren();
     byId("requests").replaceChildren();
     byId("badge").hidden = true;
@@ -492,9 +493,31 @@ const kinds = new Map([
   ["email.send", "Single-recipient emails"],
 ]);
 const editor = byId("rule-form");
+const consentText = "The camera is used only for this check. Video is processed on this computer and never leaves it. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time.";
+let paymentCeiling;
+
+function renderGuide({ maxPayment, paymentLabels, rows, requested }) {
+  paymentCeiling = maxPayment / 100;
+  byId("maximum").max = String(paymentCeiling);
+  const payments = paymentLabels.map((label, index) => index ? label.toLowerCase() : label).join(" and ");
+  const examples = [`${payments} of €${paymentCeiling} or more`];
+  const list = byId("always-list");
+  list.replaceChildren();
+  for (const { label, live } of rows) {
+    if (live) examples.push(label);
+    const row = element("li", label);
+    const badge = element("span", live ? "Passkey + live check" : "Passkey");
+    badge.className = live ? "chip high" : "chip";
+    row.append(badge);
+    list.append(row);
+  }
+  if (requested.live) examples.push(requested.label);
+  byId("live-examples").replaceChildren(...examples.map(text => element("li", text)));
+}
+
 
 function ruleState(rule, label) {
-  if (!rule) return "Off: always asks you";
+  if (!rule) return "Off: asks you every time";
   if (!rule.valid) {
     const problem = rule.problem || "Check the limits";
     return "Needs fixing: " + problem[0].toLowerCase() + problem.slice(1);
@@ -519,6 +542,23 @@ function ruleRow(action, rule) {
   const item = element("li", "");
   const state = element("div", ruleState(rule, label));
   if (rule && !rule.valid) state.className = "rule-warning";
+  if (rule?.valid) {
+    const used = rule.usedCount ?? rule.usedMinor;
+    const limit = rule.dailyLimitMinor;
+    const meter = element("div", "");
+    meter.className = "usage-track";
+    meter.setAttribute("role", "meter");
+    meter.setAttribute("aria-label", label + " daily usage");
+    meter.setAttribute("aria-valuemin", "0");
+    meter.setAttribute("aria-valuemax", String(limit));
+    meter.setAttribute("aria-valuenow", String(Math.min(used, limit)));
+    meter.setAttribute("aria-valuetext", state.textContent);
+    const bar = element("div", "");
+    bar.className = used > limit * .8 ? "usage amber" : "usage";
+    bar.style.width = Math.min(100, used / limit * 100) + "%";
+    meter.append(bar);
+    state.append(meter);
+  }
   item.append(element("strong", label), state);
   if (rule?.agentId) item.append(element("small", "Only for agent " + rule.agentId));
   const actions = element("div", "");
@@ -553,8 +593,11 @@ async function loadRules() {
   const list = byId("rules");
   const version = navigation;
   try {
-    const rules = await api("policy");
+    const { rules, guide } = await api("policy?overview=1");
     if (version !== navigation || !signedIn) return;
+    renderGuide(guide);
+    const count = rules.filter(rule => rule.valid).length;
+    byId("rule-count").textContent = count + (count === 1 ? " rule on" : " rules on");
     list.replaceChildren();
     for (const action of kinds.keys()) {
       list.append(ruleRow(action, rules.find(rule => rule.action === action && !rule.agentId)));
@@ -564,6 +607,9 @@ async function loadRules() {
     }
   } catch {
     if (version !== navigation) return;
+    byId("rule-count").textContent = "";
+    byId("live-examples").replaceChildren();
+    byId("always-list").replaceChildren();
     list.textContent = "Could not load automatic approvals.";
   }
 }
@@ -591,7 +637,7 @@ function openEditor(action, rule) {
   daily.min = daily.step = email ? "1" : "0.01";
   daily.max = email ? "50" : "500";
   daily.inputMode = email ? "numeric" : "decimal";
-  byId("rule-help").textContent = email ? "1 to 50 emails a day, one recipient each" : "Up to €100 per request, €500 a day";
+  byId("rule-help").textContent = email ? "1 to 50 emails a day, one recipient each" : `Up to €${paymentCeiling} per request, €500 a day`;
   max.value = rule?.maxAmountMinor == null ? "" : String(rule.maxAmountMinor / 100);
   daily.value = rule?.dailyLimitMinor == null ? "" : String(rule.dailyLimitMinor / (email ? 1 : 100));
   const presets = byId("presets");
@@ -630,7 +676,7 @@ function validateRule() {
   let message = "";
   if (email) {
     if (!/^\d+$/.test(daily) || +daily < 1 || +daily > 50) message = "Enter a whole number from 1 to 50.";
-  } else if (!money(max, 100)) message = "Enter €0.01 to €100 per request.";
+  } else if (!money(max, paymentCeiling)) message = `Enter €0.01 to €${paymentCeiling} per request.`;
   else if (!money(daily, 500)) message = "Enter €0.01 to €500 per day.";
   else if (+daily < +max) message = "Daily limit must be at least the per-request limit.";
   byId("rule-error").textContent = message;
@@ -758,17 +804,26 @@ async function refreshPending() {
   }
 }
 
+function focusRuleSection(id) {
+  const target = byId(id);
+  if (id === "live-guide") target.open = true;
+  byId(id === "live-guide" ? "guide-title" : id).focus();
+  target.scrollIntoView();
+}
+
 async function route() {
+  const next = location.hash.slice(1);
+  const section = ["automatic", "always", "live-guide"].includes(next);
+  if (section && tab === "rules" && !byId("preferences").hidden) return focusRuleSection(next);
   const version = ++navigation;
   if (!byId("snack").hidden) dismissSnack();
-  const next = location.hash.slice(1);
   const id = linkedId();
   // A push can open a fresh window or replace a different tab. Give it a feed to go back to.
   if (id && !history.state?.fromFeed) {
     history.replaceState(null, "", "#requests");
     history.pushState({ fromFeed: true }, "", "#approve=" + id);
   }
-  tab = Object.hasOwn(panels, next) ? next : "requests";
+  tab = section ? "rules" : Object.hasOwn(panels, next) ? next : "requests";
   for (const [name, panel] of Object.entries(panels)) {
     byId(panel).hidden = name !== tab;
     byId("tab-" + name).setAttribute("aria-current", name === tab ? "page" : "false");
@@ -783,7 +838,13 @@ async function route() {
   proposalId = id;
   updateControls();
   window.scrollTo(0, 0);
-  if (tab === "rules") return loadRules();
+  if (tab === "rules") {
+    byId("guide-consent").textContent = consentText;
+    byId("guide-summary").replaceChildren(...Array.from(byId("camera-summary").children, line => line.cloneNode(true)));
+    await loadRules();
+    if (section && version === navigation && signedIn) focusRuleSection(next);
+    return;
+  }
   if (tab === "history") {
     byId("filters").replaceChildren(...Object.keys(filters).map(name => {
       const button = ruleButton(name, () => {
@@ -956,7 +1017,10 @@ async function review() {
   byId("facts").replaceChildren(...reviewed.facts.flatMap(([label, value]) => [element("dt", label), element("dd", value)]));
   byId("summary").textContent = reviewed.summary;
   byId("consequences").textContent = reviewed.consequence +
-    (reviewed.requirePresence ? " Complete a live check in your linked companion before approving. The camera is used only for this check. Video is processed on this computer and never leaves it. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time." : "");
+    (reviewed.requirePresence ? " Complete a live check in your linked companion before approving." : "");
+  byId("camera-consent").hidden = !reviewed.requirePresence;
+  byId("camera-details").open = false;
+  byId("consent-text").textContent = consentText;
   byId("reason").hidden = !reviewed.reason;
   byId("reason").textContent = reviewed.reason ? "Reason: " + reviewed.reason : "";
   byId("details").textContent = reviewed.title + "\n" + JSON.stringify(reviewed.args, null, 2);

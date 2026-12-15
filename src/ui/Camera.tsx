@@ -15,6 +15,13 @@ export function Camera({ state, controller }: { state: Snapshot; controller: Con
     const el = video.current;
     if (stream && el) return controller.attachPreview(el, stream);
   }, [stream, controller]);
+  useEffect(() => {
+    // With motion disabled the preview has no animationend event.
+    if (verified && globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      controller.releasePreview();
+      setClosed(true);
+    }
+  }, [verified, controller]);
   useLayoutEffect(() => {
     if (!canvas.current || !video.current) return;
     drawFace(canvas.current, video.current, landmarks, code);
@@ -47,7 +54,7 @@ export function Camera({ state, controller }: { state: Snapshot; controller: Con
           <ellipse cx="200" cy="120" rx="62" ry="80" />
           <path d="M90 262 Q200 218 310 262" strokeDasharray="6 5" />
         </svg>
-        {wasReal && <span className="frame-label">{code === null ? "Waiting for the first reading…" : HINTS[code] ?? `Validation code ${code}`}</span>}
+        {wasReal && !(state.challenge && code === 0) && <span className="frame-label">{code === null ? "Waiting for a clear view…" : HINTS[code] ?? `Validation code ${code}`}</span>}
       </div>
     </div></div>}
   </figure>;

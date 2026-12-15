@@ -1,3 +1,4 @@
+import { Guide } from "./Guide";
 import { useSyncExternalStore } from "react";
 import { Activity, ChevronDown, CircleAlert, Play, SlidersHorizontal } from "lucide-react";
 import { Button } from "../components/ui/button";
@@ -16,7 +17,7 @@ function CheckDetails({ state: s }: { state: Snapshot }) {
     ["Measured frame rate", s.fps !== null && `${s.fps} fps`], ["SDK status", s.status], ["Validation code", s.code],
     ["Challenge", s.challenge && instructions[s.challenge]], ["Steps completed", `${s.completed.length} of 2`],
     ...s.completed.map(({ action, duration }, i) => [`Step ${i + 1}`, `${instructions[action]} · ${(duration / 1000).toFixed(1)} s`]),
-    ["Prompt appeared", s.challenge && `${(s.promptedAt / 1000).toFixed(1)} s${s.retry ? " (retry)" : ""}`],
+    ["Prompt appeared", s.challenge && `${(s.promptedAt / 1000).toFixed(1)} s`],
     ["Last data", s.lastData !== null && `${(Math.max(0, s.elapsed - s.lastData) / 1000).toFixed(1)} s ago`],
   ];
   return <details><summary><SlidersHorizontal />Check details<ChevronDown className="chevron" /></summary>
@@ -46,7 +47,9 @@ export function App({ controller, staging = false }: { controller: Controller; s
   const blocked = busy || active || verified || (paused && seconds > 0) ||
     (staging && (!queue.proposal || queue.status !== "pending" || (!!queue.proposal.requirePresence && !s.real)));
   const platform = typeof navigator === "undefined" ? "" : navigator.platform || "";
-  return <main className="presence-motion" data-phase={s.phase} data-platform={platform.startsWith("Win") ? "windows" : platform.startsWith("Mac") ? "mac" : undefined}>
+  const reduced = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  return <main className={reduced ? undefined : "presence-motion"} data-phase={s.phase} data-platform={platform.startsWith("Win") ? "windows" : platform.startsWith("Mac") ? "mac" : undefined}>
+    <Guide state={s} reduced={reduced} />
     <header><div className="brand"><img src="logo-light.svg" alt="" width="24" height="24" /><h1>PulseGate</h1></div>
       <p>Agents propose. A live human approves.</p>
       <span className="mode">{staging && "Staging · "}{mode}{!s.real && s.unavailable && <small>Real measurement unavailable</small>}</span>
@@ -55,24 +58,27 @@ export function App({ controller, staging = false }: { controller: Controller; s
     <section className="presence" aria-labelledby="presence-title">
       <div className="section-head"><h2 id="presence-title">Presence check</h2>
         {active || busy ? <Button variant="outline" onClick={controller.close}>Cancel</Button>
-          : !paused && !consent && <Button onClick={() => controller.start()} disabled={blocked} className="start"><Play />Start check</Button>}</div>
+          : !paused && !consent && <Button onClick={() => controller.start()} disabled={blocked} className="start"><Play />{s.timedOut ? "Try again" : "Start check"}</Button>}</div>
       {consent && <div className="consent" role="group" aria-label="Camera consent">
-        <p id="consent-text">The camera is used only for this check. Video is processed on this computer and never leaves it. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time.</p>
+        <ul id="consent-summary"><li>Camera used only for this check</li><li>Video stays on this computer</li><li>Required checks send pass or fail, step names and timing</li></ul>
         {!s.real && <p>This simulation uses no camera and sends no result.</p>}
         {s.real && s.recordEnabled && <p>Developer recording is on. Video, stills and check logs will be saved on this computer until you delete them.</p>}
         <div className="section-head">
           <Button variant="outline" onClick={controller.close}>Cancel</Button>
-          <Button aria-describedby="consent-text" onClick={() => void controller.continueCheck()}>Continue</Button>
+          <Button aria-describedby="consent-summary" onClick={() => void controller.continueCheck()}>Continue</Button>
         </div>
+        <details><summary>Details<ChevronDown className="chevron" /></summary>
+          <p id="consent-text">The camera is used only for this check. Video is processed on this computer and never leaves it. The check measures a live presence signal. It cannot tell who you are or how well you are. For required checks, the companion sends the pass or fail result, challenge step names and durations, and completion time. You can cancel at any time.</p>
+        </details>
       </div>}
-      {!paused && !consent && <div className="camera-option"><div><label id="camera-label" htmlFor="real">Use real camera measurement</label>
+      {!paused && !active && !consent && <div className="camera-option"><div><label id="camera-label" htmlFor="real">Use real camera measurement</label>
         <p id="camera-cost">Up to 45 seconds · uses one measurement credit</p></div>
         <Switch id="real" aria-labelledby="camera-label" aria-describedby="camera-cost" checked={s.real}
           disabled={!s.available || active || verified || busy || paused} onCheckedChange={value => controller.selectReal(value)} /></div>}
       {s.error && <Alert variant="destructive"><CircleAlert /><AlertDescription>{s.notice}</AlertDescription></Alert>}
       <div role="status" aria-live="polite" aria-atomic="true">
         {!s.error && <span className={s.notice ? undefined : "sr-only"}>{s.notice || status}</span>}
-        {(active || verified) && <div className="challenge">
+        {(active || verified) && <div className="challenge sr-only">
           {s.completed.map(({ action }, i) => <small key={i}>✓ {instructions[action]}</small>)}
           {s.challenge && <strong>{instructions[s.challenge]} · {s.completed.length + 1} of 2</strong>}
         </div>}

@@ -107,3 +107,34 @@ export function autoApprovable(tool: string, args: unknown) {
   return tool === "payments.send" || tool === "payments.refund" ||
     (tool === "email.send" && (args as { recipientsCount: number }).recipientsCount === 1);
 }
+
+export const maxPayment = 10_000;
+const paymentActions = new Map([["payments.send", "Payments"], ["payments.refund", "Refunds"]]);
+
+export function needsLiveCheck(tool: string, args: unknown, risk: Presentation["risk"], requested: boolean) {
+  return requested || risk === "critical" ||
+    (paymentActions.has(tool) && (args as { amountMinor: number }).amountMinor >= maxPayment);
+}
+
+// Classify the guide's examples through the same catalog and decision as proposals.
+export function policyGuide() {
+  function example(label: string, tool: keyof typeof catalog, args: object, requested = false) {
+    const view = describeAction(tool, args);
+    if (!view) throw new Error("Invalid policy example: " + tool);
+    return { label, live: needsLiveCheck(tool, args, view.risk, requested) };
+  }
+  const deletion = { resource: "orders", count: 1 };
+  const shell = { cwd: "/tmp", agent: "claude-code" };
+  const payment = { amountMinor: 1, currency: "EUR", recipient: "vendor@example.com" };
+  const rows = [
+    example("Deleting staging data", "data.delete", { ...deletion, environment: "staging" }),
+    example("Deleting production data", "data.delete", { ...deletion, environment: "production" }),
+    example("Deploys", "deploy.production", { service: "web", version: "v1" }),
+    example("Granting admin access", "access.grant", { user: "user@example.com", role: "admin" }),
+    example("Risky shell commands", "shell.command", { ...shell, command: "npm publish" }),
+    example("Other shell commands", "shell.command", { ...shell, command: "pwd" }),
+    example("Payments over your limits", "payments.send", payment),
+  ];
+  const requested = example("Any request where the agent asks for a live check", "payments.send", payment, true);
+  return { maxPayment, paymentLabels: [...paymentActions.values()], rows, requested };
+}

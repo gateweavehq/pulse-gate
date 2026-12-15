@@ -60,7 +60,8 @@ the claim before single-use redemption.
    measurement. Each check and re-check asks for consent. Cancel leaves the
    request pending. Only after Continue does the companion request a single-use
    nonce and open the camera. It checks for a live presence signal and prompts
-   two random blink or turn steps. Low attention pauses the
+   you to turn your head and to close both eyes until a tone, in random order.
+   If the eye check is unavailable, turn both ways as prompted. Low attention pauses the
    check. Re-check after ten seconds or defer and leave the proposal pending.
    An accepted check gives up to 60 seconds to scan the QR code or open the
    approval page locally, review the action and approve with a passkey.

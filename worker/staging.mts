@@ -1,7 +1,7 @@
 import { withSentry } from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
-import { autoApprovable, describeAction, validateAction } from "./actions.mjs";
+import { autoApprovable, describeAction, maxPayment, needsLiveCheck, policyGuide, validateAction } from "./actions.mjs";
 import { presenceOperation, acceptedPresence } from "./presence.mjs";
 import { sandboxPayment } from "./stripe.mjs";
 import { serveMcp } from "./staging-mcp.mjs";
@@ -270,7 +270,6 @@ async function redeem(env: Env, token: string, digest: string, tier: "practice" 
   return used ? json({ simulated: true }) : json({ error: "receipt_refused" }, 409);
 }
 
-const maxPayment = 10_000;
 const maxDaily = 50_000;
 const day = 86_400_000;
 const maxEmails = 50;
@@ -288,7 +287,7 @@ function ruleProblem(action: string, max: unknown, daily: unknown) {
     if (max !== null) return "Emails cannot have a payment limit";
     if (!valid(daily, maxEmails)) return "Set a daily limit of 1 to 50 emails";
   } else {
-    if (!valid(max, maxPayment)) return "Set a per-request limit from €0.01 to €100";
+    if (!valid(max, maxPayment)) return `Set a per-request limit from €0.01 to €${maxPayment / 100}`;
     if (!valid(daily, maxDaily)) return "Set a daily limit from €0.01 to €500";
     if (daily < max) return "Daily limit is lower than the per-request limit";
   }
@@ -310,7 +309,7 @@ const usage = `(SELECT coalesce(sum(CASE
   FROM staging_proposals p WHERE p.decided_by = 'policy:' || r.id
     AND p.tool = r.action AND p.status IN ('approved', 'redeemed') AND p.decided_at > ?)`;
 
-async function listRules(db: Env["DB"], session: Session) {
+async function listRules(db: Env["DB"], session: Session, overview: boolean) {
   const { results } = await db.prepare(`SELECT id, action, max_amount_minor AS maxAmountMinor,
     daily_limit_minor AS dailyLimitMinor, agent_id AS agentId, ${usage} AS used
     FROM staging_policy_rules r WHERE approver_id = ? AND revoked_at IS NULL AND ${newest}
@@ -319,11 +318,12 @@ async function listRules(db: Env["DB"], session: Session) {
       id: string; action: string; agentId: string | null; maxAmountMinor: number | null;
       dailyLimitMinor: number | null; used: number;
     }>();
-  return json(results.map(({ used, ...rule }) => {
+  const rules = results.map(({ used, ...rule }) => {
     const problem = ruleProblem(rule.action, rule.maxAmountMinor, rule.dailyLimitMinor);
     return { ...rule, label: labels.get(rule.action) ?? "Unsupported rule", valid: !problem, problem,
       ...(rule.action === "email.send" ? { usedCount: used } : { usedMinor: used }) };
-  }));
+  });
+  return json(overview ? { rules, guide: policyGuide() } : rules);
 }
 
 async function changeRule(db: Env["DB"], session: Session, body: Record<string, unknown>) {
@@ -425,8 +425,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       if (!view || typeof tool !== "string") return refuse(detail ?? "unknown action");
       if (body.requireHuman !== undefined && typeof body.requireHuman !== "boolean") return refuse("requireHuman must be a boolean");
       if (body.requirePresence !== undefined && typeof body.requirePresence !== "boolean") return refuse("requirePresence must be a boolean");
-      const requirePresence = body.requirePresence === true || view.risk === "critical" ||
-        ((tool === "payments.send" || tool === "payments.refund") && (args as { amountMinor: number }).amountMinor >= maxPayment);
+      const requirePresence = needsLiveCheck(tool, args, view.risk, body.requirePresence === true);
       const reason = typeof body.reason === "string" ? body.reason.trim() : null;
       if (body.reason !== undefined &&
           (!reason || reason.length > 200 || /\p{Cc}/u.test(body.reason as string))) {
@@ -544,7 +543,7 @@ const handler = {
       if (request.method === "GET" && ["/api/policy", "/api/history"].includes(url.pathname)) {
         const session = url.origin === env.STAGING_ORIGIN && await readSession(request, env);
         if (!session) return json({ error: "unauthorized" }, 401);
-        return await (url.pathname === "/api/history" ? history(env.DB) : listRules(env.DB, session));
+        return await (url.pathname === "/api/history" ? history(env.DB) : listRules(env.DB, session, url.searchParams.get("overview") === "1"));
       }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
       const agentRoute = url.pathname.startsWith("/api/agent/");

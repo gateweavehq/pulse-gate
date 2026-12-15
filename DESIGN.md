@@ -34,10 +34,16 @@ for up to 60 seconds from acceptance, capped by nonce and proposal expiry.
 
 The companion pauses if review took under three seconds for a required check
 or the €240 local example, or the face disappears for over one second.
-SDK 3.5 exposes blink detections without a direct eye-openness measure.
-As a conservative proxy it counts adjacent positive detections at most
-500 ms apart and pauses if they cover over half the check at completion or
-timeout. No blinking support means turn prompts only. After a nonce is issued, a pause or interruption sends a low result.
+The requested eye closure is excluded from attention tracking. Outside that
+step, adjacent SDK blink detections up to 500 ms apart trigger a pause at
+1.5 seconds. Runs longer than 500 ms also count toward the existing 60%
+limit at completion or timeout.
+
+The companion derives each eye’s aspect ratio from face landmarks and uses
+the median of at least ten frames as its baseline. Both eyes must stay below
+55% for 700 ms, then reopen above 80% within three seconds of the tone.
+Without usable eye points or a timely baseline, the companion asks for the
+opposite turn instead. After a nonce is issued, a pause or interruption sends a low result.
 Only the latest attempt for each device and proposal counts, even if the
 interruption report fails to arrive. Both ceremony checks and the receipt
 trigger require an active companion key still linked to the same account. Re-check after ten seconds or defer without deciding.

@@ -4,8 +4,8 @@ import { canonicalJSON } from "../shared/action.mjs";
 import type { PolicyDatabase } from "./issuance.js";
 
 const step = z.strictObject({
-  action: z.enum(["blink-twice", "turn-left", "turn-right"]),
-  duration: z.number().int().positive().max(8000),
+  action: z.enum(["close-eyes", "blink-twice", "turn-left", "turn-right"]),
+  duration: z.number().int().positive().max(12_000),
 });
 const pass = z.strictObject({
   method: z.literal("smartspectra"), liveSignal: z.literal(true),

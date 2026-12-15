@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { policyGuide } from "../dist/worker/actions.mjs";
 
 const reviewFields = {
   title: "Send a payment", agentName: "Finance", risk: "high", reason: "Pay invoice 34", receiptExpiresAt: Date.now() + 120000,
@@ -45,6 +46,7 @@ function runPage(context) {
 
 function domElement() {
   return {
+    style: {}, scrollIntoView() {},
     setAttribute(name, value) { this[name] = value; },
     children: [], append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
     set innerHTML(_) { throw new Error("Server data must use textContent"); },
@@ -52,8 +54,8 @@ function domElement() {
   };
 }
 
-for (const decision of ["approve", "reject"]) {
-  test(`linked page displays server details and completes ${decision} without redeeming`, async () => {
+for (const [decision, requirePresence] of [["approve", false], ["reject", false], ["approve", true]]) {
+  test(`linked page displays server details and completes ${decision} without redeeming (presence ${requirePresence})`, async () => {
     const id = crypto.randomUUID();
     const nodes = new Map();
     const routes = [];
@@ -77,7 +79,7 @@ for (const decision of ["approve", "reject"]) {
         if (route === "pending") return Response.json([]);
         if (route === "proposal") {
           assert.deepEqual(body, { id });
-          return Response.json({ ...reviewFields, status, tool: "payments.send", summary: "Send €12.34 to <img> (test only)",
+          return Response.json({ ...reviewFields, requirePresence, status, tool: "payments.send", summary: "Send €12.34 to <img> (test only)",
             args: { amountMinor: 1234, recipient: "vendor@gateweave.com", currency: "EUR" }, expiresAt: Date.now() + 60000 });
         }
         if (route === "approval/start") {
@@ -95,7 +97,16 @@ for (const decision of ["approve", "reject"]) {
     assert.match(node("summary").textContent, /€12.34/);
     assert.match(node("details").textContent, /Send a payment[\s\S]*"amountMinor": 1234/);
     assert.doesNotMatch(node("details").textContent, /payments\.send/);
-    assert.equal(node("consequences").textContent, "€12.34 will be sent to vendor@gateweave.com. Test only — no money moves.");
+    assert.equal(node("camera-consent").hidden, !requirePresence);
+    assert.equal(node("camera-details").open, false);
+    if (requirePresence) {
+      assert.match(node("consequences").textContent, /linked companion/);
+      node("camera-details").open = true;
+      const companion = readFileSync("src/ui/App.tsx", "utf8").match(/id="consent-text">([^<]+)/)[1];
+      assert.equal(node("consent-text").textContent, companion);
+    } else {
+      assert.equal(node("consequences").textContent, reviewFields.consequence);
+    }
     assert.equal(node("facts").children[1].textContent, "<img>");
     assert.match(node("summary").textContent, /<img>/);
     assert.equal(node("risk").textContent, "High");
@@ -668,10 +679,10 @@ for (const retryFails of [false, true]) {
         if (path === "/api/session/start") return Response.json({ id: "signin", options: {} });
         if (path === "/api/session/finish") return Response.json({ credentialId: "registered" });
         if (path === "/api/history") return Response.json([{ title: "<script>", summary: "<img>", status: "approved", decidedBy: "Automatic: Payments rule", decidedAt: 1 }]);
-        if (init.method === "GET") return Response.json([
+        if (init.method === "GET") return Response.json({ guide: policyGuide(), rules: [
           { action: "payments.refund", id: "refund", valid: false, problem: "Daily limit is lower than the per-request limit", maxAmountMinor: 3000, dailyLimitMinor: 1000 },
           { action: "email.send", id: "rule", agentId: "<img>", valid: true, dailyLimitMinor: 5, usedCount: 2 },
-        ]);
+        ] });
         writes.push(JSON.parse(init.body));
         if (!writes.at(-1).revoke && (writes.length === 1 || retryFails)) return Response.json({ error: "step_up_required" }, { status: 403 });
         return Response.json({});
@@ -690,7 +701,8 @@ for (const retryFails of [false, true]) {
     assert.equal(node("preferences").hidden, false);
     const rows = node("rules").children;
     assert.deepEqual(rows.map(row => row.children[0].textContent), ["Payments", "Refunds", "Single-recipient emails", "Single-recipient emails"]);
-    assert.equal(rows[0].children[1].textContent, "Off: always asks you");
+    assert.equal(node("rule-count").textContent, "1 rule on");
+    assert.equal(rows[0].children[1].textContent, "Off: asks you every time");
     assert.equal(rows[1].children[1].textContent, "Needs fixing: daily limit is lower than the per-request limit");
     assert.equal(rows[3].children[1].textContent, "Up to 5 emails a day: 2 sent today");
     assert.equal(rows[3].children[2].textContent, "Only for agent <img>");
@@ -768,7 +780,7 @@ const actions = [
   ["shell.command", "Run a shell command", 'Run "echo <img>" in /tmp', "echo <img>"],
 ];
 
-async function mobilePage(hash = "#requests") {
+async function mobilePage(hash = "#requests", guide = policyGuide()) {
   const nodes = new Map();
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, Object.assign(domElement(), { hidden: true, focus() {} }));
@@ -801,9 +813,13 @@ async function mobilePage(hash = "#requests") {
         case "/api/proposal": return Response.json({ ...rows.find(row => row.id === body.id), facts: [], status: "pending" });
         case "/api/session/start": return Response.json({ id: "step", options: {} });
         case "/api/session/finish": return Response.json({ credentialId: "registered" });
+        case "/api/policy?overview=1":
+          if (!guide) return Response.json({}, { status: 503 });
+          return Response.json({ guide, rules: [
+            { id: "payment", action: "payments.send", valid: true, usedMinor: 5000, maxAmountMinor: 1234, dailyLimitMinor: 5678 },
+            { id: "email", action: "email.send", valid: true, usedCount: 4, dailyLimitMinor: 5 },
+          ] });
         case "/api/policy":
-          if (!body) return Response.json([{ id: "payment", action: "payments.send", valid: true, usedMinor: 0,
-            maxAmountMinor: 1234, dailyLimitMinor: 5678 }]);
           if (body.action && !calls.some(([route]) => route === "/api/session/finish")) {
             return Response.json({ error: "step_up_required" }, { status: 403 });
           }
@@ -812,6 +828,10 @@ async function mobilePage(hash = "#requests") {
       }
     },
   };
+  const summary = readFileSync("staging/assets/index.html", "utf8").match(/id="camera-summary">(.+?)<\/ul>/)[1];
+  for (const [, textContent] of summary.matchAll(/<li>(.*?)<\/li>/g)) {
+    node("camera-summary").append({ cloneNode: () => ({ textContent }) });
+  }
   runPage(context);
   await new Promise(resolve => setImmediate(resolve));
   return { context, node, calls, intervals };
@@ -929,4 +949,61 @@ test("signed-in Settings switch registers routed keys and unsubscribes", async (
   await toggle.click(clickEvent);
   assert.equal(toggle["aria-checked"], "false");
   assert.deepEqual(writes, [["/api/push/subscribe", { endpoint, keys }], ["/api/push/unsubscribe", { endpoint }], "local unsubscribe"]);
+});
+
+test("Rules levels link in order and keep the shared consent on a policy failure", async () => {
+  const html = readFileSync("staging/assets/index.html", "utf8");
+  const levels = html.match(/<nav id="levels".*?<\/nav>/s)[0];
+  assert.deepEqual([...levels.matchAll(/href="#(.*?)">\s*<h2><svg.*?<\/svg>(.*?)<\/h2>/g)].map(m => m.slice(1)), [
+    ["automatic", "Automatic"], ["always", "Ask me"], ["live-guide", "Ask me with a live check"],
+  ]);
+  assert.match(html, /<details id="live-guide".*?How the live check works.*?id="guide-summary".*?id="guide-consent".*?<\/details>/s);
+  const { node } = await mobilePage("#rules", null);
+  assert.equal(node("rules").textContent, "Could not load automatic approvals.");
+  assert.equal(node("preferences").hidden, false);
+  const companion = readFileSync("src/ui/App.tsx", "utf8");
+  assert.equal(node("guide-consent").textContent, companion.match(/id="consent-text">([^<]+)/)[1]);
+  assert.equal(node("guide-summary").children.map(line => "<li>" + line.textContent + "</li>").join(""),
+    companion.match(/id="consent-summary">(.+?)<\/ul>/)[1]);
+  const direct = await mobilePage("#live-guide");
+  assert.equal(direct.node("live-guide").open, true);
+  assert.equal(direct.node("preferences").hidden, false);
+});
+
+test("Rules live examples follow the server payment threshold", async () => {
+  const guide = policyGuide();
+  for (const maxPayment of [guide.maxPayment, 12345]) {
+    const { node } = await mobilePage("#rules", { ...guide, maxPayment });
+    assert.deepEqual(node("live-examples").children.map(item => item.textContent), [
+      `Payments and refunds of €${maxPayment / 100} or more`, "Deleting production data", "Granting admin access",
+      "Risky shell commands", "Any request where the agent asks for a live check",
+    ]);
+    assert.equal(node("maximum").max, String(maxPayment / 100));
+  }
+});
+
+test("Rules badges follow the server classification including admin access", async () => {
+  const guide = policyGuide();
+  for (const admin of [true, false]) {
+    guide.rows.find(row => row.label === "Granting admin access").live = admin;
+    const { node } = await mobilePage("#rules", guide);
+    assert.deepEqual(node("always-list").children.map(row => [row.textContent, row.children[0].textContent]),
+      guide.rows.map(({ label, live }) => [label, live ? "Passkey + live check" : "Passkey"]));
+  }
+});
+
+test("Rules usage meters show daily values and turn amber only above 80%", async () => {
+  const { node } = await mobilePage("#rules");
+  assert.equal(node("rule-count").textContent, "2 rules on");
+  const rows = node("rules").children;
+  for (const [index, used, limit, percent, amber] of [[0, 5000, 5678, 5000 / 5678 * 100 + "%", true], [2, 4, 5, "80%", false]]) {
+    const meter = rows[index].children[1].children[0];
+    assert.equal(meter.role, "meter");
+    assert.equal(meter["aria-valuemin"], "0");
+    assert.equal(meter["aria-valuenow"], String(used));
+    assert.equal(meter["aria-valuemax"], String(limit));
+    assert.equal(meter.children[0].style.width, percent);
+    assert.equal(meter.children[0].className.includes("amber"), amber);
+  }
+  assert.equal(rows[1].children[1].textContent, "Off: asks you every time");
 });

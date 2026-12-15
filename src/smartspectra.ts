@@ -13,7 +13,7 @@ window.createRealSignal = (): RealSignal => {
   const supportsBlinking = typeof MetricType.BLINKING === "number";
   const sdk = new SmartSpectraSDK({
     enableTelemetry: false,
-    // Face landmarks drive the camera guide and turn prompts.
+    // Face landmarks drive the camera guide and both challenges.
     requestedMetrics: [MetricType.PULSE_RATE, MetricType.FACE_LANDMARKS,
       ...(supportsBlinking ? [MetricType.BLINKING] : [])],
   });
@@ -55,7 +55,6 @@ window.createRealSignal = (): RealSignal => {
     if (advanced.length) constrain({ advanced }, `camera locked: ${advanced.map(a => Object.keys(a)[0]).join(", ")}`);
   };
   return {
-    supportsBlinking,
     holdCrop(held) { frame?.holdCrop(held); },
     async start(onSample, onError, onStream) {
       if (stopped) return;
@@ -113,6 +112,9 @@ window.createRealSignal = (): RealSignal => {
             const points = (latest.value ?? [])
               .map((p: { x?: number | null; y?: number | null }) => [p.x, p.y])
               .filter((p: unknown[]): p is [number, number] => p.every(v => typeof v === "number" && Number.isFinite(v)));
+            // Filtering is safe for framing but could shift mesh indices.
+            sample.invalidMesh = points.length !== latest.value?.length;
+            sample.landmarkTimestamp = Number(latest.timestamp?.toString()) || Date.now() * 1000;
             sample.landmarks = points;
             frame?.update(sample.landmarks);
           }
@@ -154,6 +156,7 @@ window.createRealSignal = (): RealSignal => {
       if (stopped) return;
       const measured = frame?.stream ?? stream;
       sample.frameWidth = frame ? 640 : track?.getSettings?.().width;
+      sample.frameHeight = frame ? 480 : track?.getSettings?.().height;
       onStream?.(measured);
       if (stopped) return;
       sdk.useMediaStream(measured);

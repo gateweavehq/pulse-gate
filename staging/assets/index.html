@@ -83,6 +83,10 @@
           <span id="risk" class="risk"></span>
           <dl id="facts"></dl>
           <p id="consequences"></p>
+          <div id="camera-consent" hidden>
+            <ul id="camera-summary"><li>Camera used only for this check</li><li>Video stays on this computer</li><li>Required checks send pass or fail, step names and timing</li></ul>
+            <details id="camera-details"><summary>Details</summary><p id="consent-text"></p></details>
+          </div>
           <p id="reason" hidden></p>
           <p id="expiry" role="timer" aria-label="Time remaining"></p>
           <details id="arguments"><summary>Details</summary><p id="summary" tabindex="-1"></p><pre id="details"></pre></details>
@@ -110,19 +114,43 @@
 
     <div id="preferences" hidden>
       <h1>Rules</h1>
+      <nav id="levels" aria-label="Approval levels">
+        <a class="panel" href="#automatic">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>Automatic</h2>
+          <small id="rule-count"></small>
+          <p>Small requests within your limits go through without asking you.</p>
+        </a>
+        <a class="panel" href="#always">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="5"/><path d="M13 12h9v4m-4-4v3"/></svg>Ask me</h2>
+          <p>Everything else waits for your passkey.</p>
+        </a>
+        <a class="panel" href="#live-guide">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h5l2-3h4l2 3h5v14H3z"/><circle cx="12" cy="13" r="4"/></svg>Ask me with a live check</h2>
+          <p>High-risk requests also need a short camera check on your computer before your passkey.</p>
+          <ul id="live-examples"></ul>
+        </a>
+      </nav>
       <section aria-labelledby="automatic">
-        <h2 id="automatic">Automatic approvals</h2>
-        <p>Requests within these limits go through without asking you. Daily limits cover the last 24 hours.</p>
+        <h2 id="automatic" tabindex="-1">Automatic approvals</h2>
+        <p>Daily limits cover the last 24 hours.</p>
         <ul id="rules"></ul>
-        <p>Deletions, deploys, admin access and shell commands always ask you.</p>
       </section>
+      <section aria-labelledby="always">
+        <h2 id="always" tabindex="-1">Always asks you</h2>
+        <ul id="always-list"></ul>
+      </section>
+      <details id="live-guide" class="panel">
+        <summary id="guide-title">How the live check works</summary>
+        <ul id="guide-summary"></ul>
+        <p id="guide-consent"></p>
+      </details>
     </div>
     <dialog id="sheet" aria-labelledby="sheet-title">
       <div id="grip"><h2 id="sheet-title"></h2></div>
       <form id="rule-form" hidden novalidate>
         <div class="rule-actions" id="presets"></div>
         <div id="limits">
-          <label id="per-request">Per request (€)<input id="maximum" type="number" inputmode="decimal" min="0.01" max="100" step="0.01" required aria-describedby="rule-help rule-error"></label>
+          <label id="per-request">Per request (€)<input id="maximum" type="number" inputmode="decimal" min="0.01" step="0.01" required aria-describedby="rule-help rule-error"></label>
           <label><span id="daily-label">Per day (€)</span><input id="daily" type="number" required aria-describedby="rule-help rule-error"></label>
         </div>
         <small id="rule-help"></small>
