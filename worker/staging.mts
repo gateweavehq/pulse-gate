@@ -51,10 +51,10 @@ type Credential = { id: string; userHandle: string; publicKey: string; counter: 
 interface Proposal {
   require_presence: number;
   id: string; tool: string; args_json: string; action_hash: string; summary: string;
-  status: string; expires_at: number; reason: string | null; agentName: string | null; receiptExpiresAt?: number;
+  status: string; expires_at: number; reason: string | null; agentName: string | null; agentId: string | null; receiptExpiresAt?: number;
 }
 
-const proposalColumns = `require_presence, id, tool, args_json, action_hash, summary, expires_at, reason,
+const proposalColumns = `require_presence, id, tool, args_json, action_hash, summary, expires_at, reason, agent_id AS agentId,
   (SELECT a.name FROM staging_agents a WHERE a.id = staging_proposals.agent_id) AS agentName`;
 
 function presentation(p: Proposal) {
@@ -423,7 +423,7 @@ async function history(db: Env["DB"], session: Session, url: URL) {
   // Page before joining. The id breaks ties when decisions share a millisecond.
   const { results } = await db
     .prepare(`WITH page AS (
-    SELECT ${proposalColumns}, agent_id AS agentId, decided_by, created_at AS createdAt, challenge_id,
+    SELECT ${proposalColumns}, decided_by, created_at AS createdAt, challenge_id,
       CASE WHEN status = 'pending' THEN 'expired' ELSE status END AS status,
       coalesce(decided_at, CASE WHEN status IN ('expired','pending') THEN expires_at ELSE created_at END) AS decidedAt
     FROM staging_proposals WHERE (status <> 'pending' OR expires_at <= ?)
@@ -755,7 +755,9 @@ const handler = {
           if (!view) return unavailable();
           return json({ status: p.status, expiresAt: p.expires_at, ...view, ...await paymentReview(db, p, session?.id),
             ...await waitingFor(db, p, session?.id), tool: p.tool, args: JSON.parse(p.args_json),
-            ...(p.status === "approved" && { receiptExpiresAt: p.receiptExpiresAt }) });
+            ...(p.status === "approved" && { receiptExpiresAt: p.receiptExpiresAt }),
+            // The agent id goes only to a signed-in approver, not to callers without a session.
+            ...(session && { agentId: p.agentId }) });
         }
         case "/api/pending": {
           if (!session) return json({ error: "unauthorized" }, 401);
@@ -763,7 +765,7 @@ const handler = {
             WHERE status = 'pending' AND expires_at > ? ORDER BY created_at DESC, rowid DESC LIMIT 20`).bind(Date.now()).all<Proposal>();
           return json(results.flatMap(p => {
             const view = presentation(p);
-            return view ? [{ id: p.id, title: view.title, summary: p.summary, risk: view.risk, agentName: p.agentName, expiresAt: p.expires_at }] : [];
+            return view ? [{ id: p.id, title: view.title, summary: p.summary, risk: view.risk, agentName: p.agentName, agentId: p.agentId, expiresAt: p.expires_at }] : [];
           }));
         }
         case "/api/pending/latest": {

@@ -1653,7 +1653,12 @@ test("session inbox limits newest unexpired pending requests to twenty", async t
     n === 23 ? 0 : future, n === 22 ? "approved" : "pending");
   const list = await ok(await request("pending", { cookie, key: null }));
   assert.deepEqual(list.map(p => p.id), Array.from({ length: 20 }, (_, i) => String(21 - i)));
-  assert.deepEqual(list[0], { id: "21", title: "Send a payment", risk: "high", agentName: null, expiresAt: future, summary });
+  assert.deepEqual(list[0], { id: "21", title: "Send a payment", risk: "high", agentName: null, agentId: null, expiresAt: future, summary });
+  sql.prepare("UPDATE staging_proposals SET agent_id = ? WHERE id = ?").run("agent-test-01", "21");
+  assert.equal((await ok(await request("pending", { cookie, key: null })))[0].agentId, "agent-test-01");
+  // A signed-in approver sees which agent asked; a caller without a session does not.
+  assert.equal((await ok(await request("proposal", { cookie, key: null, body: { id: "21" } }))).agentId, "agent-test-01");
+  assert.equal("agentId" in await ok(await request("proposal", { body: { id: "21" } })), false);
 });
 
 for (const mode of ["success", "live key", "402", "exception"]) {
