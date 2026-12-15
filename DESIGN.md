@@ -249,4 +249,27 @@ confirmation. No live keys, test cards only, amount bound in action hash.
 
 ## Optional browser live check
 
-With the staging Container binding, an approver session can request the same nonce-derived plan as the companion. A browser cannot see SDK feedback while recording, so the Worker draws paired delays with a nine-second budget and reserves 1.2 seconds for the first movement and two seconds for the return per step. D1 binds the fixed video timeline to the proposal, digest and account. The Worker spends the nonce before forwarding a bounded clip to a single-session SmartSpectra process. The container replays timestamped samples through the companion step detectors, checks attention, face coverage and a live signal, then destroys the SDK session. A still-current pass enters the existing hashed presence and passkey transaction as `smartspectra-server`. The browser supplies no verdict. Uploaded footage can still be fabricated.
+After consent, the camera opens a mirrored preview with an oval. Start requests
+a nonce and begins recording. The Worker uses the first 32 random UUID bits
+to choose one left or right turn. Separate bits vary the first tone from
+5.75 to 6.25 seconds, including the three-second countdown. The arrow points
+to the viewer's own side. Speech starts the turn instruction 800 ms before
+the tone so the direction is audible near it. The return tone follows 2.5
+seconds later. Recording continues for four more seconds.
+
+D1 binds this timeline to the proposal, digest and account. The Worker spends
+the nonce before forwarding a bounded clip to a single-session SmartSpectra
+process. The container replays the tones at their scheduled times using the
+last visible position. The turn must start within 1.5 seconds of the first
+tone and the face must return within two seconds of the second. At least
+60% of frames outside that entire interval must show a face. The detector
+still needs evidence of motion in the requested direction and back. It
+requires a live presence signal from a stable pulse or breathing sample.
+It does not assess blinks.
+
+The Worker logs the verdict reason, rounded coverage, frame count and device
+class. A current pass enters the hashed presence and passkey transaction as
+`smartspectra-server`. Receipts carry the one turn or all three step names
+for an older accepted result. A single turn offers less replay resistance
+than three steps. The browser knows the timeline and can fabricate footage.
+The replay estimates above apply only to the companion.

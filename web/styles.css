@@ -1301,9 +1301,37 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   margin-block: 12px;
   white-space: normal;
 }
+.approve-app #live-frame {
+  position: relative;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: 100%;
+}
+.approve-app #live-oval {
+  position: absolute;
+  inset: 9% 23%;
+  border: 3px solid white;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px black;
+}
+.approve-app #live-arrow {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.approve-app #live-arrow svg {
+  width: 55%;
+  height: auto;
+  fill: white;
+  stroke: black;
+  stroke-width: 5;
+}
+.approve-app #live-arrow.right { transform: scaleX(-1); }
 .approve-app #live-preview {
-  width: 100%;
-  max-height: 35dvh;
+  display: block;
+  max-width: 100%;
+  max-height: 42dvh;
   transform: scaleX(-1);
   border-radius: 12px;
 }

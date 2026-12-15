@@ -1,50 +1,35 @@
-import { ClosureTracker, EyeStep, eyeRatios, faceHeight, TurnStep } from "./steps.mjs";
+import { TurnStep } from "./steps.mjs";
 
-export function failure(reason) {
-  return { pass: false, reason, steps: [], liveSignal: false, faceCoverage: 0 };
+export function failure(reason, frames = 0, faceCoverage = 0) {
+  return { pass: false, reason, steps: [], liveSignal: false, faceCoverage, frames };
 }
 
-// Replay the recorder's two fixed tones. Gate the companion's play callback
-// until a tone has actually sounded, then use its exact video time, even
-// when the following mesh arrives a few frames late.
-function detect(action, cue, samples, next) {
-  const eyes = action === "close-eyes";
-  const step = eyes ? new EyeStep() : new TurnStep(action, 0, {}, cue.start, next && next !== "close-eyes", 0);
-  if (eyes) {
-    for (const s of samples) {
-      if (s.ms >= cue.start) break;
-      const pair = eyeRatios(s);
-      if (pair) step.calibrate(pair, faceHeight(s));
-    }
-    step.begin(0, 0);
-  }
+// The tones belong to the video timeline. Use the last known position at
+// each tone so the first frame after a gap can already show motion.
+function detect(action, cue, samples) {
+  const step = new TurnStep(action, 0, {}, cue.start, false, 0);
   const tones = [cue.first, cue.second];
-  const play = () => tones.shift();
+  let previous;
   for (const s of samples) {
     if (s.ms < cue.start) continue;
     if (s.ms > cue.end) break;
-    const due = s.ms >= tones[0];
-    if (due && s.ms - tones[0] > 150) break;
-    if (eyes) {
-      const pair = eyeRatios(s);
-      if (!pair) {
-        step.gap();
-        continue;
-      }
-      step.observe(pair, s.ms, faceHeight(s), due, play);
-      if (step.failure) break;
-      if (step.reopened) return step.reactionMs;
-    } else {
-      const state = step.observe(s, s.ms, due, play);
-      if (state === "done") return step.reactionMs;
-      if (state && !["cue", "hold", "return"].includes(state)) break;
+    if (s.ms >= tones[0]) {
+      const tone = tones.shift();
+      const limit = tone === cue.first ? 1500 : 2000;
+      if (!previous || s.ms - tone > limit) break;
+      const state = step.observe(previous, tone, true);
+      if (state !== (tone === cue.first ? "cue" : "return")) break;
     }
+    const state = step.observe(s, s.ms, false);
+    if (step.reactionMs > 1500) break;
+    if (state === "done") return step.reactionMs;
+    if (state && state !== "hold") break;
+    previous = s;
   }
 }
 
 export function collector({ plan, cues, duration }, origin) {
   const faces = new Map();
-  const blinks = new Map();
   let liveSignal = false;
   const valid = (r) => Number.isFinite(r.value) && r.value > 0;
   const frame = (t) => Math.round(((Number(t) - origin) * 30) / 1e6);
@@ -59,35 +44,31 @@ export function collector({ plan, cues, duration }, origin) {
           faces.set(i, { landmarks, frameWidth: 640, frameHeight: 480, ms: (i * 1000) / 30 });
         }
       }
-      for (const b of m.face?.blinking ?? []) blinks.set(frame(b.timestamp), b.detected);
     },
     result(frames) {
-      if ((frames * 1000) / 30 < duration - 500) return failure("too_short");
+      const [cue] = cues;
+      const [action] = plan;
       const samples = [];
-      const closure = new ClosureTracker();
-      const eye = cues[plan.indexOf("close-eyes")];
+      let outside = 0, visible = 0;
       for (let i = 0; i < frames; i++) {
-        if (faces.has(i)) samples.push(faces.get(i));
+        const sample = faces.get(i);
+        if (sample) samples.push(sample);
         const ms = (i * 1000) / 30;
-        const timestamp = origin + Math.round(ms * 1000);
-        if (eye && ms >= eye.start && ms <= eye.end) closure.excludeThrough(timestamp);
-        else if (blinks.has(i)) closure.observe({ timestamp, detected: blinks.get(i) });
+        if (ms >= cue.first && ms < cue.end) continue;
+        outside++;
+        if (sample) visible++;
       }
-      const faceCoverage = samples.length / frames;
-      const steps = plan.map((action, i) => {
-        const reactionMs = detect(action, cues[i], samples, plan[i + 1]) ?? null;
-        return { action, detected: reactionMs !== null, reactionMs };
-      });
-      const missed = steps.find((s) => !s.detected);
-      const reason =
-        faceCoverage < 0.8
-          ? "no_face"
-          : missed
-            ? "step_missed:" + missed.action
-            : !liveSignal || closure.low((frames * 1000) / 30)
-              ? "no_live_signal"
-              : null;
-      return { pass: reason === null, reason, steps, liveSignal, faceCoverage };
+      const faceCoverage = outside ? visible / outside : 0;
+      if ((frames * 1000) / 30 < duration - 500) return failure("too_short", frames, faceCoverage);
+      if (plan.length !== 1 || !["turn-left", "turn-right"].includes(action)) {
+        return failure("processing_error", frames, faceCoverage);
+      }
+      const reactionMs = detect(action, cue, samples) ?? null;
+      const steps = [{ action, detected: reactionMs !== null, reactionMs }];
+      const reason = faceCoverage < 0.6 ? "no_face"
+        : reactionMs === null ? "step_missed:" + action
+        : !liveSignal ? "no_live_signal" : null;
+      return { pass: reason === null, reason, steps, liveSignal, faceCoverage, frames };
     },
   };
 }

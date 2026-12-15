@@ -295,14 +295,20 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
       return unavailable(response.headers.has("X-Live-Timeout"));
     }
     if (!response.ok) return fail(503);
-    const result = await response.json<{ pass: boolean; reason: string }>();
+    const result = await response.json<{ pass: boolean; reason: string; faceCoverage: number; frames: number }>();
+    const reasons = ["no_face", "too_short", "processing_error", "no_live_signal",
+      "step_missed:turn-left", "step_missed:turn-right", "step_missed:close-eyes"];
+    const reason = result.pass === true ? "pass" : reasons.includes(result.reason) ? result.reason : "processing_error";
+    const agent = request.headers.get("user-agent") ?? "";
+    const ua = /iPhone|iPad|iPod|Macintosh.*Mobile/i.test(agent) ? "ios" : /Android/i.test(agent) ? "android" : "desktop";
+    const coverage = Number.isFinite(result.faceCoverage) ? Math.min(1, Math.max(0, result.faceCoverage)) : 0;
+    const frames = Number.isInteger(result.frames) && result.frames >= 0 && result.frames <= 690 ? result.frames : 0;
+    console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua}`);
     if (result.pass === true) {
       if (!await acceptBrowser(env.DB, owner, nonce, claim.schedule)) return fail(409);
       return json({ pass: true, reason: null });
     }
-    const reasons = ["no_face", "too_short", "processing_error", "no_live_signal",
-      "step_missed:turn-left", "step_missed:turn-right", "step_missed:close-eyes"];
-    return json({ pass: false, reason: reasons.includes(result.reason) ? result.reason : "processing_error" });
+    return json({ pass: false, reason });
   } catch (error) {
     if (signal?.aborted || (error instanceof Error && error.name === "TimeoutError")) {
       return unavailable(true);

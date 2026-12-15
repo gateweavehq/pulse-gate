@@ -2333,6 +2333,23 @@ test("Settings renders device labels literally, signs out other browsers and pro
   assert.ok(find("No linked companions"));
 });
 
+test("browser cues guard and prime speech, show the arrow and give specific retry advice", () => {
+  const js = readFileSync("staging/assets/app.js", "utf8");
+  assert.match(js, /if \(!window\.speechSynthesis \|\| !window\.SpeechSynthesisUtterance\) return/);
+  assert.match(js, /window\.speechSynthesis\.speak\(cue\)/);
+  assert.match(js, /byId\("live-start"\).onclick = startLive/);
+  assert.match(js, /async function startLive\(\) \{[^]*?speakLive\("Ready", 0\);/);
+  assert.match(js, /byId\("live-arrow"\)[^]*?arrow.hidden = false/);
+  for (const text of ["Look at the camera", "Turn your head to the left", "Turn your head to the right",
+    "Now look back at the camera", "Hold still"]) assert.ok(js.includes(text));
+  for (const [reason, message] of [
+    ["no_face", "We lost your face. Hold the phone at arm's length with your face in the oval."],
+    ["step_missed:", "We didn't see the head turn. Turn your head when you hear the voice, then look back."],
+    ["no_live_signal", "We couldn't read a live signal. Face a window or a lamp and hold still before and after the turn."],
+    ["too_short", "The video was too short. Keep this page open during the check."],
+  ]) assert.ok(js.split("\n").some(line => line.includes(reason) && line.includes(message)));
+});
+
 test("browser camera is hidden on 404, waits for consent, follows server tones, stops before upload and retries", async () => {
   const { context, node } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
   const dialog = node("live-dialog");
@@ -2342,9 +2359,8 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
   let cameras = 0, stops = 0, starts = 0, pass = false;
   const timers = new Map(), tones = [], uploads = [];
   let firstUpload;
-  const cues = [3000, 8100, 13900].map(start => ({
-    start, first: start + 1081, second: start + 3124, end: start + 5000, instruction: "Turn left at the tone",
-  }));
+  const cues = [{ start: 3000, first: 6000, second: 8500, end: 10500 }];
+  const spoken = [];
   Object.assign(context, {
     AbortController, Blob,
     setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
@@ -2376,7 +2392,7 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
   context.fetch = async (url, init) => {
     if (init.method === "HEAD") return new Response(null, { status: 204 });
     if (url === "/api/live/start") return Response.json({
-      plan: Array(3).fill("turn-left"), nonce: "nonce" + ++starts, cues, duration: 20000,
+      plan: [starts ? "turn-right" : "turn-left"], nonce: "nonce" + ++starts, cues, duration: 12500,
     });
     if (url.startsWith("/api/live/submit")) {
       uploads.push([url, init.body.type, stops]);
@@ -2401,19 +2417,41 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
   assert.equal(cameras, 0);
   node("live-option").onclick();
   for (let i = 1; i <= 2; i++) {
+    if (i === 2) {
+      context.window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+      context.window.speechSynthesis = { speak: cue => spoken.push(cue), cancel() {} };
+    }
     const done = node("live-start").onclick();
+    if (i === 2) assert.equal(spoken.shift().volume, 0);
     await flush();
     assert.equal(cameras, i);
+    assert.equal(starts, i - 1);
+    assert.equal(node("live-status").textContent, "Center your face in the oval");
+    assert.equal(node("live-record").hidden, false);
+    node("live-record").onclick();
+    await flush();
     assert.deepEqual(tones.splice(0), cues.flatMap(c => [c.first / 1000, c.second / 1000]));
     timers.get(0)();
     assert.match(node("live-status").textContent, /Starting in 3/);
     for (const cue of cues) {
+      timers.get(cue.start)();
+      timers.get(cue.first - 800)();
       timers.get(cue.first)();
-      assert.match(node("live-status").textContent, /Turn left now/);
+      assert.equal(node("live-arrow").hidden, false);
+      assert.equal(node("live-arrow").className, i === 1 ? "" : "right");
+      assert.equal(node("live-status").textContent, "Turn your head to the " + (i === 1 ? "left" : "right"));
       timers.get(cue.second)();
-      assert.match(node("live-status").textContent, /Face forward/);
+      assert.equal(node("live-arrow").hidden, true);
+      assert.match(node("live-status").textContent, /Now look back at the camera/);
+      timers.get(cue.end)();
     }
-    timers.get(20000)();
+    if (i === 2) {
+      assert.deepEqual(spoken.map(cue => cue.text), [
+        "Look at the camera", "Turn your head to the right", "Now look back at the camera", "Hold still",
+      ]);
+      assert.ok(spoken.every(cue => cue.lang === "en-US" && cue.rate === 1));
+    }
+    timers.get(12500)();
     if (i === 2) {
       await flush();
       assert.match(node("live-status").textContent, /Retrying/);
@@ -2422,7 +2460,7 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
     }
     await done;
     assert.deepEqual(uploads.at(-1), ["/api/live/submit?nonce=nonce" + i, "video/mp4", i]);
-    assert.match(node("live-status").textContent, i === 1 ? /face in view/ : /passed/);
+    assert.match(node("live-status").textContent, i === 1 ? /face in the oval/ : /passed/);
     assert.equal(node("live-copy").hidden, i === 2);
   }
   assert.equal(node("live-option").hidden, true);

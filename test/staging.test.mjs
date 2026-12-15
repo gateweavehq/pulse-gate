@@ -2829,6 +2829,56 @@ async function liveAccount(t) {
   return { ...ctx, id, start, submit, enable, calls };
 }
 
+test("browser schedule deterministically issues one turn on either side", async () => {
+  const { browserSchedule } = await import("../dist/worker/presence.mjs");
+  for (const [prefix, side] of [["00000000", "left"], ["7fffffff", "left"], ["80000000", "right"], ["ffffffff", "right"]]) {
+    const nonce = prefix + "-0000-4000-8000-000000000123";
+    const schedule = browserSchedule(nonce);
+    assert.deepEqual(schedule, browserSchedule(nonce));
+    assert.deepEqual(schedule.plan, ["turn-" + side]);
+    assert.equal(schedule.cues.length, 1);
+    const [cue] = schedule.cues;
+    assert.equal(cue.start, 3000);
+    assert.ok(cue.first >= 5750 && cue.first <= 6250);
+    assert.equal(cue.second - cue.first, 2500);
+    assert.equal(schedule.duration - cue.second, 4000);
+    assert.ok(schedule.duration >= 12250 && schedule.duration <= 12750);
+  }
+});
+
+test("browser verdict log has only a safe reason, rounded coverage, frame count and device class", async t => {
+  const { start, enable, request, cookie } = await liveAccount(t);
+  const log = t.mock.method(console, "log", () => {});
+  for (const [userAgent, ua, reason, expected] of [
+    ["iPhone OS 18", "ios", null, "pass"],
+    ["Android 16", "android", "step_missed:turn-right", "step_missed:turn-right"],
+    ["Other 123", "desktop", "id=123 nonce=secret", "processing_error"],
+  ]) {
+    enable(false, () => Response.json({ pass: !reason, reason, faceCoverage: 0.863, frames: 375, pulse: 79 }));
+    const { nonce } = await ok(await start());
+    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", userAgent }));
+    assert.deepEqual(log.mock.calls.at(-1).arguments, [
+      `live_check verdict reason=${expected} coverage=0.9 frames=375 ua=${ua}`,
+    ]);
+  }
+  assert.equal(log.mock.callCount(), 3);
+});
+
+test("browser legacy three-step server row still binds its receipt claim", async t => {
+  const { sql, start, submit, enable, env } = await liveAccount(t);
+  enable();
+  const { nonce } = await ok(await start());
+  await ok(await submit(nonce));
+  const row = sql.prepare("SELECT * FROM current_presence").get();
+  const challenge = ["turn-right", "close-eyes", "turn-left"];
+  const result = canonicalJSON({ ...JSON.parse(row.result_json), challenge: challenge.map(action => ({ action })) });
+  sql.prepare("UPDATE staging_presence SET result_json = ?, result_hash = ? WHERE id = ?")
+    .run(result, createHash("sha256").update(result).digest("base64url"), nonce);
+  const { acceptedPresence } = await import("../dist/worker/presence.mjs");
+  const accepted = await acceptedPresence(env.DB, row.proposal_id, row.action_hash, row.approver_id, "challenge");
+  assert.deepEqual(accepted.claim, { method: "smartspectra-server", challenge, verifiedAt: row.used_at });
+});
+
 test("browser live routes stay off and reject bearer-only starts", async t => {
   const { request, start, submit, enable, id } = await liveAccount(t);
   assert.equal((await start()).status, 404);
@@ -2841,12 +2891,13 @@ test("browser live routes stay off and reject bearer-only starts", async t => {
 test("browser live plan, single-use claim, minimized pass and real passkey receipt without companion", async t => {
   const { sql, request, agent, id, cookie, start, submit, enable, calls } = await liveAccount(t);
   enable();
-  const { issuedPlan } = await import("../dist/worker/presence.mjs");
+  const { browserPlan } = await import("../dist/worker/presence.mjs");
   const { nonce, plan, cues, duration, expiresAt } = await ok(await start(true));
-  assert.deepEqual(plan, issuedPlan(nonce, true));
+  assert.deepEqual(plan, browserPlan(nonce));
+  assert.equal(plan.length, 1);
   assert.equal(expiresAt - sql.prepare("SELECT created_at FROM staging_presence").get().created_at, 120000);
   assert.equal(cues[0].start, 3000);
-  assert.ok(duration >= 20000 && duration <= 22000);
+  assert.ok(duration >= 12250 && duration <= 12750);
   assert.deepEqual(await ok(await submit(nonce)), { pass: true, reason: null });
   assert.equal((await submit(nonce)).status, 409);
   assert.deepEqual(calls, [{ url: "http://live/analyze", schedule: { plan, cues, duration }, bytes: "PRIVATE-CLIP" }]);

@@ -425,7 +425,14 @@ function stopCapture(attempt) {
   if (attempt.recorder?.state === "recording") attempt.recorder.stop();
   attempt.stream?.getTracks().forEach(track => track.stop());
   attempt.stream = null;
-  if (liveAttempt === attempt) byId("live-preview").srcObject = null;
+  if (liveAttempt === attempt) {
+    byId("live-preview").srcObject = null;
+    byId("live-frame").hidden = true;
+    byId("live-record").hidden = true;
+    byId("live-record").onclick = null;
+    byId("live-arrow").hidden = true;
+    try { window.speechSynthesis?.cancel(); } catch {}
+  }
   if (attempt.audio) void attempt.audio.close();
   attempt.audio = null;
 }
@@ -442,12 +449,25 @@ function closeLive() {
 
 function showLiveConsent() {
   byId("live-copy").hidden = false;
-  byId("live-preview").hidden = true;
+  byId("live-frame").hidden = true;
   byId("live-status").textContent = "";
   byId("live-start").hidden = false;
   byId("live-dismiss").textContent = "Not now";
   byId("live-dialog").showModal();
   byId("live-heading").focus();
+}
+
+function speakLive(text, volume = 1) {
+  try {
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
+    const cue = new window.SpeechSynthesisUtterance(text);
+    cue.lang = "en-US";
+    cue.rate = 1;
+    cue.volume = volume;
+    window.speechSynthesis.speak(cue);
+  } catch {
+    // The arrow and tones work without speech.
+  }
 }
 
 function recordLive(attempt, schedule, mimeType) {
@@ -463,30 +483,45 @@ function recordLive(attempt, schedule, mimeType) {
     recorder.start();
     const clock = attempt.audio.currentTime;
     const at = (ms, fn) => attempt.timers.push(setTimeout(fn, ms));
-    const say = (ms, text) => at(ms, () => { status.textContent = text; });
-    for (let n = 3; n; n--) say((3 - n) * 1000, "Face the camera. Starting in " + n);
-    cues.forEach(({ start, first, second, end, instruction }, i) => {
-      const eyes = plan[i] === "close-eyes";
-      say(start, (i + 1) + " of 3. " + instruction);
-      say(first, eyes ? "Close your eyes now." : (plan[i] === "turn-left" ? "Turn left" : "Turn right") + " now. Hold until the next tone.");
-      say(second, eyes ? "Open your eyes now." : "Face forward now.");
-      if (i === 2 && end < duration - 800) say(end, "Stay still while recording finishes.");
-      for (const ms of [first, second]) {
-        const tone = attempt.audio.createOscillator();
-        const volume = attempt.audio.createGain();
-        volume.gain.value = 0.15;
-        tone.connect(volume);
-        volume.connect(attempt.audio.destination);
-        tone.start(clock + ms / 1000);
-        tone.stop(clock + ms / 1000 + 0.14);
-      }
+    const arrow = byId("live-arrow");
+    const { start, first, second, end } = cues[0];
+    const left = plan[0] === "turn-left";
+    const turn = left ? "Turn your head to the left" : "Turn your head to the right";
+    const announce = text => {
+      status.textContent = text;
+      speakLive(text);
+    };
+    for (let n = 3; n; n--) at((3 - n) * 1000, () => { status.textContent = "Face the camera. Starting in " + n; });
+    at(start, () => announce("Look at the camera"));
+    // Start the sentence early so the direction is audible near the tone.
+    at(first - 800, () => speakLive(turn));
+    at(first, () => {
+      status.textContent = turn;
+      // Only the video is mirrored. Screen left is the viewer's own left.
+      arrow.className = left ? "" : "right";
+      arrow.hidden = false;
     });
+    at(second, () => {
+      arrow.hidden = true;
+      announce("Now look back at the camera");
+    });
+    at(end, () => announce("Hold still"));
+    for (const ms of [first, second]) {
+      const tone = attempt.audio.createOscillator();
+      const volume = attempt.audio.createGain();
+      volume.gain.value = 0.15;
+      tone.connect(volume);
+      volume.connect(attempt.audio.destination);
+      tone.start(clock + ms / 1000);
+      tone.stop(clock + ms / 1000 + 0.14);
+    }
     at(duration, () => stopCapture(attempt));
   });
 }
 
 async function startLive() {
   if (liveAttempt) return;
+  speakLive("Ready", 0);
   const attempt = { timers: [], abort: new AbortController() };
   liveAttempt = attempt;
   const { signal } = attempt.abort;
@@ -510,9 +545,26 @@ async function startLive() {
       audio: false, video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
     });
     signal.throwIfAborted();
-    video.hidden = false;
+    byId("live-frame").hidden = false;
     video.srcObject = attempt.stream;
     await video.play();
+    signal.throwIfAborted();
+    status.textContent = "Center your face in the oval";
+    byId("live-oval").hidden = false;
+    const record = byId("live-record");
+    record.hidden = false;
+    record.focus();
+    await new Promise(resolve => {
+      record.onclick = resolve;
+      signal.addEventListener("abort", resolve, { once: true });
+    });
+    signal.throwIfAborted();
+    record.hidden = true;
+    byId("live-oval").hidden = true;
+    status.textContent = "Getting ready…";
+    status.focus();
+    await attempt.audio.resume();
+    signal.throwIfAborted();
     message = "Could not start the check. Try again in two minutes.";
     const start = await fetch("/api/live/start", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }), signal,
@@ -524,7 +576,6 @@ async function startLive() {
     const clip = await recordLive(attempt, schedule, mime);
     stopCapture(attempt);
     signal.throwIfAborted();
-    video.hidden = true;
     status.textContent = "Uploading and checking your video…";
     message = "The check could not finish. Try again.";
     const upload = () => fetch("/api/live/submit?nonce=" + encodeURIComponent(schedule.nonce), {
@@ -544,9 +595,9 @@ async function startLive() {
       message = "Live check passed. Use your passkey to approve.";
       await pollReview();
     } else if (response.status === 429) message = "Too many checks. Wait two minutes before trying again.";
-    else if (result.reason === "no_face") message = "Keep your face in view for the whole check.";
-    else if (result.reason === "no_live_signal") message = "No live signal found. Try brighter, even light.";
-    else if (result.reason?.startsWith("step_missed:")) message = "A step was missed. Follow both tones for each step.";
+    else if (result.reason === "no_face") message = "We lost your face. Hold the phone at arm's length with your face in the oval.";
+    else if (result.reason === "no_live_signal") message = "We couldn't read a live signal. Face a window or a lamp and hold still before and after the turn.";
+    else if (result.reason?.startsWith("step_missed:")) message = "We didn't see the head turn. Turn your head when you hear the voice, then look back.";
     else if (result.reason === "too_short") message = "The video was too short. Keep this page open during the check.";
   } catch {
     // Only display local copy, never camera or server error details.
@@ -554,7 +605,6 @@ async function startLive() {
     stopCapture(attempt);
     if (liveAttempt === attempt) {
       liveAttempt = null;
-      video.hidden = true;
       status.textContent = message;
       byId("live-copy").hidden = passed;
       byId("live-start").hidden = passed;

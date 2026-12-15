@@ -80,7 +80,6 @@ async function analyze(schedule, frames, sdkModule, drain, job) {
       MetricType.PULSE_RATE,
       MetricType.BREATHING_RATE,
       MetricType.FACE_LANDMARKS,
-      MetricType.BLINKING,
     ],
   });
   job.sdk = sdk;
@@ -116,7 +115,7 @@ async function analyze(schedule, frames, sdkModule, drain, job) {
   await wait(drain, undefined, { signal });
   await sdk.stopAsync();
   signal.throwIfAborted();
-  return failed ? failure("processing_error") : samples.result(count);
+  return failed ? failure("processing_error", count) : samples.result(count);
 }
 
 function prepareClips(directory) {

@@ -7,35 +7,24 @@ import { test } from "node:test";
 import { decode, liveServer } from "../live/server.mjs";
 
 const schedule = {
-  plan: ["turn-left", "close-eyes", "turn-right"],
-  cues: [3000, 8400, 13800].map((start) => ({ start, first: start + 1000, second: start + 3400, end: start + 5400 })),
-  duration: 20000,
+  plan: ["turn-left"],
+  cues: [{ start: 3000, first: 6000, second: 8500, end: 10500 }],
+  duration: 12500,
 };
 
-function mesh(i, early) {
-  const x = i >= (early ? 121 : 132) && i < 204 ? 380 : i >= 456 && i < 528 ? 260 : 320;
-  const points = Array.from({ length: 388 }, () => ({ x, y: 240 }));
-  const h = i >= 294 && i < 366 ? 1 : 6;
-  for (const [a, b, c, d, e, f] of [
-    [33, 160, 158, 133, 153, 144],
-    [362, 385, 387, 263, 373, 380],
-  ]) {
-    const left = a === 33 ? x - 80 : x + 40;
-    points[a] = { x: left, y: 200 };
-    points[b] = { x: left + 10, y: 200 - h };
-    points[c] = { x: left + 30, y: 200 - h };
-    points[d] = { x: left + 40, y: 200 };
-    points[e] = { x: left + 30, y: 200 + h };
-    points[f] = { x: left + 10, y: 200 + h };
-  }
-  points[152] = { x, y: 350 };
-  return points;
+function landmarksFor(i, timestamp, mode) {
+  // 240 frames outside the turn and return window at 30 fps.
+  const missing = { boundary: 96, no_face: 120, gap: 24 }[mode] ?? 0;
+  if (i < missing || (mode === "gap" && i >= 217 && i < 267)) return [];
+  if (typeof mode === "number" && i >= 180 && i < 216) return [];
+  const onset = typeof mode === "number" ? mode : mode === "early" ? 33 : 400;
+  const turned = i >= 180 + onset * 30 / 1000 && i < 267;
+  const x = turned ? 380 : 320;
+  return [{ timestamp, value: [{ x, y: 240 }] }];
 }
 
 async function setup(t, mode, options = {}) {
   const plan = structuredClone(schedule);
-  // Drop samples up to 4100 ms and place the tone 149 or 151 ms before that frame.
-  if (typeof mode === "number") plan.cues[0].first = 4100 - mode;
   let decoderSignal;
   let file,
     destroyed = 0;
@@ -56,14 +45,11 @@ async function setup(t, mode, options = {}) {
       start() {}
       sendFrame(i, width, height, stride, format, timestamp) {
         if (mode === "processing_error") this.emit("error", 5, "private diagnostics");
-        const landmarks =
-          (typeof mode === "number" && i >= 119 && i < 123) || (mode === "no_face" && i <= 120) || (mode === "boundary" && i < 120)
-            ? []
-            : [{ timestamp, value: mesh(i, mode === "early") }];
+        const landmarks = landmarksFor(i, timestamp, mode);
         this.emit("metrics", {
           cardio: { pulseRate: [{ value: 77, stable: !["no_live_signal", "breathing"].includes(mode) }] },
           breathing: { rate: mode === "breathing" ? [{ value: 16 }] : [] },
-          face: { landmarks, blinking: [{ timestamp, detected: (i >= 294 && i < 366) || (mode === "closure" && i < 60) }] },
+          face: { landmarks, blinking: [{ timestamp, detected: mode === "glasses" }] },
         });
         return true;
       }
@@ -89,7 +75,7 @@ async function setup(t, mode, options = {}) {
     if (mode === "stop" || mode === "destroy") return;
     entered.resolve();
     if (mode === "busy" || mode === "decode") await unblock.promise;
-    for (let i = 0; i < (mode === "too_short" ? 210 : 600); i++) yield i;
+    for (let i = 0; i < (mode === "too_short" ? 210 : 375); i++) yield i;
   }
   if (process.platform === "linux" && !options.clipDir) {
     options.clipDir = mkdtempSync("/dev/shm/live-test-");
@@ -134,14 +120,14 @@ for (const mode of [
     const pass = ["pass", "boundary", "breathing"].includes(mode);
     assert.equal(result.reason, pass ? null : mode === "early" ? "step_missed:turn-left" : mode);
     assert.equal(result.pass, pass);
-    assert.deepEqual(Object.keys(result).sort(), ["faceCoverage", "liveSignal", "pass", "reason", "steps"]);
+    assert.deepEqual(Object.keys(result).sort(), ["faceCoverage", "frames", "liveSignal", "pass", "reason", "steps"]);
     for (const step of result.steps) assert.deepEqual(Object.keys(step).sort(), ["action", "detected", "reactionMs"]);
     if (pass)
       assert.deepEqual(
         result.steps.map((s) => s.reactionMs),
-        [400, 400, 400],
+        [400],
       );
-    if (mode === "boundary") assert.equal(result.faceCoverage, 0.8);
+    if (mode === "boundary") assert.equal(result.faceCoverage, 0.6);
     if (mp4) {
       assert.match(ctx.file(), /^\/dev\/shm\//);
       assert.ok(!existsSync(ctx.file()));
@@ -170,20 +156,26 @@ test("container returns busy during another analysis", async (t) => {
   assert.equal((await first).status, 200);
 });
 
-test("container sustained closure outside the eye step fails despite valid steps and pulse", async t => {
-  const ctx = await setup(t, "closure");
-  const result = await (await ctx.post()).json();
-  assert.ok(result.liveSignal && result.steps.every(step => step.detected));
-  assert.equal(result.pass, false);
-  assert.equal(result.reason, "no_live_signal");
+test("browser turn needs no eye landmarks or blink evidence with glasses", async t => {
+  const ctx = await setup(t, "glasses");
+  assert.equal((await (await ctx.post()).json()).pass, true);
 });
 
-for (const lag of [149, 150, 151]) {
-  test("container tone window at " + lag + " ms", async t => {
+test("browser ignores lost landmarks during the hold and return", async t => {
+  const ctx = await setup(t, "gap");
+  const result = await (await ctx.post()).json();
+  assert.equal(result.faceCoverage, 0.9);
+  assert.equal(result.frames, 375);
+  assert.equal(result.pass, true);
+});
+
+for (const lag of [1200, 1500, 2000]) {
+  test("browser turn onset at " + lag + " ms with dropped frames", async t => {
     const ctx = await setup(t, lag);
     const result = await (await ctx.post()).json();
-    assert.equal(result.pass, lag <= 150);
-    assert.equal(result.reason, lag <= 150 ? null : "step_missed:turn-left");
+    assert.equal(result.pass, lag <= 1500);
+    assert.equal(result.reason, lag <= 1500 ? null : "step_missed:turn-left");
+    if (result.pass) assert.equal(result.steps[0].reactionMs, lag);
   });
 }
 

@@ -3,7 +3,7 @@ import { base64url } from "jose";
 import { z } from "zod";
 import { canonicalJSON } from "../shared/action.mjs";
 import type { PolicyDatabase } from "./issuance.js";
-import { COUNTDOWN_MS, planDelays, pickPlan, secondaryMin, secondaryWindow, sideOf, timing } from "../src/presencePlan.js";
+import { COUNTDOWN_MS, pickPlan, secondaryMin, secondaryWindow, sideOf, timing } from "../src/presencePlan.js";
 
 // The first 32 bits of a v4 UUID are random. Reconstruct the issued plan
 // from the stored nonce without trusting a client-supplied plan.
@@ -33,7 +33,11 @@ const storedPass = z.union([
   pass.extend({ plan: z.literal("turns").optional() }),
   z.strictObject({
     method: z.literal("smartspectra-server"), liveSignal: z.literal(true), attention: z.literal("ok"),
-    completedAt: z.number().int(), challenge: z.array(z.strictObject({ action: step.shape.action })).length(3),
+    completedAt: z.number().int(),
+    challenge: z.union([
+      z.tuple([z.strictObject({ action: z.enum(["turn-left", "turn-right"]) })]),
+      z.array(z.strictObject({ action: step.shape.action })).length(3),
+    ]),
   }),
 ]);
 const result = z.discriminatedUnion("attention", [pass, pass.extend({
@@ -129,22 +133,20 @@ export async function acceptedPresence(db: PolicyDatabase, proposal: string, dig
     claim: { method: check.method, challenge: check.challenge.map(step => step.action), verifiedAt: row.used_at } };
 }
 
-// Unlike a companion, the recorder cannot observe when motion finishes.
-// Reserve time for motion between the two tones and for resetting after each pair.
-export function browserSchedule(nonce: string, turnsOnly: boolean) {
-  const plan = issuedPlan(nonce, turnsOnly);
-  const delays = planDelays(plan, undefined, 9000);
-  let cursor = COUNTDOWN_MS;
-  const cues = plan.map((action, i) => {
-    const { primary, secondary } = delays[i];
-    const eyes = action === "close-eyes";
-    const start = cursor;
-    const first = start + (eyes ? secondary : primary);
-    const second = first + 1200 + (eyes ? primary : secondary);
-    cursor = second + 2000;
-    return { start, first, second, end: cursor, instruction: instructions[action] };
-  });
-  return { plan, cues, duration: Math.max(20000, cursor + 300) };
+export function browserPlan(nonce: string) {
+  const draw = Number.parseInt(nonce.slice(0, 8), 16) / 2 ** 32;
+  return [draw < 0.5 ? "turn-left" : "turn-right"] as const;
+}
+
+export function browserSchedule(nonce: string) {
+  const plan = browserPlan(nonce);
+  // Use separate random UUID bits to vary the wait without revealing the side.
+  const jitter = Number.parseInt(nonce.slice(-4), 16) % 501;
+  const start = COUNTDOWN_MS;
+  const first = start + 2750 + jitter;
+  const second = first + 2500;
+  const end = second + 2000;
+  return { plan, cues: [{ start, first, second, end, instruction: instructions[plan[0]] }], duration: second + 4000 };
 }
 
 export async function startBrowser(db: PolicyDatabase, owner: string, body: Record<string, unknown>) {
@@ -152,8 +154,7 @@ export async function startBrowser(db: PolicyDatabase, owner: string, body: Reco
   const now = Date.now();
   await prunePresence(db, now);
   const nonce = crypto.randomUUID();
-  const turnsOnly = body.turnsOnly === true;
-  const schedule = browserSchedule(nonce, turnsOnly);
+  const schedule = browserSchedule(nonce);
   const row = await db.prepare(`INSERT INTO staging_presence
     (id, proposal_id, action_hash, agent_id, approver_id, created_at, expires_at, turns_only, schedule)
     SELECT ?, s.id, s.action_hash, 'browser-live', ?, ?, min(s.expires_at, ?), ?, ?
@@ -161,7 +162,7 @@ export async function startBrowser(db: PolicyDatabase, owner: string, body: Reco
       AND s.expires_at > ? AND (SELECT count(*) FROM staging_presence
         WHERE approver_id = ? AND agent_id = 'browser-live' AND created_at > ?) < 5
     RETURNING expires_at AS expiresAt`)
-    .bind(nonce, owner, now, now + nonceMs, Number(turnsOnly), JSON.stringify(schedule),
+    .bind(nonce, owner, now, now + nonceMs, 1, JSON.stringify(schedule),
       body.id, now, owner, now - nonceMs).first();
   return row && { nonce, ...row, ...schedule };
 }
