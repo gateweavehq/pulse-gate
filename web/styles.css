@@ -339,7 +339,7 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   color: #871b21; background: #ffe5e6; border-left: 4px solid #ac252b; padding: 14px;
 }
 #approve.destructive { background: #aa1e28; color: white; }
-#approve { touch-action: none; user-select: none; -webkit-touch-callout: none; }
+#approve, #approve * { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 @property --progress { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
 @keyframes hold-ring { to { --progress: 356.4deg; } }
 @media (prefers-reduced-motion: no-preference) {
