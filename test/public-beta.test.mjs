@@ -245,7 +245,7 @@ test("public assets, copy, form accessibility, privacy and deployment", () => {
     '<label for="email">Email</label>', 'role="alert"', 'href="/privacy#beta"', 'type="submit">Request a seat</button>',
     "Check your inbox and confirm your email.", 'href="/#request-title"', "Try the example on this site",
     "<h1>PulseGate <span>Founding Beta</span></h1>", "An AI agent asks", "phone or computer",
-    "what runs automatically and what always asks", "You need a seat to join the beta.", "single-use invite link, set up a passkey, then complete a live camera check",
+    "what runs automatically and what always asks", "You need a seat to join the beta.", "Confirm your email within 48 hours.", "Open the invite within 72 hours.", "Set up a passkey.", "Complete a live camera check with the Presage SmartSpectra SDK.", "If the check does not pass, you can try again.", "you need a camera to claim one", "or the place is released",
     "Presage SmartSpectra SDK", "desktop companion on your computer", "QR code with your phone",
     "A confirmed place is not yet a seat: we approve seat holders by hand, in waves, and send each one a single-use invite link.", "If a seat is not approved or not taken up, it goes to the first person on the reserve list.", "live presence signal", "History", "Single-use signed receipts", 'src="/beta.js"',
   ]) assert.ok(html.includes(text), text);
