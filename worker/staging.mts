@@ -436,6 +436,22 @@ async function paymentReview(db: Env["DB"], p: Proposal, owner?: string) {
 
 async function waitingFor(db: Env["DB"], p: Proposal, owner?: string) {
   if (!owner || !p.require_presence || p.status !== "pending") return {};
+  // The signed-in approver may see whether their own check is ready or expired so the
+  // approval page can guide them; another account's presence only reads as waitingFor.
+  const row = await db.prepare(`SELECT r.approver_id = ? AS mine, r.expires_at > ? AS live FROM current_presence r
+    JOIN staging_approvers a ON a.id = r.approver_id AND a.revoked_at IS NULL
+    WHERE r.proposal_id = ? AND r.action_hash = ?
+      AND r.used_at IS NOT NULL AND r.result_hash IS NOT NULL
+    ORDER BY mine DESC, r.used_at DESC, r.id DESC LIMIT 1`)
+    .bind(owner, Date.now(), p.id, p.action_hash).first<{ mine: number; live: number }>();
+  if (!row) return {};
+  if (row.mine) return row.live ? { presenceReady: true } : { presenceExpired: true };
+  return row.live ? { waitingFor: true } : {};
+}
+
+// The approval error body keeps its original shape: another account's live check only.
+async function errorWaitingFor(db: Env["DB"], p: Proposal, owner?: string) {
+  if (!owner || !p.require_presence || p.status !== "pending") return {};
   const row = await db.prepare(`SELECT r.approver_id = ? AS mine FROM current_presence r
     JOIN staging_approvers a ON a.id = r.approver_id AND a.revoked_at IS NULL
     WHERE r.proposal_id = ? AND r.action_hash = ? AND r.expires_at > ?
@@ -795,7 +811,7 @@ const handler = {
             const presence = p.require_presence && session
               ? await acceptedPresence(db, p.id, p.action_hash, session.id, id) : undefined;
             if (presence === "expired") return json({ error: "presence_expired" }, 409);
-            if (p.require_presence && !presence) return json({ error: "presence_required", ...await waitingFor(db, p, session?.id) }, 409);
+            if (p.require_presence && !presence) return json({ error: "presence_required", ...await errorWaitingFor(db, p, session?.id) }, 409);
             if (presence) options.challenge = presence.nonce;
             // A re-check can supersede the result bound to a pending passkey prompt.
             // Retire only that stale prompt before linking its replacement.
