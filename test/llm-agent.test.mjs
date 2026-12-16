@@ -163,6 +163,9 @@ test("ESM OpenAI client emits one chat span per call with usage and private payl
       assert.equal(header.get("sentry-trace"), roots[0].trace_id + "-" + tools[owner[i]].span_id + "-1");
       assert.ok(header.get("baggage").includes(roots[0].trace_id));
     });
+    const conversation = roots[0].attributes["gen_ai.conversation.id"]?.value;
+    assert.match(conversation, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    for (const span of [...chats, ...tools]) assert.equal(span.attributes["gen_ai.conversation.id"]?.value, conversation);
     for (const value of [receipt, recipient, executorKey, "model-key-fixture", "Final response"]) assert.ok(!JSON.stringify(events).includes(value));
   } finally { await Sentry.close(5000); }
 });
