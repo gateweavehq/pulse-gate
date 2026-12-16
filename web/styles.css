@@ -1650,7 +1650,7 @@ details p { margin: 0 0 14px; }
   background: var(--tint);
 }
 .payment-head h2 { font-size: clamp(22px, 2vw, 27px); letter-spacing: -.03em; word-spacing: .035em; max-width: 12em; text-wrap: balance; padding-block: 18px; }
-.payment-head .sim-tag { display: inline-block; margin-top: 16px; padding: 3px 10px; border-radius: 20px; font: 650 12px/1.5 var(--body-font), sans-serif; letter-spacing: .02em; color: var(--accent); background: var(--surface); }
+.payment-head .sim-tag { display: inline-block; margin-top: 16px; padding: 3px 10px; border-radius: 20px; font: 650 12px/1.5 var(--body-font), sans-serif; letter-spacing: .02em; color: var(--brand); background: var(--surface); }
 .payment-head .sim-tag + h2 { padding-top: 6px; }
 .payment-head .milo { width: 32%; height: auto; align-self: end; stroke: #101e17; stroke-width: 2.3; }
 .payment-body { padding: 0 var(--inset) 10px; }
