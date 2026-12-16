@@ -478,8 +478,8 @@ test("ffprobe reads a fragmented MediaRecorder-style MP4 with the restricted MOV
   assert.deepEqual(await probe(bytes, file, new AbortController().signal), { srcW: 320, srcH: 240, rotation: 0 });
 });
 
-test("exposure uses one fixed RGB LUT from the unrounded first second only above 150", async t => {
-  for (const [low, high, adjusted] of [[100, 199, 0], [100, 200, 0], [100, 201, 1], [150, 250, 1]]) {
+test("exposure uses one fixed RGB LUT from the unrounded first second only above 110", async t => {
+  for (const [low, high, adjusted] of [[60, 159, 0], [60, 160, 0], [60, 161, 1], [150, 250, 1]]) {
     const sent = [];
     const ctx = await setup(t, "too_short", {
       async *decoder() {
@@ -500,7 +500,7 @@ test("exposure uses one fixed RGB LUT from the unrounded first second only above
 });
 
 async function retryClip(t, { early = 2, retry = "pass", elapsed = 0, frames = 375,
-  faceSize = "na", framed = "0", width = 320, height = 240, skip = false } = {}) {
+  faceSize = "na", framed = "0", defaultZoom = "na", width = 256, height = 192, skip = false } = {}) {
   let sessions = 0, destroyed = 0, now = 0;
   if (elapsed) t.mock.method(performance, "now", () => now);
   const pixels = [];
@@ -538,7 +538,7 @@ async function retryClip(t, { early = 2, retry = "pass", elapsed = 0, frames = 3
       },
     },
   });
-  const result = await (await ctx.post(undefined, undefined, { "X-Face-Size": faceSize, "X-Framed": framed })).json();
+  const result = await (await ctx.post(undefined, undefined, { "X-Face-Size": faceSize, "X-Framed": framed, "X-Default-Zoom": defaultZoom })).json();
   assert.equal(destroyed, sessions);
   assert.equal(sessions, skip || early >= 3 || elapsed || frames === 690 ? 1 : 2);
   assert.deepEqual(pixels[0], Array(6).fill(178));
@@ -557,7 +557,12 @@ test("fallback skips framed clips with a valid source face size", async t => {
 });
 
 test("fallback halves framed clips with unknown face size", async t => {
-  await retryClip(t, { framed: "1", faceSize: "na" });
+  await retryClip(t, { framed: "1", faceSize: "na", width: 320, height: 240 });
+});
+
+test("fallback skips pass 2 after default zoom only on framed clips", async t => {
+  await retryClip(t, { framed: "1", defaultZoom: "1", skip: true });
+  await retryClip(t, { framed: "0", defaultZoom: "1" });
 });
 
 test("fallback treats unknown framing as unframed", async t => {

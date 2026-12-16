@@ -2406,7 +2406,7 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
       plan: [starts ? "turn-right" : "turn-left"], nonce: "nonce" + ++starts, cues, duration: 16000,
     });
     if (url.startsWith("/api/live/submit")) {
-      assert.deepEqual({ ...init.headers }, { "X-Rec-Mime": "mp4", "X-Framed": "0" });
+      assert.deepEqual({ ...init.headers }, { "X-Guide": "no_wasm", "X-Rec-Mime": "mp4", "X-Framed": "0" });
       uploads.push([url, init.body.type, stops]);
       if (uploads.length === 3) {
         firstUpload = init.body;
@@ -2515,8 +2515,9 @@ test("judgeFraming names one problem at a time at the face count, size and light
   assert.equal(judge(40, 0, 0, 60, 120), "Turn away from bright light behind you");
 });
 
-async function guidedPage({ consent, unavailable = false, capture = "supported", overconstrained = false, stalled = false, brightness = 110, slow = false } = {}) {
+async function guidedPage({ consent, userAgent = "desktop", height = 100, noWasm = false, unavailable = false, capture = "supported", overconstrained = false, stalled = false, brightness = 110, slow = false } = {}) {
   const { context, node } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  context.navigator.userAgent = userAgent;
   const spoken = [], requests = [], timers = new Map();
   let next, now = 0, detections, closed = 0;
   const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -2536,19 +2537,19 @@ async function guidedPage({ consent, unavailable = false, capture = "supported",
   const draws = [], recorders = [];
   let draw;
   Object.assign(node("live-camera"), {
-    play: async () => {}, videoWidth: 100, videoHeight: 100,
+    play: async () => {}, videoWidth: 100, videoHeight: height,
     requestVideoFrameCallback(fn) { draw = fn; return 2; },
     cancelVideoFrameCallback() { draw = null; },
   });
   preview.getContext = () => ({
-    fillRect() {}, clearRect() {}, drawImage(video, ...rect) { draws.push(rect); },
+    fillRect() { preview.padding = this.fillStyle; }, clearRect() {}, drawImage(video, ...rect) { draws.push(rect); },
   });
   if (capture !== "missing") preview.captureStream = test.mock.fn(() => {
     if (capture === "throws") throw Error("capture failed");
     return framed;
   });
   Object.assign(context.window, {
-    WebAssembly, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
+    WebAssembly: noWasm ? undefined : WebAssembly, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
     speechSynthesis: { speak: cue => spoken.push(cue.text), cancel() {} },
   });
   const constraints = [];
@@ -2574,7 +2575,9 @@ async function guidedPage({ consent, unavailable = false, capture = "supported",
     clearTimeout(ms) { timers.delete(ms); },
     async loadFaceDetector() {
       if (slow) await loaded.promise;
-      if (unavailable) throw new Error("offline");
+      if (unavailable) return context.createFaceDetector({
+        async createFromOptions() { throw new Error("offline"); },
+      }, {});
       return {
         detectForVideo() {
           reads++;
@@ -2640,11 +2643,71 @@ async function guidedPage({ consent, unavailable = false, capture = "supported",
     async finish() {
     timers.get(16000)();
     await done;
-    assert.equal(closed, unavailable ? 0 : 1);
+    assert.equal(closed, unavailable || noWasm ? 0 : 1);
     assert.equal(draw, null);
     assert.equal(stop.mock.callCount(), ["supported", "reject", "start rejection"].includes(capture) ? 1 : 0);
   } };
 }
+
+test("face guide retries GPU initialization on CPU with a fresh canvas", async () => {
+  const { context } = await mobilePage();
+  const calls = [];
+  const detector = {};
+  const factory = {
+    async createFromOptions(files, options) {
+      calls.push(options);
+      if (options.baseOptions.delegate === "GPU") throw Error("WebGL");
+      return detector;
+    },
+  };
+  assert.equal(await context.createFaceDetector(factory, {}), detector);
+  assert.deepEqual(calls.map(c => c.baseOptions.delegate), ["GPU", "CPU"]);
+  assert.ok(calls[1].canvas);
+  assert.equal(calls[1].runningMode, "VIDEO");
+});
+
+test("missing guide keeps desktop framing and zooms out phones and portrait tracks", async () => {
+  for (const [userAgent, height, zoom] of [["desktop", 100, false], ["iPhone", 100, true],
+    ["Android", 100, true], ["desktop", 150, true]]) {
+    const { button, preview, draws, requests, finish, flush } = await guidedPage({ unavailable: true, userAgent, height });
+    assert.equal(preview.padding, "#808080");
+    assert.deepEqual(draws.at(-1), zoom ? [0, 0, 100, height, 192, 240 - height * 1.28, 256, height * 2.56]
+      : [0, 12.5, 100, 75, 0, 0, 640, 480]);
+    button.onclick();
+    await flush();
+    await finish();
+    const headers = requests[1].init.headers;
+    assert.equal(headers["X-Default-Zoom"], zoom ? "1" : undefined);
+    assert.equal(headers["X-Face-Size"], zoom ? "na" : undefined);
+    assert.equal(headers["X-Framed"], "1");
+  }
+});
+
+test("phone raw recorder fallback never claims default zoom", async () => {
+  const { button, flush, finish, requests } = await guidedPage({ unavailable: true, userAgent: "iPhone", capture: "start rejection" });
+  button.onclick();
+  await flush();
+  await finish();
+  assert.equal(requests[1].init.headers["X-Framed"], "0");
+  assert.equal(requests[1].init.headers["X-Default-Zoom"], undefined);
+});
+
+test("guide reports missing Wasm and detection errors and holds phone zoom after recovery", async () => {
+  for (const noWasm of [true, false]) {
+    const { tick, button, draws, requests, finish, flush } = await guidedPage({ userAgent: "iPhone", noWasm });
+    await tick(100, null);
+    button.onclick();
+    await flush();
+    await tick(400);
+    await tick(700);
+    await finish();
+    assert.deepEqual(draws.at(-1), [0, 0, 100, 100, 192, 112, 256, 256]);
+    const headers = requests[1].init.headers;
+    assert.equal(headers["X-Guide"], noWasm ? "no_wasm" : "detect_error");
+    assert.equal(headers["X-Face-Size"], "na");
+    assert.equal(headers["X-Default-Zoom"], "1");
+  }
+});
 
 test("face guide waits for good framing and speaks a stable hint only after two seconds", async () => {
   const { node, tick, requests, spoken, button, finish } = await guidedPage();
@@ -2693,7 +2756,7 @@ test("face guide auto-starts at 1.5 seconds and sends the clip, framing flag and
   assert.deepEqual(Object.keys(JSON.parse(requests[0].init.body)), ["id"]);
   const upload = requests[1].init;
   assert.equal(await upload.body.text(), "original clip");
-  assert.deepEqual({ ...upload.headers }, { "X-Client-Face": "0.2", "X-Face-Size": "0.50", "X-Framed": "1", "X-Canvas-Luma": "110", "X-Rec-Mime": "webm" });
+  assert.deepEqual({ ...upload.headers }, { "X-Guide": "ok", "X-Client-Face": "0.2", "X-Face-Size": "0.50", "X-Framed": "1", "X-Canvas-Luma": "110", "X-Rec-Mime": "webm" });
 });
 
 test("face guide falls back to manual Start on detector load failure", async () => {
@@ -2703,7 +2766,7 @@ test("face guide falls back to manual Start on detector load failure", async () 
   button.onclick();
   await flush();
   await finish();
-  assert.deepEqual({ ...requests[1].init.headers }, { "X-Framed": "1", "X-Canvas-Luma": "110", "X-Rec-Mime": "webm" });
+  assert.deepEqual({ ...requests[1].init.headers }, { "X-Guide": "load_failed", "X-Framed": "1", "X-Canvas-Luma": "110", "X-Rec-Mime": "webm" });
 });
 
 test("browser preview has a readiness border and no positioning prompt", () => {
@@ -2833,6 +2896,7 @@ test("recording checks run without preview animation after a slow detector load"
   timers.get(100)();
   await tick(13250);
   await finish();
+  assert.equal(requests[1].init.headers["X-Guide"], "timeout");
   assert.equal(requests[1].init.headers["X-Client-Face"], "0.5");
   assert.equal(requests[1].init.headers["X-Canvas-Luma"], "59");
 });
@@ -2892,6 +2956,14 @@ test("async recorder error keeps retry on raw for this page", async () => {
   assert.equal(requests.at(-1).init.headers["X-Framed"], "0");
 });
 
+test("guide reports detect_error when every recording read throws", async () => {
+  const { tick, finish, requests } = await guidedPage();
+  for (let t = 0; t <= 1500; t += 500) await tick(t);
+  await tick(1750, null);
+  await finish();
+  assert.equal(requests[1].init.headers["X-Guide"], "detect_error");
+});
+
 test("recording checks recover after a failed camera read and count successful misses", async () => {
   const { tick, reads, finish, requests } = await guidedPage();
   for (let t = 0; t <= 1500; t += 500) await tick(t);
@@ -2900,6 +2972,7 @@ test("recording checks recover after a failed camera read and count successful m
   await tick(2000, 0);
   assert.equal(reads(), before + 2);
   await finish();
+  assert.equal(requests[1].init.headers["X-Guide"], "ok");
   assert.equal(requests[1].init.headers["X-Client-Face"], "0.0");
   assert.equal(requests[1].init.headers["X-Face-Size"], undefined);
 });

@@ -115,13 +115,16 @@ export async function* decode(bytes, file, signal) {
 
 // Decide once from the first second, before either pass.
 function exposureTable(mean) {
-  if (!(mean > 150)) return;
+  if (!(mean > 110)) return;
   return Uint8Array.from({ length: 256 }, (_, v) =>
     Math.max(0, Math.min(255, Math.round(1.4 * (v - 127.5) + 76.5))));
 }
 
-function retryScale(header, framed) {
-  if (!/^(0\.[0-9][05]|1\.00)$/.test(header)) return 0.5;
+function retryScale(header, framed, defaultZoom) {
+  if (!/^(0\.[0-9][05]|1\.00)$/.test(header)) {
+    if (framed !== "1") return 0.4;
+    return defaultZoom === "1" ? 0 : 0.5;
+  }
   const faceSize = Number(header);
   // The size describes the source camera. Framed clips already target 14%.
   if (framed === "1" || faceSize <= 0.20) return 0;
@@ -306,7 +309,7 @@ export function liveServer({
         const started = performance.now();
         const first = await analyze(schedule, frames, sdk, drain, job, exposure);
         // Only a complete evaluation below the coverage threshold returns no_face.
-        const scale = retryScale(req.headers["x-face-size"], req.headers["x-framed"]);
+        const scale = retryScale(req.headers["x-face-size"], req.headers["x-framed"], req.headers["x-default-zoom"]);
         if (scale && first.reason === "no_face" && first.perSec.slice(0, 5).reduce((a, b) => a + b, 0) < 3) {
           await destroySession();
           job.signal.throwIfAborted();

@@ -490,7 +490,7 @@ function frameCamera(video, canvas, showRaw) {
   const ctx = canvas.getContext("2d");
   const videoFrames = typeof video.requestVideoFrameCallback === "function";
   let crop, target, handle, lastFace;
-  let held = false, abortRecording;
+  let held = false, fixedZoom = false, abortRecording;
   let lastFrame = performance.now(), mediaTime = video.currentTime;
   let timer, plain = false, resolveReady, darkSince, sample;
   let nextSample = 0, sum = 0, samples = 0, hasFrame = false;
@@ -549,9 +549,14 @@ function frameCamera(video, canvas, showRaw) {
   function draw(now) {
     const { videoWidth: w, videoHeight: h } = video;
     if (!plain && w && h) {
+      if (fixedZoom) {
+        // Keep the entire source at 40% of output width, fitting tall tracks too.
+        const width = Math.max(w / 0.4, h * OUT_W / OUT_H);
+        crop = target = { w: width, x: (w - width) / 2, y: (h - width * OUT_H / OUT_W) / 2 };
+      }
       target ??= targetCrop(w, h);
       crop ??= target;
-      if (!held) {
+      if (!held && !fixedZoom) {
         if (!abortRecording && lastFace !== undefined && now - lastFace >= 1500) {
           target = targetCrop(w, h);
           lastFace = undefined;
@@ -573,8 +578,13 @@ function frameCamera(video, canvas, showRaw) {
     },
     stalledOrDark,
     meanLuma: () => samples ? Math.round(sum / samples) : undefined,
+    defaultZoom() {
+      fixedZoom = !plain && (/iPhone|iPad|iPod|Macintosh.*Mobile|Android/i.test(navigator.userAgent)
+        || video.videoHeight > video.videoWidth);
+      return fixedZoom;
+    },
     update(box, now) {
-      if (held || !box) return;
+      if (held || fixedZoom || !box) return;
       lastFace = now;
       const next = boxCrop(video.videoWidth, video.videoHeight, box);
       if (!target || outsideDeadband(next, target)) target = next;
@@ -649,10 +659,24 @@ function lightMeter() {
 
 async function loadFaceDetector() {
   const { FaceDetector, FilesetResolver } = await import("/vision/vision_bundle.mjs");
-  return FaceDetector.createFromOptions(await FilesetResolver.forVisionTasks("/vision"), {
-    baseOptions: { modelAssetPath: "/vision/blaze_face_short_range.tflite" },
-    runningMode: "VIDEO",
-  });
+  const files = await FilesetResolver.forVisionTasks("/vision");
+  return createFaceDetector(FaceDetector, files);
+}
+
+async function createFaceDetector(FaceDetector, files) {
+  function create(delegate) {
+    return FaceDetector.createFromOptions(files, {
+      baseOptions: { modelAssetPath: "/vision/blaze_face_short_range.tflite", delegate },
+      // Even CPU inference can use WebGL for video input. Avoid Safari's OffscreenCanvas path.
+      ...(ios || /Macintosh.*Mobile/i.test(ua) || delegate === "CPU" ? { canvas: document.createElement("canvas") } : {}),
+      runningMode: "VIDEO",
+    });
+  }
+  try {
+    return await create("GPU");
+  } catch {
+    return create("CPU");
+  }
 }
 
 function guidePreview(attempt, video, start) {
@@ -661,7 +685,11 @@ function guidePreview(attempt, video, start) {
   const record = byId("live-record");
   const warning = byId("live-warning");
   let detector, animation, timeout, recordingTimer, missing;
-  let closed = false, loadFailed = false;
+  let closed = false, lastTimestamp = -1;
+  function detect(now) {
+    lastTimestamp = Math.max(lastTimestamp + 1, Math.floor(now));
+    return detector.detectForVideo(video, lastTimestamp);
+  }
   function close() {
     closed = true;
     clearTimeout(recordingTimer);
@@ -675,14 +703,14 @@ function guidePreview(attempt, video, start) {
   function checkRecording() {
     if (closed) return;
     recordingTimer = setTimeout(checkRecording, 250);
-    if (!detector) return;
+    if (!detector || video.readyState < 2 || video.paused) return;
     const now = performance.now();
     try {
-      const { detections } = detector.detectForVideo(video, now);
+      const { detections } = detect(now);
       attempt.checks++;
       if (detections.length) attempt.found++;
       const box = detections.length === 1 && detections[0].boundingBox;
-      if (box && video.videoWidth && box.width > 0 && box.width <= video.videoWidth) {
+      if (!attempt.defaultZoom && box && video.videoWidth && box.width > 0 && box.width <= video.videoWidth) {
         attempt.faceSizes.push(box.width / video.videoWidth);
       }
       attempt.frame.update(box, now);
@@ -693,24 +721,21 @@ function guidePreview(attempt, video, start) {
       warning.hidden = missing === undefined || now - missing <= 1000;
     } catch {
       // A transient read failure must not disable the remaining checks.
+      if (!attempt.checks && attempt.guide === "ok") attempt.recordingReadFailed = true;
       warning.hidden = true;
     }
   }
   attempt.beginChecks = () => {
     attempt.checks = attempt.found = 0;
     attempt.faceSizes = [];
-    if (loadFailed) {
-      loadFaceDetector().then(loaded => {
-        if (closed) loaded.close();
-        else detector = loaded;
-      }).catch(() => {});
-    }
     if (animation !== undefined) cancelAnimationFrame(animation);
     recordingTimer = setTimeout(checkRecording, 250);
   };
   let manual = false;
-  function fallback() {
+  function fallback(reason) {
     if (closed || attempt.started || manual) return;
+    attempt.guide = reason;
+    attempt.defaultZoom = attempt.frame.defaultZoom();
     manual = true;
     status.textContent = "Look at the camera";
     preview.className = "";
@@ -721,21 +746,24 @@ function guidePreview(attempt, video, start) {
   warning.hidden = true;
   record.disabled = true;
   status.textContent = "Loading face guide…";
-  if (!window.WebAssembly) return fallback();
-  timeout = setTimeout(fallback, 12000);
+  if (!window.WebAssembly) return fallback("no_wasm");
+  timeout = setTimeout(() => fallback("timeout"), 12000);
   loadFaceDetector().then(loaded => {
     if (closed) return loaded.close();
     detector = loaded;
-    clearTimeout(timeout);
     if (manual || attempt.started) return;
     const mean = lightMeter();
     let last = -Infinity, previous, since, spoken;
     function check(now) {
       if (closed || attempt.started || manual) return;
       animation = requestAnimationFrame(check);
-      if (now - last < 80) return;
+      if (now - last < 80 || video.readyState < 2 || video.paused) return;
       try {
-        const { detections } = detector.detectForVideo(video, now);
+        const { detections } = detect(now);
+        if (attempt.guide !== "ok") {
+          clearTimeout(timeout);
+          attempt.guide = "ok";
+        }
         const box = detections.length === 1 && detections[0].boundingBox;
         attempt.frame.update(box, now);
         const frame = { width: video.videoWidth, height: video.videoHeight };
@@ -759,15 +787,14 @@ function guidePreview(attempt, video, start) {
         if (!hint && elapsed >= 1500) start();
       } catch {
         warning.hidden = true;
-        fallback();
+        fallback("detect_error");
       } finally {
         last = now;
       }
     }
     animation = requestAnimationFrame(check);
   }).catch(() => {
-    loadFailed = !detector;
-    fallback();
+    fallback(detector ? "detect_error" : "load_failed");
   });
 }
 
@@ -953,6 +980,8 @@ async function startLive() {
         ...(keepClip ? { "X-Keep-Clip": "1" } : {}),
         "X-Rec-Mime": attempt.recMime,
         ...(attempt.canvasLuma !== undefined ? { "X-Canvas-Luma": String(attempt.canvasLuma) } : {}),
+        "X-Guide": attempt.recordingReadFailed && !attempt.checks ? "detect_error" : attempt.guide,
+        ...(attempt.usedFraming && attempt.defaultZoom ? { "X-Default-Zoom": "1", "X-Face-Size": "na" } : {}),
         "X-Framed": attempt.usedFraming ? "1" : "0",
         ...(attempt.faceSizes?.length ? { "X-Face-Size": medianFaceSize(attempt.faceSizes) } : {}),
         ...(attempt.checks ? { "X-Client-Face": (attempt.found / attempt.checks).toFixed(1) } : {}),

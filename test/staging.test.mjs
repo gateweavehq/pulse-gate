@@ -103,10 +103,12 @@ async function setup(t, beforeApprovers) {
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
   async function request(route, { method = "POST", body = {}, raw, contentType = "application/json", key = env.STAGING_ACCESS_KEY,
-    cookie, ip, userAgent, clientFace, faceSize, framed, canvasLuma, recMime, keepClip, headerOrigin = origin, urlOrigin = origin } = {}) {
+    cookie, ip, userAgent, guide, defaultZoom, clientFace, faceSize, framed, canvasLuma, recMime, keepClip, headerOrigin = origin, urlOrigin = origin } = {}) {
     const path = route.startsWith("/") ? route : api + route;
     const headers = { Origin: headerOrigin, "Content-Type": contentType };
     if (headerOrigin === null) delete headers.Origin;
+    if (guide) headers["X-Guide"] = guide;
+    if (defaultZoom) headers["X-Default-Zoom"] = defaultZoom;
     if (framed) headers["X-Framed"] = framed;
     if (canvasLuma) headers["X-Canvas-Luma"] = canvasLuma;
     if (keepClip) headers["X-Keep-Clip"] = keepClip;
@@ -2840,15 +2842,32 @@ test("browser forwards only validated face sizes and framing flags to the live c
   const { start, enable, request, cookie } = await liveAccount(t);
   const forwarded = [];
   enable(false, init => {
-    forwarded.push([init.headers["X-Face-Size"], init.headers["X-Framed"]]);
+    forwarded.push([init.headers["X-Face-Size"], init.headers["X-Framed"], init.headers["X-Default-Zoom"]]);
+    assert.equal(init.headers["X-Guide"], undefined);
     return Response.json({ pass: false, reason: "no_face" });
   });
-  for (const [faceSize, framed] of [["0.35", "1"], ["0.34", "0"], [undefined, "01"]]) {
+  for (const [faceSize, framed, defaultZoom] of [["0.35", "1", "1"], ["0.34", "0", "0"], [undefined, "01", "01"]]) {
     const { nonce } = await ok(await start());
-    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", faceSize, framed }));
+    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", faceSize, framed, defaultZoom, guide: "timeout" }));
   }
-  assert.deepEqual(forwarded, [["0.35", "1"], ["na", "0"], ["na", "na"]]);
+  assert.deepEqual(forwarded, [["0.35", "1", "1"], ["na", "0", "0"], ["na", "na", "na"]]);
 });
+
+for (const guide of ["load_failed", "timeout", "no_wasm", "detect_error"]) {
+  test(`browser logs guide ${guide} and default zoom in console and Sentry`, async t => {
+    const { start, enable, request, cookie } = await liveAccount(t);
+    const info = t.mock.method(logger, "info", () => {});
+    const log = t.mock.method(console, "log", () => {});
+    enable(false, () => Response.json({ pass: false, reason: "no_face" }));
+    const { nonce } = await ok(await start());
+    await ok(await request("live/submit?nonce=" + nonce, {
+      cookie, raw: "clip", contentType: "video/mp4", framed: "1", guide, defaultZoom: "1",
+    }));
+    const fields = info.mock.calls.at(-1).arguments[1];
+    assert.deepEqual([fields.guide, fields.defaultZoom], [guide, "1"]);
+    assert.ok(log.mock.calls.at(-1).arguments[0].endsWith(" guide=" + guide + " defaultZoom=1"));
+  });
+}
 
 test("browser schedule deterministically issues one turn on either side", async () => {
   const { browserSchedule } = await import("../dist/worker/presence.mjs");
@@ -2881,14 +2900,14 @@ test("browser verdict log has only a safe reason, rounded coverage, frame count 
     enable(false, () => Response.json({ pass: !reason, reason, faceCoverage: 0.863, frames: 375, pulse: 79,
       exposure: 1, passUsed: 2, srcW: 1280, srcH: 960, rotation: -90, reactionMs: 350, covered: 28, total: 32, lumaPerSec: Array(13).fill(255), probeErr: "parse", perSec: [30,29,21,25,25,17,0,1,0,2,29,30,15] }));
     const { nonce } = await ok(await start());
-    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", userAgent, faceSize: "0.35", clientFace: "0.8", framed: "1", canvasLuma: "0", recMime: "mp4" }));
+    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", userAgent, guide: "ok", defaultZoom: "0", faceSize: "0.35", clientFace: "0.8", framed: "1", canvasLuma: "0", recMime: "mp4" }));
     assert.deepEqual(info.mock.calls.at(-1).arguments, ["live_check verdict", {
       reason: expected, coverage: "0.9", frames: 375, ua, bins: "28/32", perSec: "30,29,21,25,25,17,0,1,0,2,29,30,15",
       clientFace: "0.8", srcW: 1280, srcH: 960, rotation: -90, framed: "1",
-      lumaPerSec: Array(13).fill(255).join(","), probeErr: "parse", canvasLuma: 0, recMime: "mp4", faceSize: "0.35", exposure: 1, pass: 2,
+      lumaPerSec: Array(13).fill(255).join(","), probeErr: "parse", canvasLuma: 0, recMime: "mp4", faceSize: "0.35", exposure: 1, pass: 2, guide: "ok", defaultZoom: "0",
     }]);
     assert.deepEqual(log.mock.calls.at(-1).arguments, [
-      `live_check verdict reason=${expected} coverage=0.9 frames=375 ua=${ua} bins=28/32 perSec=30,29,21,25,25,17,0,1,0,2,29,30,15 clientFace=0.8 srcW=1280 srcH=960 rotation=-90 framed=1 lumaPerSec=${Array(13).fill(255).join(",")} probeErr=parse canvasLuma=0 recMime=mp4 faceSize=0.35 exposure=1 pass=2`,
+      `live_check verdict reason=${expected} coverage=0.9 frames=375 ua=${ua} bins=28/32 perSec=30,29,21,25,25,17,0,1,0,2,29,30,15 clientFace=0.8 srcW=1280 srcH=960 rotation=-90 framed=1 lumaPerSec=${Array(13).fill(255).join(",")} probeErr=parse canvasLuma=0 recMime=mp4 faceSize=0.35 exposure=1 pass=2 guide=ok defaultZoom=0`,
     ]);
   }
   assert.equal(info.mock.callCount(), 3);
@@ -2908,14 +2927,14 @@ test("browser logs only after acceptance and reports not_accepted on a lost race
   assert.equal((await submit((await ok(await start())).nonce)).status, 200);
   const fields = info.mock.calls.at(-1).arguments[1];
   assert.deepEqual([fields.faceSize, fields.exposure, fields.pass], ["na", "na", "na"]);
-  assert.deepEqual(events, [["live_check verdict reason=pass coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na", 1]]);
+  assert.deepEqual(events, [["live_check verdict reason=pass coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na", 1]]);
   const { nonce } = await ok(await start());
   enable(true, () => {
     sql.prepare("DELETE FROM staging_presence WHERE id = ?").run(nonce);
     return verdict();
   });
   assert.equal((await submit(nonce)).status, 409);
-  assert.deepEqual(events.slice(1), [["live_check verdict reason=not_accepted coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na", 1]]);
+  assert.deepEqual(events.slice(1), [["live_check verdict reason=not_accepted coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na", 1]]);
 });
 
 test("browser legacy three-step server row still binds its receipt claim", async t => {
@@ -3120,15 +3139,15 @@ test("browser verdict rejects extra fields and invalid counts", async t => {
   }));
   const { nonce } = await ok(await start());
   await ok(await request("live/submit?nonce=" + nonce, {
-    cookie, raw: "clip", contentType: "video/mp4", faceSize: "0.34", clientFace: "0.9 id=private", framed: "01", canvasLuma: "256", recMime: "mp4 private",
+    cookie, raw: "clip", contentType: "video/mp4", guide: "ok private", defaultZoom: "01", faceSize: "0.34", clientFace: "0.9 id=private", framed: "01", canvasLuma: "256", recMime: "mp4 private",
   }));
   assert.deepEqual(info.mock.calls[0].arguments, ["live_check verdict", {
     reason: "no_face", coverage: "0.4", frames: 30, ua: "desktop", bins: "0/0", perSec: "",
     clientFace: "na", srcW: "na", srcH: "na", rotation: "na", framed: "na",
-    lumaPerSec: "na", probeErr: "na", canvasLuma: "na", recMime: "na", faceSize: "na", exposure: "na", pass: "na",
+    lumaPerSec: "na", probeErr: "na", canvasLuma: "na", recMime: "na", faceSize: "na", exposure: "na", pass: "na", guide: "na", defaultZoom: "na",
   }]);
   assert.deepEqual(log.mock.calls.map(call => call.arguments), [
-    ["live_check verdict reason=no_face coverage=0.4 frames=30 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na"],
+    ["live_check verdict reason=no_face coverage=0.4 frames=30 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na"],
   ]);
 });
 

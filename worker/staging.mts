@@ -293,11 +293,15 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     signal = AbortSignal.timeout(90_000);
     const fraction = request.headers.get("X-Face-Size") ?? "";
     const faceSize = /^(0\.[0-9][05]|1\.00)$/.test(fraction) ? fraction : "na";
+    const status = request.headers.get("X-Guide") ?? "";
+    const guide = /^(ok|load_failed|no_wasm|timeout|detect_error)$/.test(status) ? status : "na";
+    const zoom = request.headers.get("X-Default-Zoom");
+    const defaultZoom = zoom === "0" || zoom === "1" ? zoom : "na";
     const flag = request.headers.get("X-Framed");
     const framed = flag === "0" || flag === "1" ? flag : "na";
     const response = await instance.fetch("http://live/analyze", {
       signal,
-      method: "POST", headers: { "Content-Type": type, "X-Live-Plan": claim.schedule, "X-Face-Size": faceSize, "X-Framed": framed }, body: clip,
+      method: "POST", headers: { "Content-Type": type, "X-Live-Plan": claim.schedule, "X-Face-Size": faceSize, "X-Framed": framed, "X-Default-Zoom": defaultZoom }, body: clip,
     });
     if (response.status === 503) {
       return unavailable(response.headers.has("X-Live-Timeout"));
@@ -342,10 +346,10 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
       if (keep && env.CLIPS && clip instanceof Uint8Array) {
         ctx.waitUntil(storeClip(env.CLIPS, policy.days, clip, type, { reason, coverage: coverage.toFixed(1), ua, framed }));
       }
-      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed} lumaPerSec=${lumaPerSec} probeErr=${probeErr} canvasLuma=${canvasLuma} recMime=${recMime} faceSize=${faceSize} exposure=${exposure} pass=${pass}`);
+      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed} lumaPerSec=${lumaPerSec} probeErr=${probeErr} canvasLuma=${canvasLuma} recMime=${recMime} faceSize=${faceSize} exposure=${exposure} pass=${pass} guide=${guide} defaultZoom=${defaultZoom}`);
       Sentry.logger.info("live_check verdict", {
         reason, coverage: coverage.toFixed(1), frames, bins, perSec: counts, clientFace, ua, srcW, srcH, rotation, framed,
-        lumaPerSec, probeErr, canvasLuma, recMime, faceSize, exposure, pass,
+        lumaPerSec, probeErr, canvasLuma, recMime, faceSize, exposure, pass, guide, defaultZoom,
       });
     }
     return json({ pass: false, reason });
