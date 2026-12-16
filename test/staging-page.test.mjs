@@ -2515,7 +2515,7 @@ test("judgeFraming names one problem at a time at the face count, size and light
   assert.equal(judge(40, 0, 0, 60, 120), "Turn away from bright light behind you");
 });
 
-async function guidedPage({ consent, userAgent = "desktop", height = 100, noWasm = false, unavailable = false, capture = "supported", overconstrained = false, stalled = false, brightness = 110, slow = false } = {}) {
+async function guidedPage({ consent, userAgent = "desktop", height = 100, noWasm = false, gpuFails = false, unavailable = false, capture = "supported", overconstrained = false, stalled = false, brightness = 110, slow = false } = {}) {
   const { context, node } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
   context.navigator.userAgent = userAgent;
   const spoken = [], requests = [], timers = new Map();
@@ -2574,13 +2574,7 @@ async function guidedPage({ consent, userAgent = "desktop", height = 100, noWasm
     setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
     clearTimeout(ms) { timers.delete(ms); },
     async loadFaceDetector(attempt) {
-      if (slow) await loaded.promise;
-      if (unavailable) return context.createFaceDetector({
-        async createFromOptions(files, { baseOptions }) {
-          throw new Error(baseOptions.delegate === "GPU" ? "WebGL private" : "private.tflite");
-        },
-      }, {}, attempt);
-      return {
+      const detector = {
         detectForVideo() {
           reads++;
           if (!detections) throw Error("temporary camera read failure");
@@ -2588,6 +2582,14 @@ async function guidedPage({ consent, userAgent = "desktop", height = 100, noWasm
         },
         close() { closed++; },
       };
+      return context.createFaceDetector({
+        async createFromOptions(files, { baseOptions }) {
+          if (baseOptions.delegate === "GPU" && (gpuFails || unavailable)) throw Error("WebGL private");
+          if (unavailable) throw Error("private.tflite");
+          if (slow) await loaded.promise;
+          return detector;
+        },
+      }, {}, attempt);
     },
     MediaRecorder: class {
       constructor(stream, options) {
@@ -2675,7 +2677,9 @@ test("face guide classifies delegate errors without copying messages", async () 
     [new DOMException("private", "SecurityError"), "csp"], [new RangeError("WebGL"), "memory"],
     [{ name: "out of memory" }, "memory"], [{ name: "OutOfMemoryError" }, "memory"],
     [new DOMException("", "TimeoutError"), "timeout"],
-    [Error("WebGL private"), "webgl"], [Error("lost context"), "webgl"],
+    [Error("WebGL private"), "webgl"], [Error("lost GL context"), "webgl"],
+    [Error("insecure context"), "other"], [Error("AudioContext"), "other"],
+    [Error("execution context destroyed"), "other"], [Error("lost context"), "other"],
     [Error("private.TFLITE"), "model"], [Error("Failed to parse model"), "model"],
     [Error("private timeout CompileError"), "other"], [null, "other"],
   ]) assert.equal(context.guideErrorCode(error), code);
@@ -2789,6 +2793,30 @@ test("face guide auto-starts at 1.5 seconds and sends the clip, framing flag and
   const upload = requests[1].init;
   assert.equal(await upload.body.text(), "original clip");
   assert.deepEqual({ ...upload.headers }, { "X-Guide": "ok", "X-Client-Face": "0.2", "X-Face-Size": "0.50", "X-Framed": "1", "X-Canvas-Luma": "110", "X-Rec-Mime": "webm" });
+});
+
+test("face guide reports ok without an error header when CPU succeeds after GPU failure", async () => {
+  const { tick, requests, finish } = await guidedPage({ gpuFails: true });
+  for (let t = 0; t <= 1500; t += 100) await tick(t);
+  await tick(1800);
+  await finish();
+  const { headers } = requests[1].init;
+  assert.equal(headers["X-Guide"], "ok");
+  assert.ok(!Object.hasOwn(headers, "X-Guide-Error"));
+});
+
+test("face guide preserves the GPU failure code when CPU initialization times out", async () => {
+  const { timers, tick, button, flush, load, finish, requests } = await guidedPage({ gpuFails: true, slow: true });
+  timers.get(12000)();
+  await tick(12000);
+  button.onclick();
+  await flush();
+  load();
+  await flush();
+  await finish();
+  const { headers } = requests[1].init;
+  assert.equal(headers["X-Guide"], "timeout");
+  assert.equal(headers["X-Guide-Error"], "gpu:webgl,cpu:timeout");
 });
 
 test("face guide falls back to manual Start on detector load failure", async () => {
