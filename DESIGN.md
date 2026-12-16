@@ -307,6 +307,33 @@ Process memory avoids relying on the capacity of the shared tmpfs mount.
 The server paces frames at 30 fps with increasing timestamps and clears
 the frame buffers on success, failure or timeout.
 
+### Browser clip retention
+
+The Worker validates bindings at request entry. Staging uses
+`CLIP_RETENTION_MODE=all`, `CLIP_RETENTION_DAYS=30` and private R2 binding
+`CLIPS` to `pulse-gate-staging-clips`. Production defaults to `off`, 30 days
+and no binding. Missing `CLIPS` forces `off`. Unrecognized modes warn once
+per isolate and disable retention. Days outside integers 1 through 90
+fall back to 30. The existing uncached availability response supplies
+consent text and, only in `optin`, the optional checkbox label. The
+Worker independently requires `X-Keep-Clip: 1` in that mode.
+
+Only eligible uploads need to stay in memory through the verdict.
+The Worker uses a background write for passes and failures. A storage
+error increments a counter and leaves the verdict alone. R2 encrypts
+the sole retained copy at rest. Keys use a UTC date and independent
+random UUID under `clips/`, with an MP4 or WebM extension. Metadata
+contains only the filtered reason, rounded coverage, device class,
+framing flag and ISO UTC `deleteAfter`. There is no account index.
+For deletion requests ask for the check time to narrow the search.
+
+The minute cron pages through R2 metadata even in `off` mode, deleting
+only objects whose stored deadline has arrived. Period changes affect
+new writes. Backstop the cron with an R2 lifecycle rule expiring
+`clips/` after the configured age (30 days in staging).
+
+### Browser verdict
+
 The container checks for anticipation before the first tone.
 A shift of 5% of frame width toward the requested side from the initial
 position fails. The median horizontal face position in the last 500 ms

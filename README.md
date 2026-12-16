@@ -228,7 +228,21 @@ A private Cloudflare Container decodes the entire clip into RAM with ffmpeg befo
 
 Run `npm test` on Linux to exercise the MP4 path and crash cleanup with the fake SDK. These tests require tmpfs at `/dev/shm`. Other platforms exercise WebM only. The container clears its dedicated `/dev/shm/pulsegate-live` directory before listening.
 
-The clip exists only in memory during processing, including a temporary RAM file for seekable MP4 input. The service deletes it immediately after processing and never archives video, landmarks or readings. Only measurements without video may reach Presage. Telemetry is off. Verify SDK traffic independently before launch. The Worker logs the outcome, rounded time coverage, frame count, device class, covered and total intervals (`bins`), landmark frame counts by second (`perSec`) and the browser's face detection share (`clientFace`, rounded to one decimal or `na`). It also logs video size (`srcW`, `srcH`), rotation and whether framing was used (`framed`). It records average brightness during canvas recording (`canvasLuma`), average decoded brightness each second (`lumaPerSec`), recording format (`recMime`) and the video probe error category (`probeErr`). The same fields go to Sentry Logs in the EU when enabled. The guide sends no images or boxes. Its count is for logging only. D1 also holds challenge and approval metadata, and the receipt identifies the method, step names and verification time. See [the draft privacy note](PRIVACY.md).
+The container processes clips in memory, including a temporary RAM file for seekable MP4 input. It clears its copy after processing. The Worker can retain the uploaded clip as described below. We do not archive landmarks or readings. Only measurements without video may reach Presage. Telemetry is off. Verify SDK traffic independently before launch. The Worker logs the outcome, rounded time coverage, frame count, device class, covered and total intervals (`bins`), landmark frame counts by second (`perSec`) and the browser's face detection share (`clientFace`, rounded to one decimal or `na`). It also logs video size (`srcW`, `srcH`), rotation and whether framing was used (`framed`). It records average brightness during canvas recording (`canvasLuma`), average decoded brightness each second (`lumaPerSec`), recording format (`recMime`) and the video probe error category (`probeErr`). The same fields go to Sentry Logs in the EU when enabled. The guide sends no images or boxes. Its count is for logging only. D1 also holds challenge and approval metadata, and the receipt identifies the method, step names and verification time. See [the draft privacy note](PRIVACY.md).
+
+### Browser clip retention
+
+Set these on the browser check Worker. Changes need no code edits.
+
+| Setting | Staging example | Production today |
+| --- | --- | --- |
+| `CLIP_RETENTION_MODE` | `all` | `off` (default) |
+| `CLIP_RETENTION_DAYS` | `30` | `30` (default, inactive) |
+| Private R2 binding `CLIPS` | `pulse-gate-staging-clips` | Omit |
+
+`off` discards every clip after processing. `all` keeps every clip with a verdict for debugging. For a future beta, bind a separate private bucket and select `optin` to offer an optional, unticked checkbox. Only a checked box sends `X-Keep-Clip: 1`. Unknown modes warn once per Worker isolate and fall back to `off`. Missing `CLIPS` also forces `off`. Use a whole number of days from 1 to 90. Invalid values fall back to 30.
+
+In R2 bucket settings, add an object lifecycle rule for prefix `clips/` to delete objects 30 days after upload in staging. Match that age to the configured days as a backstop for the minute cron. When changing the period, account for existing objects before shortening the lifecycle rule. Keep the binding and cron until the bucket drains after switching off writes.
 
 ### Deploy to staging
 

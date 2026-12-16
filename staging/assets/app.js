@@ -414,6 +414,10 @@ function syncLive(state) {
     .then(response => {
       liveAvailable = response.status === 204;
       if (liveAvailable) {
+        const option = response.headers.get("X-Clip-Option");
+        byId("clip-consent").textContent = response.headers.get("X-Clip-Consent") || "";
+        byId("clip-option").hidden = !option;
+        byId("clip-label").textContent = option || "";
         syncPresence();
         if (reviewed) byId("consequences").textContent = consequenceText(reviewed);
       }
@@ -456,6 +460,7 @@ function closeLive() {
 }
 
 function showLiveConsent() {
+  byId("keep-clip").checked = false;
   byId("live-copy").hidden = false;
   byId("live-frame").hidden = true;
   byId("live-status").textContent = "";
@@ -850,6 +855,8 @@ function recordLive(attempt, schedule, mimeType) {
 
 async function startLive() {
   if (liveAttempt) return;
+  const keepClip = !byId("clip-option").hidden && byId("keep-clip").checked;
+  byId("keep-clip").checked = false;
   speakLive("Ready", 0);
   const attempt = { timers: [], abort: new AbortController() };
   liveAttempt = attempt;
@@ -932,6 +939,7 @@ async function startLive() {
     const upload = () => fetch("/api/live/submit?nonce=" + encodeURIComponent(schedule.nonce), {
       method: "POST", body: clip, signal,
       headers: {
+        ...(keepClip ? { "X-Keep-Clip": "1" } : {}),
         "X-Rec-Mime": attempt.recMime,
         ...(attempt.canvasLuma !== undefined ? { "X-Canvas-Luma": String(attempt.canvasLuma) } : {}),
         "X-Framed": attempt.usedFraming ? "1" : "0",

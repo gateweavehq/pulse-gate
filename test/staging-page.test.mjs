@@ -2515,7 +2515,7 @@ test("judgeFraming names one problem at a time at the face count, size and light
   assert.equal(judge(40, 0, 0, 60, 120), "Turn away from bright light behind you");
 });
 
-async function guidedPage({ unavailable = false, capture = "supported", overconstrained = false, stalled = false, brightness = 110, slow = false } = {}) {
+async function guidedPage({ consent, unavailable = false, capture = "supported", overconstrained = false, stalled = false, brightness = 110, slow = false } = {}) {
   const { context, node } = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
   const spoken = [], requests = [], timers = new Map();
   let next, now = 0, detections, closed = 0;
@@ -2615,6 +2615,20 @@ async function guidedPage({ unavailable = false, capture = "supported", overcons
       return Response.json({ pass: false, reason: "no_face" });
     },
   });
+  if (consent) {
+    const upload = context.fetch;
+    context.fetch = async () => new Response(null, { status: 204, headers: consent.headers });
+    vm.runInContext("liveAvailable = undefined; syncPresence()", context);
+    await flush();
+    context.fetch = upload;
+    node("live-dialog").showModal = () => {};
+    node("live-option").onclick();
+    assert.equal(node("clip-consent").textContent, consent.headers["X-Clip-Consent"]);
+    assert.equal(node("clip-option").hidden, !consent.headers["X-Clip-Option"]);
+    assert.equal(node("clip-label").textContent, consent.headers["X-Clip-Option"] || "");
+    assert.equal(node("keep-clip").checked, false);
+    if (consent.tick) node("keep-clip").checked = true;
+  }
   const done = node("live-start").onclick();
   await flush();
   const frame = vm.runInContext("liveAttempt.frame", context);
@@ -2887,4 +2901,22 @@ test("recording checks recover after a failed camera read and count successful m
   assert.equal(reads(), before + 2);
   await finish();
   assert.equal(requests[1].init.headers["X-Client-Face"], "0.0");
+});
+
+test("clip checkbox is unticked, optional and sends the header only on opt-in", async () => {
+  const { default: { consentHeaders } } = await import("../shared/clip-copy.cjs");
+  const html = readFileSync("staging/assets/index.html", "utf8");
+  const inputs = html.match(/<input[^>]+id="keep-clip"[^>]*>/g);
+  assert.equal(inputs.length, 1);
+  assert.match(inputs[0], /type="checkbox"/);
+  assert.doesNotMatch(inputs[0], /checked|required/i);
+  for (const [mode, tick] of [["off", false], ["all", false], ["optin", false], ["optin", true]]) {
+    const consent = { headers: consentHeaders({ mode, days: 7 }), tick };
+    const { node, button, requests, flush, finish } = await guidedPage({ unavailable: true, consent });
+    button.onclick();
+    await flush();
+    await finish();
+    assert.equal(requests[1].init.headers["X-Keep-Clip"], tick ? "1" : undefined);
+    assert.equal(node("keep-clip").checked, false);
+  }
 });

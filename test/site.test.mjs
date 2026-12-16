@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { consentSummary, consentText } from "../shared/consent.cjs";
 import vm from "node:vm";
+import clipCopy from "../shared/clip-copy.cjs";
 
 const site = new URL("../site/", import.meta.url);
 const staging = new URL("../site-staging/", import.meta.url);
@@ -567,4 +568,14 @@ test("site and live builds prefer native esbuild and fall back when binaries are
     vm.runInNewContext(helper, { module, require, process: { platform: "win32", arch: "x64", env: {} } });
     assert.equal(module.exports, native ? "esbuild" : "esbuild-wasm");
   }
+});
+
+test("both privacy notices use the shared browser clip policy", () => {
+  const markdown = readFileSync("PRIVACY.md", "utf8");
+  const html = read("privacy.html");
+  for (const paragraph of clipCopy.privacy) {
+    assert.ok(markdown.includes(paragraph));
+    assert.ok(html.includes(`<p>${paragraph}</p>`));
+  }
+  for (const page of [markdown, html]) assert.doesNotMatch(page, /delete the clip right away|never store it/i);
 });

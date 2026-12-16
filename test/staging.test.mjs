@@ -103,12 +103,13 @@ async function setup(t, beforeApprovers) {
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
   async function request(route, { method = "POST", body = {}, raw, contentType = "application/json", key = env.STAGING_ACCESS_KEY,
-    cookie, ip, userAgent, clientFace, framed, canvasLuma, recMime, headerOrigin = origin, urlOrigin = origin } = {}) {
+    cookie, ip, userAgent, clientFace, framed, canvasLuma, recMime, keepClip, headerOrigin = origin, urlOrigin = origin } = {}) {
     const path = route.startsWith("/") ? route : api + route;
     const headers = { Origin: headerOrigin, "Content-Type": contentType };
     if (headerOrigin === null) delete headers.Origin;
     if (framed) headers["X-Framed"] = framed;
     if (canvasLuma) headers["X-Canvas-Luma"] = canvasLuma;
+    if (keepClip) headers["X-Keep-Clip"] = keepClip;
     if (recMime) headers["X-Rec-Mime"] = recMime;
     if (clientFace) headers["X-Client-Face"] = clientFace;
     if (userAgent) headers["User-Agent"] = userAgent;
@@ -3111,4 +3112,107 @@ test("browser verdict rejects extra fields and invalid counts", async t => {
   assert.deepEqual(log.mock.calls.map(call => call.arguments), [
     ["live_check verdict reason=no_face coverage=0.4 frames=30 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na"],
   ]);
+});
+
+test("clip retention validates modes, binding and day limits and warns once", async t => {
+  const { retention } = await import("../dist/worker/retention.mjs");
+  const warn = t.mock.method(console, "warn", () => {});
+  assert.deepEqual(retention({}), { mode: "off", days: 30 });
+  assert.equal(retention({ CLIP_RETENTION_MODE: "all" }).mode, "off");
+  for (const mode of ["ALL", "yes", "", "all "]) {
+    assert.equal(retention({ CLIPS: {}, CLIP_RETENTION_MODE: mode }).mode, "off");
+  }
+  assert.equal(warn.mock.callCount(), 1);
+  for (const days of ["1", "30", "90", "0", "91", "-1", "2.5", "1e1", "5 days"]) {
+    assert.equal(retention({ CLIP_RETENTION_DAYS: days }).days, ["1", "90"].includes(days) ? Number(days) : 30);
+  }
+});
+
+test("browser consent reflects effective clip retention and configured days", async t => {
+  const { env, request, enable } = await liveAccount(t);
+  enable();
+  const headers = async () => (await request("live/start", { method: "HEAD" })).headers;
+  env.CLIP_RETENTION_MODE = "all";
+  const off = await headers();
+  assert.equal(off.get("X-Clip-Consent"), "We delete it right away and never store it.");
+  assert.equal(off.has("X-Clip-Option"), false);
+  env.CLIPS = {};
+  const all = await headers();
+  assert.equal(all.get("X-Clip-Consent"), "This is a test environment. Your video is kept encrypted for 30 days to fix problems, then deleted.");
+  assert.equal(all.has("X-Clip-Option"), false);
+  env.CLIP_RETENTION_DAYS = "7";
+  assert.match((await headers()).get("X-Clip-Consent"), /encrypted for 7 days/);
+  env.CLIP_RETENTION_MODE = "optin";
+  const optin = await headers();
+  assert.match(optin.get("X-Clip-Consent"), /Unless you choose/);
+  assert.equal(optin.get("X-Clip-Option"), "Help improve the check: keep my video for 7 days");
+});
+
+for (const [mode, keepClip, store, pass] of [
+  ["off", "1", false, true], ["all", undefined, true, false],
+  ["optin", undefined, false, false], ["optin", "true", false, true], ["optin", "1", true, true],
+]) {
+  test(`clip retention ${mode} with header ${keepClip} stores ${store} with anonymous key and metadata`, async t => {
+    const { env, enable, start, request, cookie, background, id } = await liveAccount(t);
+    const writes = [];
+    env.CLIPS = { put(...args) { writes.push(args); } };
+    env.CLIP_RETENTION_MODE = mode;
+    env.CLIP_RETENTION_DAYS = "7";
+    enable(pass);
+    const { nonce } = await ok(await start());
+    const ext = pass ? "mp4" : "webm";
+    const before = Date.now();
+    const result = await ok(await request("live/submit?nonce=" + nonce, {
+      cookie, raw: "PRIVATE-CLIP", contentType: "video/" + ext, keepClip, framed: "1", userAgent: "Android private@example.com",
+    }));
+    assert.deepEqual(result, { pass, reason: pass ? null : "no_face" });
+    await Promise.all(background);
+    assert.equal(writes.length, Number(store));
+    if (!store) return;
+    const [[key, bytes, { customMetadata }]] = writes;
+    assert.equal(new TextDecoder().decode(bytes), "PRIVATE-CLIP");
+    assert.match(key, /^clips\/\d{4}-\d\d-\d\d\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(mp4|webm)$/);
+    assert.ok(key.endsWith("." + ext) && !key.includes(id) && !key.includes(nonce));
+    const created = Date.parse(customMetadata.deleteAfter) - 7 * 86400000;
+    assert.ok(created >= before && created <= Date.now());
+    assert.equal(key.split("/")[1], new Date(created).toISOString().slice(0, 10));
+    assert.deepEqual(customMetadata, {
+      reason: pass ? "pass" : "no_face", coverage: "1.0", ua: "android", framed: "1",
+      deleteAfter: new Date(created + 7 * 86400000).toISOString(),
+    });
+  });
+}
+
+test("failed clip write counts once and preserves the verdict", async t => {
+  const { env, enable, start, submit, background } = await liveAccount(t);
+  env.CLIP_RETENTION_MODE = "all";
+  env.CLIPS = { async put() { throw Error("private failure"); } };
+  enable();
+  const { nonce } = await ok(await start());
+  const count = t.mock.method(console, "count", () => {});
+  assert.deepEqual(await ok(await submit(nonce)), { pass: true, reason: null });
+  await Promise.all(background);
+  assert.deepEqual(count.mock.calls.map(call => call.arguments), [["clip write failure"]]);
+});
+
+test("scheduled clip cleanup deletes expired objects only across pages even in off mode", async t => {
+  const { env } = await setup(t);
+  const removed = [];
+  env.CLIPS = {
+    async list({ prefix, include, cursor }) {
+      assert.equal(prefix, "clips/");
+      assert.deepEqual(include, ["customMetadata"]);
+      if (!cursor) return { truncated: true, cursor: "next", objects: [
+        { key: "missing" }, { key: "future", customMetadata: { deleteAfter: "2099-01-01T00:00:00Z" } },
+      ] };
+      assert.equal(cursor, "next");
+      return { truncated: false, objects: [
+        { key: "old", customMetadata: { deleteAfter: "2020-01-01T00:00:00Z" } },
+        { key: "bad", customMetadata: { deleteAfter: "invalid" } },
+      ] };
+    },
+    async delete(keys) { removed.push(...keys); },
+  };
+  await staging.scheduled({}, env);
+  assert.deepEqual(removed, ["old"]);
 });

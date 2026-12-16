@@ -1,3 +1,5 @@
+import clipCopy from "../shared/clip-copy.cjs";
+import { expireClips, retention, storeClip, type ClipEnv } from "./retention.mjs";
 import rejectReasons from "../shared/reject-reasons.cjs";
 import ruleLimits from "../shared/rule-limits.cjs";
 import { notFound } from "./not-found.js";
@@ -24,7 +26,7 @@ import { publicKey, readPushKeys, sendApprovalPush, validEndpoint } from "./push
 
 export { ApprovalLive, Approver };
 
-interface Env {
+interface Env extends ClipEnv {
   LIVE_CHECK?: DurableObjectNamespace;
   STRIPE_SANDBOX_KEY?: string;
   SENTRY_DSN?: string;
@@ -262,7 +264,7 @@ async function boundedBody(request: Request, limit = 16_384): Promise<Uint8Array
   }
 }
 
-async function submitBrowser(request: Request, env: Env, owner: string, nonce: string) {
+async function submitBrowser(request: Request, env: Env, owner: string, nonce: string, ctx: ExecutionContext, policy: ReturnType<typeof retention>) {
   const fail = (status: number) => json({ pass: false, reason: "processing_error" }, status);
   const type = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
   if (type !== "video/webm" && type !== "video/mp4") return fail(415);
@@ -279,9 +281,11 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
   };
   let signal: AbortSignal | undefined;
   try {
-    // Forward browser Blob uploads without allocating 25 MiB per request.
-    // For chunked clients enforce the same cap before starting a container.
-    const clip = request.headers.has("content-length") ? request.body : await boundedBody(request, limit);
+    // Only buffer known-length uploads when we need the bytes after the verdict.
+    const keep = policy.mode === "all" || (policy.mode === "optin" && request.headers.get("X-Keep-Clip") === "1");
+    const length = Number(request.headers.get("content-length"));
+    const clip = !keep && request.headers.has("content-length") ? request.body
+      : await boundedBody(request, Number.isInteger(length) && length > 0 ? length : limit);
     if (!clip) return fail(400);
     if (clip instanceof Response) return fail(clip.status);
     const binding = env.LIVE_CHECK!;
@@ -331,6 +335,9 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
         return json({ pass: true, reason: null });
       }
     } finally {
+      if (keep && env.CLIPS && clip instanceof Uint8Array) {
+        ctx.waitUntil(storeClip(env.CLIPS, policy.days, clip, type, { reason, coverage: coverage.toFixed(1), ua, framed }));
+      }
       console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed} lumaPerSec=${lumaPerSec} probeErr=${probeErr} canvasLuma=${canvasLuma} recMime=${recMime}`);
       Sentry.logger.info("live_check verdict", {
         reason, coverage: coverage.toFixed(1), frames, bins, perSec: counts, clientFace, ua, srcW, srcH, rotation, framed,
@@ -836,6 +843,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
 const handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    const policy = retention(env);
     // Migration aliases: remove after clients move. Old companions validate the legacy approval link.
     if (url.pathname === "/staging/" || url.pathname === "/staging/index.html") {
       return new Response(null, { status: 301, headers: { Location: "/" } });
@@ -886,7 +894,7 @@ const handler = {
       const live = url.pathname.startsWith("/api/live/");
       if (live && !env.LIVE_CHECK) return json({ error: "not_found" }, 404);
       if (request.method === "HEAD" && url.pathname === "/api/live/start") {
-        return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+        return new Response(null, { status: 204, headers: { "Cache-Control": "no-store", ...clipCopy.consentHeaders(policy) } });
       }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
       const agentRoute = url.pathname.startsWith("/api/agent/");
@@ -908,7 +916,7 @@ const handler = {
       if (live) {
         if (!session) return json({ error: "unauthorized" }, 401);
         if (url.pathname === "/api/live/submit") {
-          return await submitBrowser(request, env, session.id, url.searchParams.get("nonce") ?? "");
+          return await submitBrowser(request, env, session.id, url.searchParams.get("nonce") ?? "", ctx, policy);
         }
         if (url.pathname !== "/api/live/start") return json({ error: "not_found" }, 404);
         const body = await readBody(request);
@@ -1247,8 +1255,10 @@ const traced = Sentry.withSentry((env: Env) => ({
 }), { ...handler });
 
 export default {
-  scheduled(_event: ScheduledController, env: Env) {
-    return prunePresence(env.DB, Date.now());
+  async scheduled(_event: ScheduledController, env: Env) {
+    const now = Date.now();
+    // Existing objects still expire after new writes are switched off.
+    await Promise.all([prunePresence(env.DB, now), env.CLIPS && expireClips(env.CLIPS, now)]);
   },
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     return (env.SENTRY_DSN?.trim() ? traced : handler).fetch(request, env, ctx);

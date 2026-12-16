@@ -1,6 +1,6 @@
 # Privacy and camera use
 
-Last updated 15 December 2026. This page is being reviewed by a lawyer before public launch. We announce changes on the [public page](https://pulse.gateweave.com/privacy) and update its date. Keep this summary in step with `web/privacy.html`.
+Last updated 16 December 2026. This page is being reviewed by a lawyer before public launch. We announce changes on the [public page](https://pulse.gateweave.com/privacy) and update its date. Keep this summary in step with `web/privacy.html`.
 
 PulseGate is for adults only. Do not use it if you are under 18.
 
@@ -27,7 +27,13 @@ Signed-in approvers share a queue and history that can include approver names. W
 
 ## Optional browser camera check
 
-Each attempt asks for consent. **Not now** leaves the request pending. **Start the camera** opens a preview. Your device frames your face and uploads only the framed video, so often less of your background leaves your device. If your browser cannot record the framed view, it uploads the full camera view instead. Recording starts automatically after 1.5 seconds of good framing or when you tap **Start**. We record about 16 seconds of video of your face without sound. Our Cloudflare server decodes the full video in memory before running the Presage SmartSpectra SDK. We clear the decoded frames immediately after each attempt. Outside the turn and return, at least 70% of quarter-second intervals must show a face. MP4 may use a temporary file in RAM. We delete the clip right away and never store it. Only measurements without video may reach Presage. The SDK contacts Presage for authorization and models. Telemetry is off. We still need to verify that traffic independently.
+Each attempt asks for consent. **Not now** leaves the request pending. **Start the camera** opens a preview. Your device frames your face and uploads only the framed video, so often less of your background leaves your device. If your browser cannot record the framed view, it uploads the full camera view instead. Recording starts automatically after 1.5 seconds of good framing or when you tap **Start**. We record about 16 seconds of video of your face without sound. Our Cloudflare server decodes the full video in memory before running the Presage SmartSpectra SDK. We clear the decoded frames immediately after each attempt. Outside the turn and return, at least 70% of quarter-second intervals must show a face. MP4 may use a temporary file in RAM. Only measurements without video may reach Presage. The SDK contacts Presage for authorization and models. Telemetry is off. We still need to verify that traffic independently.
+
+By default, we delete the video after the check. In a test environment, we keep every video to fix problems. If we offer a checkbox to help improve the check, we keep your video only if you tick it. You can continue without ticking it.
+
+We keep one encrypted copy in Cloudflare R2 for the period shown before you start the camera (normally 30 days), then delete it automatically. To request earlier deletion, email privacy@gateweave.com with the date, time and time zone of your check.
+
+Legal review (to confirm with a lawyer). Confirm the basis for keeping videos and the process for handling deletion requests.
 
 The optional face guide runs on your device and sends only a rounded share of checks with a face alongside the video, without separate images or face boxes. We log that share (`clientFace`, one decimal or `na`), the outcome, rounded face coverage, covered and total intervals (`bins`), counts of frames with face landmarks per second (`perSec`), clip length in frames, device type, video size, rotation and whether framing was used, without readings. We also log average preview brightness during framed recording (`canvasLuma`), average video brightness each second (`lumaPerSec`), the recording format (`recMime`) and a short error category (`probeErr`) if we cannot read the video details. Our hosting provider keeps logs for a short time. When enabled, Sentry in the EU receives the same log fields. We do not keep face points, blink samples, pulse or breathing readings, or reaction times. The service keeps an attempt counter and window start for rate limits. The check code, account, proposal, issued cues and timing follow the existing check cleanup rules. A pass replaces the cues with the accepted result and its hash. The approval receipt includes the method, step names and verification time. You still approve with a passkey.
 
