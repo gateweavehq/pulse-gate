@@ -311,7 +311,8 @@ so they do not compete for CPU. At most 690 RGB frames occupy about
 Process memory avoids relying on the capacity of the shared tmpfs mount.
 The server paces frames at 30 fps with increasing timestamps and clears
 the frame buffers on success, failure or timeout. If the first second has mean
-brightness above 110, both passes use the same RGB contrast table. Each
+brightness above 150, measured outside the #808080
+padding (each channel within 4 of 128), both passes use the same RGB contrast table. Each
 channel maps to `clamp(round(1.4 * (v - 127.5) + 76.5), 0, 255)`.
 When coverage falls below 70% and fewer than three frames show landmarks
 in the first five seconds, the server can retry in a fresh session using

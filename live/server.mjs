@@ -62,6 +62,19 @@ function frameLuma(frame) {
   return sum / (1000 * (frame.length / 3));
 }
 
+// Luma sum and pixel count outside the client's gray padding (#808080, within
+// the codec's small drift), so a zoomed-out clip is judged by its picture only.
+function sourceLuma(frame) {
+  let sum = 0, count = 0;
+  for (let i = 0; i < frame.length; i += 3) {
+    const r = frame[i], g = frame[i + 1], b = frame[i + 2];
+    if (Math.abs(r - 128) <= 4 && Math.abs(g - 128) <= 4 && Math.abs(b - 128) <= 4) continue;
+    sum += 299 * r + 587 * g + 114 * b;
+    count++;
+  }
+  return { sum: sum / 1000, count };
+}
+
 export async function* decode(bytes, file, signal) {
   const child = childProcess.spawn(
     "ffmpeg",
@@ -115,7 +128,7 @@ export async function* decode(bytes, file, signal) {
 
 // Decide once from the first second, before either pass.
 function exposureTable(mean) {
-  if (!(mean > 110)) return;
+  if (!(mean > 150)) return;
   return Uint8Array.from({ length: 256 }, (_, v) =>
     Math.max(0, Math.min(255, Math.round(1.4 * (v - 127.5) + 76.5))));
 }
@@ -289,13 +302,18 @@ export function liveServer({
         // Diagnostics are best effort and never determine the verdict.
         metadata = await probeClip(bytes, file, job.signal).catch(() => ({ probeErr: "exit" }));
         const lumaPerSec = [];
-        let sum = 0, firstMean;
+        let sum = 0, firstMean, srcSum = 0, srcCount = 0;
         job.signal.throwIfAborted();
         for await (const frame of decoder(bytes, file, job.signal)) {
           frames.push(frame);
           sum += frameLuma(frame);
+          if (firstMean === undefined) {
+            const src = sourceLuma(frame);
+            srcSum += src.sum;
+            srcCount += src.count;
+          }
           if (frames.length % 30 === 0) {
-            firstMean ??= sum / 30;
+            firstMean ??= srcCount ? srcSum / srcCount : null;
             lumaPerSec.push(Math.round(sum / 30));
             sum = 0;
           }
@@ -303,7 +321,8 @@ export function liveServer({
         }
         job.signal.throwIfAborted();
         if (frames.length % 30) lumaPerSec.push(Math.round(sum / (frames.length % 30)));
-        const exposure = exposureTable(firstMean ?? sum / frames.length);
+        if (firstMean === undefined && srcCount) firstMean = srcSum / srcCount;
+        const exposure = exposureTable(firstMean);
         metadata = { ...metadata, lumaPerSec, exposure: exposure ? 1 : 0 };
         const sdk = sdkModule ?? createRequire(import.meta.url)("@smartspectra/node-sdk");
         const started = performance.now();

@@ -478,8 +478,31 @@ test("ffprobe reads a fragmented MediaRecorder-style MP4 with the restricted MOV
   assert.deepEqual(await probe(bytes, file, new AbortController().signal), { srcW: 320, srcH: 240, rotation: 0 });
 });
 
-test("exposure uses one fixed RGB LUT from the unrounded first second only above 110", async t => {
-  for (const [low, high, adjusted] of [[60, 159, 0], [60, 160, 0], [60, 161, 1], [150, 250, 1]]) {
+test("exposure ignores the gray padding of a zoomed-out clip", async t => {
+  // 1 source pixel and 5 padding pixels per frame; the frame mean is pulled toward 128.
+  for (const [source, pad, adjusted] of [[90, 128, 0], [175, 128, 1], [175, 131, 1], [151, 126, 1], [150, 128, 0]]) {
+    const ctx = await setup(t, "too_short", {
+      async *decoder() {
+        for (let i = 0; i < 30; i++) yield Buffer.from([source, source, source, ...Array(15).fill(pad)]);
+      },
+    });
+    const result = await (await ctx.post()).json();
+    assert.equal(result.exposure, adjusted, `source ${source} pad ${pad}`);
+  }
+});
+
+test("exposure stays off when the first second is all padding", async t => {
+  const ctx = await setup(t, "too_short", {
+    async *decoder() {
+      for (let i = 0; i < 30; i++) yield Buffer.alloc(18, 128);
+      for (let i = 0; i < 30; i++) yield Buffer.alloc(18, 250);
+    },
+  });
+  assert.equal((await (await ctx.post()).json()).exposure, 0);
+});
+
+test("exposure uses one fixed RGB LUT from the unrounded first second only above 150", async t => {
+  for (const [low, high, adjusted] of [[100, 199, 0], [100, 200, 0], [100, 201, 1], [150, 250, 1]]) {
     const sent = [];
     const ctx = await setup(t, "too_short", {
       async *decoder() {
@@ -493,7 +516,7 @@ test("exposure uses one fixed RGB LUT from the unrounded first second only above
     assert.equal(result.exposure, adjusted);
     const mean = (low + high) / 2;
     assert.deepEqual(result.lumaPerSec, [Math.round(mean), 200]);
-    assert.equal(sent[0][0], adjusted ? (low === 60 ? 0 : 108) : low);
+    assert.equal(sent[0][0], adjusted ? (low === 100 ? 38 : 108) : low);
     assert.deepEqual(sent[30], adjusted ? [0, 76, 77, 178, 255, 0] : [0, 127, 128, 200, 255, 0]);
     assert.equal(sent[31][0], adjusted ? 248 : 250);
   }
