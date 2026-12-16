@@ -1,0 +1,4 @@
+/staging https://pulse-staging.gateweave.com/ 301
+/staging/ https://pulse-staging.gateweave.com/ 301
+/staging/* https://pulse-staging.gateweave.com/ 301
+/favicon.ico /favicon.svg 301

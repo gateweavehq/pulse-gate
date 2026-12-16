@@ -121,7 +121,10 @@ test("every external homepage link uses the shared inline SVG", () => {
 test("marketing build includes privacy routing and crawl files", () => {
   assert.ok(readdirSync(site).includes("privacy.html"));
   // Workers static assets serve /privacy from privacy.html by default; a /privacy rewrite would loop with that redirect.
-  assert.ok(!readdirSync(site).includes("_redirects"));
+  const redirects = read("_redirects");
+  assert.doesNotMatch(redirects, /^\/privacy\b/m);
+  assert.match(redirects, /^\/favicon\.ico \/favicon\.svg 301$/m);
+  assert.match(redirects, /^\/staging\/\* https:\/\/pulse-staging\.gateweave\.com\/ 301$/m);
   assert.match(read("robots.txt"), /^Sitemap: https:\/\/pulse\.gateweave\.com\/sitemap\.xml$/m);
   const urls = [...read("sitemap.xml").matchAll(/<loc>(.*?)<\/loc>/g)].map(match => match[1]);
   assert.deepEqual(urls.sort(), ["https://pulse.gateweave.com/", "https://pulse.gateweave.com/beta", "https://pulse.gateweave.com/privacy"]);
