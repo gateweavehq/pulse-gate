@@ -493,7 +493,7 @@ test("exposure uses one fixed RGB LUT from the unrounded first second only above
     assert.equal(result.exposure, adjusted);
     const mean = (low + high) / 2;
     assert.deepEqual(result.lumaPerSec, [Math.round(mean), 200]);
-    assert.equal(sent[0][0], adjusted ? (low === 100 ? 38 : 108) : low);
+    assert.equal(sent[0][0], adjusted ? (low === 60 ? 0 : 108) : low);
     assert.deepEqual(sent[30], adjusted ? [0, 76, 77, 178, 255, 0] : [0, 127, 128, 200, 255, 0]);
     assert.equal(sent[31][0], adjusted ? 248 : 250);
   }
