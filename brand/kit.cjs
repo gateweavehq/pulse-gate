@@ -24,10 +24,11 @@ const files = {
   "ring-state-rejected.svg": head(120, 120, "Rejected") + `<circle cx="60" cy="60" r="46" fill="none" stroke="#3a4a40" stroke-width="10"/><line x1="34" y1="60" x2="86" y2="60" stroke="#8a978e" stroke-width="7" stroke-linecap="round"/></svg>`,
   // Waiting state, animated with SMIL (no script); a static frame shows the full pulse.
   "ring-state-waiting-animated.svg": head(120, 120, "Waiting for approval") +
+    `<style>.spin{transform-origin:60px 60px;animation:spin 1.6s linear infinite}.beat{stroke-dasharray:44 110;animation:beat 1.4s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}@keyframes beat{from{stroke-dashoffset:154}to{stroke-dashoffset:0}}@media (prefers-reduced-motion: reduce){.spin,.beat{animation:none}.beat{stroke-dasharray:none}}</style>` +
     `<circle cx="60" cy="60" r="46" fill="none" stroke="#ffffff1a" stroke-width="10"/>` +
-    `<circle cx="60" cy="60" r="46" fill="none" stroke="${C.mint}" stroke-width="10" stroke-linecap="round" stroke-dasharray="64 225"><animateTransform attributeName="transform" type="rotate" from="0 60 60" to="360 60 60" dur="1.6s" repeatCount="indefinite"/></circle>` +
+    `<circle class="spin" cx="60" cy="60" r="46" fill="none" stroke="${C.mint}" stroke-width="10" stroke-linecap="round" stroke-dasharray="64 225"/>` +
     `<polyline points="${PULSE}" fill="none" stroke="#ffffff2e" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>` +
-    `<polyline points="${PULSE}" fill="none" stroke="${C.cream}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="44 110"><animate attributeName="stroke-dashoffset" from="154" to="0" dur="1.4s" repeatCount="indefinite"/></polyline></svg>`,
+    `<polyline class="beat" points="${PULSE}" fill="none" stroke="${C.cream}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   // App icon: deep green gradient tile, glass highlight, cream ring, mint pulse
   "app-icon.svg": head(1024, 1024, "PulseGate") +
     `<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${C.emerald}"/><stop offset=".5" stop-color="${C.green}"/><stop offset="1" stop-color="${C.deep}"/></linearGradient>` +
@@ -37,8 +38,8 @@ const files = {
 };
 
 // Lockups: ring + wordmark. The wordmark is live text in the brand typeface; outline it before print.
-const word = (text, accent, font) => `<text x="150" y="82" font-family="${font}" font-weight="800" font-size="64" letter-spacing="-2.2" fill="${text}">Pulse<tspan fill="${accent}">Gate</tspan></text>`;
-const FONT = "Geist, 'Plus Jakarta Sans', Inter, sans-serif";
+const word = (text, accent, font) => `<text x="150" y="82" font-family="${font}" font-weight="800" font-size="64" letter-spacing="-2.56" fill="${text}">Pulse<tspan fill="${accent}">Gate</tspan></text>`;
+const FONT = "'Plus Jakarta Sans', Inter, sans-serif";
 files["lockup-on-light.svg"] = head(540, 120, "PulseGate") + `<g transform="translate(8 8) scale(.87)">${ring(C.green, C.ink)}</g>` + word(C.ink, C.green, FONT) + "</svg>";
 files["lockup-on-dark.svg"] = head(540, 120, "PulseGate") + `<g transform="translate(8 8) scale(.87)">${ring(C.mint, C.cream)}</g>` + word(C.cream, C.mint, FONT) + "</svg>";
 
