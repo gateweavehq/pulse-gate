@@ -13,3 +13,12 @@
 /
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; worker-src 'self'; manifest-src 'self'
+
+/vision/vision_bundle.mjs
+  Content-Type: text/javascript
+
+/vision/vision_wasm_internal.wasm
+  Content-Type: application/wasm
+
+/vision/vision_wasm_nosimd_internal.wasm
+  Content-Type: application/wasm
