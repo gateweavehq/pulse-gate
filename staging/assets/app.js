@@ -671,7 +671,7 @@ function guideErrorCode(error) {
   }
   const message = typeof error === "string" ? error : error?.message;
   if (typeof message === "string") {
-    if (/webgl|context/i.test(message)) return "webgl";
+    if (/webgl|\bgl context\b/i.test(message)) return "webgl";
     if (/\.tflite|\bmodel\b/i.test(message)) return "model";
   }
   return "other";

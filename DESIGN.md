@@ -285,9 +285,11 @@ the turn and return window triggers a silent reminder. The one-decimal
 share of checks with a face accompanies the clip in the `X-Client-Face`
 header. `X-Face-Size` gives the median face width fraction from single-face checks during recording, rounded to 0.05. `X-Framed` indicates a canvas recording (1) or raw video (0).
 `X-Guide` reports ok, load_failed, no_wasm, timeout or detect_error for logging.
-On load failure, `X-Guide-Error` pairs GPU and CPU codes. Shared import,
-fileset or timeout failures apply to both slots. The Worker validates the
-pair for logging only and sends neither code to the container.
+On load failure, `X-Guide-Error` pairs GPU and CPU codes. Shared import and
+fileset failures apply to both slots. A timeout sets the CPU code to
+`timeout` and keeps any known GPU code (for example, `gpu:webgl,cpu:timeout`).
+If the GPU code is unknown, both codes are `timeout`. The Worker validates
+the pair for logging only and sends neither code to the container.
 `X-Default-Zoom: 1` marks a fixed zoom recording with `X-Face-Size: na`.
 `X-Canvas-Luma` gives the rounded mean brightness of the framed recording.
 `X-Rec-Mime` gives the recording format (mp4, webm or other).
