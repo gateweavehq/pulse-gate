@@ -1711,6 +1711,7 @@ details p { margin: 0 0 14px; }
 .home summary { padding-block: 18px; }
 .home footer { padding-block: 42px; align-items: baseline; }
 .home footer .brand { font-size: 18px; letter-spacing: -.03em; }
+.home footer .brand .by { font: 500 15px var(--body-font), sans-serif; letter-spacing: 0; opacity: .72; }
 .home footer small { margin: -4px 0 0; font-size: 12px; }
 @media (max-width: 1080px) {
   .decisions { grid-template-columns: 1.9fr 1fr; }
@@ -1728,7 +1729,7 @@ details p { margin: 0 0 14px; }
 @media (max-width: 700px) {
   .home .mast { padding-block: 14px; }
   .home .brand { gap: 5px; font-size: 20px; }
-  .home .brand img { width: 32px; height: 32px; }
+  .home .brand img { width: auto; height: 32px; }
   .home .nav-beta { font-size: 12px; padding-inline: 10px; }
   .home .intro { padding-block: 40px 52px; gap: 32px; }
   .home .hero p { margin-top: 19px; font-size: 17px; }
