@@ -44,7 +44,8 @@ for (const [host, output, required] of [
 
 test("each matching path serves a single copy of each expected header", () => {
   const base = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-  const paths = [[site, "/"], [site, "/privacy"], [staging, "/"], [staging, "/vision/vision_bundle.mjs"], [staging, "/styles.css"], [staging, "/app.js"],
+  const paths = [[site, "/"], [site, "/privacy"], [staging, "/"], [staging, "/vision/vision_bundle.mjs"],
+    [staging, "/vision/vision_wasm_internal.wasm"], [staging, "/vision/vision_wasm_nosimd_internal.wasm"], [staging, "/styles.css"], [staging, "/app.js"],
     [staging, "/sw.js"], [staging, "/staging/sw.js"]];
   for (const [output, path] of paths) {
     const headers = {};
@@ -70,6 +71,8 @@ test("each matching path serves a single copy of each expected header", () => {
       "permissions-policy": [`camera=${output === staging ? "(self)" : "()"}, microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)`],
       "referrer-policy": ["no-referrer"],
       "x-content-type-options": ["nosniff"],
+      ...(path.endsWith(".mjs") && { "content-type": ["text/javascript"] }),
+      ...(path.endsWith(".wasm") && { "content-type": ["application/wasm"] }),
       ...(path.endsWith("/sw.js") && { "cache-control": ["no-cache"] }),
     }, path);
   }

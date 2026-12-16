@@ -323,7 +323,7 @@ export function liveServer({
         if (frames.length % 30) lumaPerSec.push(Math.round(sum / (frames.length % 30)));
         if (firstMean === undefined && srcCount) firstMean = srcSum / srcCount;
         const exposure = exposureTable(firstMean);
-        metadata = { ...metadata, lumaPerSec, exposure: exposure ? 1 : 0 };
+        metadata = { ...metadata, lumaPerSec, srcLuma: firstMean == null ? "na" : Math.round(firstMean), exposure: exposure ? 1 : 0 };
         const sdk = sdkModule ?? createRequire(import.meta.url)("@smartspectra/node-sdk");
         const started = performance.now();
         const first = await analyze(schedule, frames, sdk, drain, job, exposure);

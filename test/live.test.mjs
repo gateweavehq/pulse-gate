@@ -128,7 +128,7 @@ for (const mode of [
     const pass = ["pass", "boundary", "breathing"].includes(mode);
     assert.equal(result.reason, pass ? null : mode === "early" ? "step_missed:turn-left" : mode);
     assert.equal(result.pass, pass);
-    assert.deepEqual(Object.keys(result).sort(), ["covered", "exposure", "faceCoverage", "frames", "liveSignal", "lumaPerSec", "pass", ...(mode === "processing_error" ? [] : ["passUsed"]), "perSec", "reason", "rotation", "srcH", "srcW", "steps", "total"]);
+    assert.deepEqual(Object.keys(result).sort(), ["covered", "exposure", "faceCoverage", "frames", "liveSignal", "lumaPerSec", "pass", ...(mode === "processing_error" ? [] : ["passUsed"]), "perSec", "reason", "rotation", "srcH", "srcLuma", "srcW", "steps", "total"]);
     assert.deepEqual([result.srcW, result.srcH, result.rotation], [1280, 960, -90]);
     for (const step of result.steps) assert.deepEqual(Object.keys(step).sort(), ["action", "detected", "reactionMs"]);
     if (pass)
@@ -487,6 +487,7 @@ test("exposure ignores the gray padding of a zoomed-out clip", async t => {
       },
     });
     const result = await (await ctx.post()).json();
+    assert.equal(result.srcLuma, source);
     assert.equal(result.exposure, adjusted, `source ${source} pad ${pad}`);
   }
 });
@@ -498,7 +499,9 @@ test("exposure stays off when the first second is all padding", async t => {
       for (let i = 0; i < 30; i++) yield Buffer.alloc(18, 250);
     },
   });
-  assert.equal((await (await ctx.post()).json()).exposure, 0);
+  const result = await (await ctx.post()).json();
+  assert.equal(result.srcLuma, "na");
+  assert.equal(result.exposure, 0);
 });
 
 test("exposure uses one fixed RGB LUT from the unrounded first second only above 150", async t => {
@@ -515,6 +518,7 @@ test("exposure uses one fixed RGB LUT from the unrounded first second only above
     const result = await (await ctx.post()).json();
     assert.equal(result.exposure, adjusted);
     const mean = (low + high) / 2;
+    assert.equal(result.srcLuma, Math.round(mean));
     assert.deepEqual(result.lumaPerSec, [Math.round(mean), 200]);
     assert.equal(sent[0][0], adjusted ? (low === 100 ? 38 : 108) : low);
     assert.deepEqual(sent[30], adjusted ? [0, 76, 77, 178, 255, 0] : [0, 127, 128, 200, 255, 0]);

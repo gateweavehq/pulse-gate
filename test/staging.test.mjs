@@ -103,10 +103,11 @@ async function setup(t, beforeApprovers) {
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
   async function request(route, { method = "POST", body = {}, raw, contentType = "application/json", key = env.STAGING_ACCESS_KEY,
-    cookie, ip, userAgent, guide, defaultZoom, clientFace, faceSize, framed, canvasLuma, recMime, keepClip, headerOrigin = origin, urlOrigin = origin } = {}) {
+    cookie, ip, userAgent, guide, guideErr, defaultZoom, clientFace, faceSize, framed, canvasLuma, recMime, keepClip, headerOrigin = origin, urlOrigin = origin } = {}) {
     const path = route.startsWith("/") ? route : api + route;
     const headers = { Origin: headerOrigin, "Content-Type": contentType };
     if (headerOrigin === null) delete headers.Origin;
+    if (guideErr) headers["X-Guide-Error"] = guideErr;
     if (guide) headers["X-Guide"] = guide;
     if (defaultZoom) headers["X-Default-Zoom"] = defaultZoom;
     if (framed) headers["X-Framed"] = framed;
@@ -2838,6 +2839,47 @@ async function liveAccount(t) {
   return { ...ctx, id, start, submit, enable, calls };
 }
 
+test("LiveCheck sleeps after two idle minutes", () => {
+  assert.match(readFileSync("worker/container.mts", "utf8"), /sleepAfter = "2m"/);
+});
+
+test("browser verdict logs only valid guide pairs and integer source brightness", async t => {
+  const info = t.mock.method(logger, "info", () => {});
+  const log = t.mock.method(console, "log", () => {});
+  for (const [guideErr, srcLuma, validGuide, validLuma = validGuide] of [
+    ["gpu:wasm_compile,cpu:wasm_runtime", 255, true],
+    ["gpu:import,cpu:fileset", 0, true],
+    ["gpu:csp,cpu:webgl", 128, true],
+    ["gpu:model,cpu:memory", 1, true],
+    ["gpu:timeout,cpu:other", 254, true],
+    ["gpu:private,cpu:other", -1, false],
+    ["gpu:webgl,cpu:private", 256, false],
+    ["cpu:webgl,gpu:model", 1.5, false],
+    ["gpu:webgl,cpu:model private", "100", false],
+    ["gpu:webgl,cpu:model" + "private".repeat(100), null, false],
+    ["gpu:other", "private", false],
+    ["gpu:other,cpu:csp", "0", true, false],
+    ["gpu:webgl, cpu:model", 100, false, true],
+  ]) {
+    const { start, enable, request, cookie } = await liveAccount(t);
+    enable(false, init => {
+      assert.equal(new Headers(init.headers).has("X-Guide-Error"), false);
+      return Response.json({ pass: false, reason: "no_face", srcLuma });
+    });
+    const { nonce } = await ok(await start());
+    await ok(await request("live/submit?nonce=" + nonce, {
+      cookie, raw: "clip", contentType: "video/mp4", guide: "load_failed", guideErr,
+    }));
+    const fields = info.mock.calls.at(-1).arguments[1];
+    const expected = [validGuide ? guideErr : "na", validLuma ? srcLuma : "na"];
+    assert.deepEqual([fields.guideErr, fields.srcLuma], expected);
+    assert.ok(log.mock.calls.at(-1).arguments[0].endsWith(` guideErr=${expected[0]} srcLuma=${expected[1]}`));
+  }
+  for (const mock of [info.mock, log.mock]) {
+    assert.doesNotMatch(JSON.stringify(mock.calls.map(call => call.arguments)), /private/);
+  }
+});
+
 test("browser forwards only validated face sizes and framing flags to the live container", async t => {
   const { start, enable, request, cookie } = await liveAccount(t);
   const forwarded = [];
@@ -2865,7 +2907,7 @@ for (const guide of ["load_failed", "timeout", "no_wasm", "detect_error"]) {
     }));
     const fields = info.mock.calls.at(-1).arguments[1];
     assert.deepEqual([fields.guide, fields.defaultZoom], [guide, "1"]);
-    assert.ok(log.mock.calls.at(-1).arguments[0].endsWith(" guide=" + guide + " defaultZoom=1"));
+    assert.ok(log.mock.calls.at(-1).arguments[0].endsWith(" guide=" + guide + " defaultZoom=1 guideErr=na srcLuma=na"));
   });
 }
 
@@ -2898,16 +2940,16 @@ test("browser verdict log has only a safe reason, rounded coverage, frame count 
     ["Other 123", "desktop", "id=123 nonce=secret", "processing_error"],
   ]) {
     enable(false, () => Response.json({ pass: !reason, reason, faceCoverage: 0.863, frames: 375, pulse: 79,
-      exposure: 1, passUsed: 2, srcW: 1280, srcH: 960, rotation: -90, reactionMs: 350, covered: 28, total: 32, lumaPerSec: Array(13).fill(255), probeErr: "parse", perSec: [30,29,21,25,25,17,0,1,0,2,29,30,15] }));
+      srcLuma: 183, exposure: 1, passUsed: 2, srcW: 1280, srcH: 960, rotation: -90, reactionMs: 350, covered: 28, total: 32, lumaPerSec: Array(13).fill(255), probeErr: "parse", perSec: [30,29,21,25,25,17,0,1,0,2,29,30,15] }));
     const { nonce } = await ok(await start());
     await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", userAgent, guide: "ok", defaultZoom: "0", faceSize: "0.35", clientFace: "0.8", framed: "1", canvasLuma: "0", recMime: "mp4" }));
     assert.deepEqual(info.mock.calls.at(-1).arguments, ["live_check verdict", {
       reason: expected, coverage: "0.9", frames: 375, ua, bins: "28/32", perSec: "30,29,21,25,25,17,0,1,0,2,29,30,15",
       clientFace: "0.8", srcW: 1280, srcH: 960, rotation: -90, framed: "1",
-      lumaPerSec: Array(13).fill(255).join(","), probeErr: "parse", canvasLuma: 0, recMime: "mp4", faceSize: "0.35", exposure: 1, pass: 2, guide: "ok", defaultZoom: "0",
+      lumaPerSec: Array(13).fill(255).join(","), probeErr: "parse", canvasLuma: 0, recMime: "mp4", faceSize: "0.35", exposure: 1, pass: 2, guide: "ok", defaultZoom: "0", guideErr: "na", srcLuma: 183,
     }]);
     assert.deepEqual(log.mock.calls.at(-1).arguments, [
-      `live_check verdict reason=${expected} coverage=0.9 frames=375 ua=${ua} bins=28/32 perSec=30,29,21,25,25,17,0,1,0,2,29,30,15 clientFace=0.8 srcW=1280 srcH=960 rotation=-90 framed=1 lumaPerSec=${Array(13).fill(255).join(",")} probeErr=parse canvasLuma=0 recMime=mp4 faceSize=0.35 exposure=1 pass=2 guide=ok defaultZoom=0`,
+      `live_check verdict reason=${expected} coverage=0.9 frames=375 ua=${ua} bins=28/32 perSec=30,29,21,25,25,17,0,1,0,2,29,30,15 clientFace=0.8 srcW=1280 srcH=960 rotation=-90 framed=1 lumaPerSec=${Array(13).fill(255).join(",")} probeErr=parse canvasLuma=0 recMime=mp4 faceSize=0.35 exposure=1 pass=2 guide=ok defaultZoom=0 guideErr=na srcLuma=183`,
     ]);
   }
   assert.equal(info.mock.callCount(), 3);
@@ -2927,14 +2969,14 @@ test("browser logs only after acceptance and reports not_accepted on a lost race
   assert.equal((await submit((await ok(await start())).nonce)).status, 200);
   const fields = info.mock.calls.at(-1).arguments[1];
   assert.deepEqual([fields.faceSize, fields.exposure, fields.pass], ["na", "na", "na"]);
-  assert.deepEqual(events, [["live_check verdict reason=pass coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na", 1]]);
+  assert.deepEqual(events, [["live_check verdict reason=pass coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na guideErr=na srcLuma=na", 1]]);
   const { nonce } = await ok(await start());
   enable(true, () => {
     sql.prepare("DELETE FROM staging_presence WHERE id = ?").run(nonce);
     return verdict();
   });
   assert.equal((await submit(nonce)).status, 409);
-  assert.deepEqual(events.slice(1), [["live_check verdict reason=not_accepted coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na", 1]]);
+  assert.deepEqual(events.slice(1), [["live_check verdict reason=not_accepted coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na guideErr=na srcLuma=na", 1]]);
 });
 
 test("browser legacy three-step server row still binds its receipt claim", async t => {
@@ -3144,10 +3186,10 @@ test("browser verdict rejects extra fields and invalid counts", async t => {
   assert.deepEqual(info.mock.calls[0].arguments, ["live_check verdict", {
     reason: "no_face", coverage: "0.4", frames: 30, ua: "desktop", bins: "0/0", perSec: "",
     clientFace: "na", srcW: "na", srcH: "na", rotation: "na", framed: "na",
-    lumaPerSec: "na", probeErr: "na", canvasLuma: "na", recMime: "na", faceSize: "na", exposure: "na", pass: "na", guide: "na", defaultZoom: "na",
+    lumaPerSec: "na", probeErr: "na", canvasLuma: "na", recMime: "na", faceSize: "na", exposure: "na", pass: "na", guide: "na", defaultZoom: "na", guideErr: "na", srcLuma: "na",
   }]);
   assert.deepEqual(log.mock.calls.map(call => call.arguments), [
-    ["live_check verdict reason=no_face coverage=0.4 frames=30 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na"],
+    ["live_check verdict reason=no_face coverage=0.4 frames=30 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na guideErr=na srcLuma=na"],
   ]);
 });
 

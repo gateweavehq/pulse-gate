@@ -243,6 +243,15 @@ function changed(result: WriteResult): boolean {
   return result.success && result.meta.changes === 1;
 }
 
+const guideCodes = new Set(["import", "fileset", "wasm_compile", "wasm_runtime", "csp", "webgl", "model", "memory", "timeout", "other"]);
+
+function guideError(value: string | null) {
+  // Two 12-character codes plus "gpu:" and ",cpu:".
+  if (!value || value.length > 33) return "na";
+  const pair = /^gpu:([a-z_]+),cpu:([a-z_]+)$/.exec(value);
+  return pair && guideCodes.has(pair[1]) && guideCodes.has(pair[2]) ? value : "na";
+}
+
 async function boundedBody(request: Request, limit = 16_384): Promise<Uint8Array<ArrayBuffer> | Response> {
   const reader = request.body?.getReader();
   if (!reader) return json({ error: "invalid_request" }, 400);
@@ -293,6 +302,7 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     signal = AbortSignal.timeout(90_000);
     const fraction = request.headers.get("X-Face-Size") ?? "";
     const faceSize = /^(0\.[0-9][05]|1\.00)$/.test(fraction) ? fraction : "na";
+    const guideErr = guideError(request.headers.get("X-Guide-Error"));
     const status = request.headers.get("X-Guide") ?? "";
     const guide = /^(ok|load_failed|no_wasm|timeout|detect_error)$/.test(status) ? status : "na";
     const zoom = request.headers.get("X-Default-Zoom");
@@ -308,7 +318,7 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     }
     if (!response.ok) return fail(503);
     const result = await response.json<{ pass: boolean; reason: string; faceCoverage: number; frames: number;
-      exposure: number; passUsed: number; covered: number; total: number; perSec: number[]; lumaPerSec: number[]; probeErr: string; srcW: number; srcH: number; rotation: number }>();
+      srcLuma?: number | "na"; exposure: number; passUsed: number; covered: number; total: number; perSec: number[]; lumaPerSec: number[]; probeErr: string; srcW: number; srcH: number; rotation: number }>();
     const reasons = ["not_accepted", "no_face", "too_short", "processing_error", "no_live_signal",
       "step_missed:turn-left", "step_missed:turn-right", "step_missed:close-eyes"];
     let reason = reasons.includes(result.reason) ? result.reason : "processing_error";
@@ -321,6 +331,7 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
       ? covered + "/" + total : "0/0";
     const counts = Array.isArray(perSec) && perSec.length === Math.ceil(frames / 30)
       && perSec.every(n => Number.isInteger(n) && n >= 0 && n <= 30) ? perSec.join(",") : "";
+    const srcLuma = typeof result.srcLuma === "number" && Number.isInteger(result.srcLuma) && result.srcLuma >= 0 && result.srcLuma <= 255 ? result.srcLuma : "na";
     const lumaPerSec = frames && Array.isArray(result.lumaPerSec) && result.lumaPerSec.length === Math.ceil(frames / 30)
       && result.lumaPerSec.every(n => Number.isInteger(n) && n >= 0 && n <= 255) ? result.lumaPerSec.join(",") : "na";
     const probeErr = ["exit", "timeout", "parse", "nostream"].includes(result.probeErr) ? result.probeErr : "na";
@@ -346,10 +357,10 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
       if (keep && env.CLIPS && clip instanceof Uint8Array) {
         ctx.waitUntil(storeClip(env.CLIPS, policy.days, clip, type, { reason, coverage: coverage.toFixed(1), ua, framed }));
       }
-      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed} lumaPerSec=${lumaPerSec} probeErr=${probeErr} canvasLuma=${canvasLuma} recMime=${recMime} faceSize=${faceSize} exposure=${exposure} pass=${pass} guide=${guide} defaultZoom=${defaultZoom}`);
+      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed} lumaPerSec=${lumaPerSec} probeErr=${probeErr} canvasLuma=${canvasLuma} recMime=${recMime} faceSize=${faceSize} exposure=${exposure} pass=${pass} guide=${guide} defaultZoom=${defaultZoom} guideErr=${guideErr} srcLuma=${srcLuma}`);
       Sentry.logger.info("live_check verdict", {
         reason, coverage: coverage.toFixed(1), frames, bins, perSec: counts, clientFace, ua, srcW, srcH, rotation, framed,
-        lumaPerSec, probeErr, canvasLuma, recMime, faceSize, exposure, pass, guide, defaultZoom,
+        lumaPerSec, probeErr, canvasLuma, recMime, faceSize, exposure, pass, guide, defaultZoom, guideErr, srcLuma,
       });
     }
     return json({ pass: false, reason });

@@ -285,6 +285,9 @@ the turn and return window triggers a silent reminder. The one-decimal
 share of checks with a face accompanies the clip in the `X-Client-Face`
 header. `X-Face-Size` gives the median face width fraction from single-face checks during recording, rounded to 0.05. `X-Framed` indicates a canvas recording (1) or raw video (0).
 `X-Guide` reports ok, load_failed, no_wasm, timeout or detect_error for logging.
+On load failure, `X-Guide-Error` pairs GPU and CPU codes. Shared import,
+fileset or timeout failures apply to both slots. The Worker validates the
+pair for logging only and sends neither code to the container.
 `X-Default-Zoom: 1` marks a fixed zoom recording with `X-Face-Size: na`.
 `X-Canvas-Luma` gives the rounded mean brightness of the framed recording.
 `X-Rec-Mime` gives the recording format (mp4, webm or other).
@@ -372,7 +375,7 @@ The Worker logs the final verdict reason, rounded time coverage, frame count,
 device class, covered and total bins (`bins`), landmark frame counts for
 each second including the turn (`perSec`, 0 to 30), and the local share
 (`clientFace` or `na`). It also logs video size (`srcW`, `srcH`), rotation,
-framing (`framed`), guide status (`guide`) and use of the default zoom (`defaultZoom`). It logs median face width as a fraction of camera width (`faceSize`, rounded to 0.05), whether exposure was adjusted (`exposure`, 0 or 1) and the pass used (`pass`, 1 or 2). Unavailable fields use `na`. It records average brightness during canvas recording (`canvasLuma`), average decoded brightness each second (`lumaPerSec`), recording format (`recMime`) and the video probe error category (`probeErr`). These fields go to the console and
+framing (`framed`), guide status (`guide`) and use of the default zoom (`defaultZoom`). It logs median face width as a fraction of camera width (`faceSize`, rounded to 0.05), whether exposure was adjusted (`exposure`, 0 or 1) and the pass used (`pass`, 1 or 2). Unavailable fields use `na`. If the face guide fails to load, we log a technical error category (`guideErr`) for the GPU and CPU delegates. It carries no personal data or error message. We log the rounded mean brightness of the first second excluding gray padding (`srcLuma`). The Worker records average brightness during canvas recording (`canvasLuma`), average decoded brightness each second (`lumaPerSec`), recording format (`recMime`) and the video probe error category (`probeErr`). These fields go to the console and
 to Sentry Logs in the EU when enabled. A container pass that fails acceptance logs `not_accepted`. A current pass enters the hashed presence and passkey transaction as
 `smartspectra-server`. Receipts carry the one turn or all three step names
 for an older accepted result. A single turn offers less replay resistance

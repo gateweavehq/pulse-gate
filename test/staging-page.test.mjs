@@ -2573,11 +2573,13 @@ async function guidedPage({ consent, userAgent = "desktop", height = 100, noWasm
     cancelAnimationFrame() { next = null; },
     setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
     clearTimeout(ms) { timers.delete(ms); },
-    async loadFaceDetector() {
+    async loadFaceDetector(attempt) {
       if (slow) await loaded.promise;
       if (unavailable) return context.createFaceDetector({
-        async createFromOptions() { throw new Error("offline"); },
-      }, {});
+        async createFromOptions(files, { baseOptions }) {
+          throw new Error(baseOptions.delegate === "GPU" ? "WebGL private" : "private.tflite");
+        },
+      }, {}, attempt);
       return {
         detectForVideo() {
           reads++;
@@ -2649,6 +2651,36 @@ async function guidedPage({ consent, userAgent = "desktop", height = 100, noWasm
   } };
 }
 
+test("face guide maps shared loader failures to both delegates", async () => {
+  const { context } = await mobilePage();
+  for (const stage of ["import", "fileset"]) {
+    const attempt = {};
+    context.importVision = async () => {
+      if (stage === "import") throw Error("private");
+      return { FilesetResolver: { async forVisionTasks(path) {
+        assert.equal(path, "/vision");
+        throw Error("private");
+      } } };
+    };
+    await assert.rejects(context.loadFaceDetector(attempt), /private/);
+    assert.equal(attempt.guideErr, `gpu:${stage},cpu:${stage}`);
+  }
+});
+
+test("face guide classifies delegate errors without copying messages", async () => {
+  const { context } = await mobilePage();
+  for (const [error, code] of [
+    [new WebAssembly.CompileError(), "wasm_compile"], [new WebAssembly.LinkError(), "wasm_compile"],
+    [new WebAssembly.RuntimeError(), "wasm_runtime"], [new EvalError(), "csp"],
+    [new DOMException("private", "SecurityError"), "csp"], [new RangeError("WebGL"), "memory"],
+    [{ name: "out of memory" }, "memory"], [{ name: "OutOfMemoryError" }, "memory"],
+    [new DOMException("", "TimeoutError"), "timeout"],
+    [Error("WebGL private"), "webgl"], [Error("lost context"), "webgl"],
+    [Error("private.TFLITE"), "model"], [Error("Failed to parse model"), "model"],
+    [Error("private timeout CompileError"), "other"], [null, "other"],
+  ]) assert.equal(context.guideErrorCode(error), code);
+});
+
 test("face guide retries GPU initialization on CPU with a fresh canvas", async () => {
   const { context } = await mobilePage();
   const calls = [];
@@ -2660,7 +2692,7 @@ test("face guide retries GPU initialization on CPU with a fresh canvas", async (
       return detector;
     },
   };
-  assert.equal(await context.createFaceDetector(factory, {}), detector);
+  assert.equal(await context.createFaceDetector(factory, {}, {}), detector);
   assert.deepEqual(calls.map(c => c.baseOptions.delegate), ["GPU", "CPU"]);
   assert.ok(calls[1].canvas);
   assert.equal(calls[1].runningMode, "VIDEO");
@@ -2766,7 +2798,7 @@ test("face guide falls back to manual Start on detector load failure", async () 
   button.onclick();
   await flush();
   await finish();
-  assert.deepEqual({ ...requests[1].init.headers }, { "X-Guide": "load_failed", "X-Framed": "1", "X-Canvas-Luma": "110", "X-Rec-Mime": "webm" });
+  assert.deepEqual({ ...requests[1].init.headers }, { "X-Guide": "load_failed", "X-Guide-Error": "gpu:webgl,cpu:model", "X-Framed": "1", "X-Canvas-Luma": "110", "X-Rec-Mime": "webm" });
 });
 
 test("browser preview has a readiness border and no positioning prompt", () => {
@@ -2897,6 +2929,7 @@ test("recording checks run without preview animation after a slow detector load"
   await tick(13250);
   await finish();
   assert.equal(requests[1].init.headers["X-Guide"], "timeout");
+  assert.equal(requests[1].init.headers["X-Guide-Error"], "gpu:timeout,cpu:timeout");
   assert.equal(requests[1].init.headers["X-Client-Face"], "0.5");
   assert.equal(requests[1].init.headers["X-Canvas-Luma"], "59");
 });

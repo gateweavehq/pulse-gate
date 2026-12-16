@@ -657,13 +657,46 @@ function lightMeter() {
   };
 }
 
-async function loadFaceDetector() {
-  const { FaceDetector, FilesetResolver } = await import("/vision/vision_bundle.mjs");
-  const files = await FilesetResolver.forVisionTasks("/vision");
-  return createFaceDetector(FaceDetector, files);
+function guideErrorCode(error) {
+  switch (error?.name) {
+    case "CompileError":
+    case "LinkError": return "wasm_compile";
+    case "RuntimeError": return "wasm_runtime";
+    case "SecurityError":
+    case "EvalError": return "csp";
+    case "RangeError":
+    case "out of memory":
+    case "OutOfMemoryError": return "memory";
+    case "TimeoutError": return "timeout";
+  }
+  const message = typeof error === "string" ? error : error?.message;
+  if (typeof message === "string") {
+    if (/webgl|context/i.test(message)) return "webgl";
+    if (/\.tflite|\bmodel\b/i.test(message)) return "model";
+  }
+  return "other";
 }
 
-async function createFaceDetector(FaceDetector, files) {
+function importVision() {
+  return import("/vision/vision_bundle.mjs");
+}
+
+async function loadFaceDetector(attempt) {
+  let vision, files;
+  let stage = "import";
+  try {
+    vision = await importVision();
+    stage = "fileset";
+    files = await vision.FilesetResolver.forVisionTasks("/vision");
+  } catch (error) {
+    // Both delegates depend on the same import and fileset.
+    attempt.guideErr ??= `gpu:${stage},cpu:${stage}`;
+    throw error;
+  }
+  return createFaceDetector(vision.FaceDetector, files, attempt);
+}
+
+async function createFaceDetector(FaceDetector, files, attempt) {
   function create(delegate) {
     return FaceDetector.createFromOptions(files, {
       baseOptions: { modelAssetPath: "/vision/blaze_face_short_range.tflite", delegate },
@@ -674,8 +707,14 @@ async function createFaceDetector(FaceDetector, files) {
   }
   try {
     return await create("GPU");
-  } catch {
-    return create("CPU");
+  } catch (error) {
+    attempt.gpuError = guideErrorCode(error);
+    try {
+      return await create("CPU");
+    } catch (cpuError) {
+      attempt.guideErr ??= `gpu:${attempt.gpuError},cpu:${guideErrorCode(cpuError)}`;
+      throw cpuError;
+    }
   }
 }
 
@@ -735,6 +774,7 @@ function guidePreview(attempt, video, start) {
   function fallback(reason) {
     if (closed || attempt.started || manual) return;
     attempt.guide = reason;
+    if (reason === "timeout") attempt.guideErr ??= `gpu:${attempt.gpuError ?? "timeout"},cpu:timeout`;
     attempt.defaultZoom = attempt.frame.defaultZoom();
     manual = true;
     status.textContent = "Look at the camera";
@@ -748,7 +788,7 @@ function guidePreview(attempt, video, start) {
   status.textContent = "Loading face guide…";
   if (!window.WebAssembly) return fallback("no_wasm");
   timeout = setTimeout(() => fallback("timeout"), 12000);
-  loadFaceDetector().then(loaded => {
+  loadFaceDetector(attempt).then(loaded => {
     if (closed) return loaded.close();
     detector = loaded;
     if (manual || attempt.started) return;
@@ -980,6 +1020,7 @@ async function startLive() {
         ...(keepClip ? { "X-Keep-Clip": "1" } : {}),
         "X-Rec-Mime": attempt.recMime,
         ...(attempt.canvasLuma !== undefined ? { "X-Canvas-Luma": String(attempt.canvasLuma) } : {}),
+        ...(attempt.guideErr ? { "X-Guide-Error": attempt.guideErr } : {}),
         "X-Guide": attempt.recordingReadFailed && !attempt.checks ? "detect_error" : attempt.guide,
         ...(attempt.usedFraming && attempt.defaultZoom ? { "X-Default-Zoom": "1", "X-Face-Size": "na" } : {}),
         "X-Framed": attempt.usedFraming ? "1" : "0",
