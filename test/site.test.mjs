@@ -102,7 +102,7 @@ test("homepage leads with payment approval and links to both lanes", () => {
   assert.doesNotMatch(html, /available now|launched|general availability|pricing|\$|€\/month/i);
   const hero = html.split('<div class="hero">')[1].split('</section>')[0];
   assert.ok(hero.includes('href="/beta">Join the Founding Beta'));
-  assert.match(hero, /href="#developers">.*Connect your agent/);
+  assert.match(hero, /href="#developers">.*For developers/);
   assert.match(html, /id="developers".*request_payment_approval.*get_approval_status.*pulse-gate#readme/s);
   assert.deepEqual([...html.matchAll(/<summary>(.*?)<\/summary>/g)].map(match => match[1]), [
     "What is PulseGate?", "Who is it for?", "How do agents connect?", "What happens with my camera?", "Can I use it yet?",
