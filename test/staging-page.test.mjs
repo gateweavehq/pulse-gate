@@ -2502,10 +2502,10 @@ test("judgeFraming names one problem at a time at the face count, size and light
       frame, { face, frame: background });
   assert.equal(context.judgeFraming(null, frame), "Look at the camera");
   assert.equal(context.judgeFraming(null, frame, null, true), "Only one face, please");
-  assert.equal(judge(11), "Move a little closer");
-  assert.equal(judge(12), null);
+  assert.equal(judge(7), "Move a little closer");
+  assert.equal(judge(8), null);
   assert.equal(judge(80), null);
-  assert.equal(judge(81), "Move back a little");
+  assert.equal(judge(81), null);
   assert.equal(judge(40, 15), null);
   assert.equal(judge(40, -16), null);
   assert.equal(judge(40, 0, 30), null);
@@ -2693,7 +2693,7 @@ test("face guide auto-starts at 1.5 seconds and sends the clip, framing flag and
   assert.deepEqual(Object.keys(JSON.parse(requests[0].init.body)), ["id"]);
   const upload = requests[1].init;
   assert.equal(await upload.body.text(), "original clip");
-  assert.deepEqual({ ...upload.headers }, { "X-Client-Face": "0.2", "X-Framed": "1", "X-Canvas-Luma": "110", "X-Rec-Mime": "webm" });
+  assert.deepEqual({ ...upload.headers }, { "X-Client-Face": "0.2", "X-Face-Size": "0.50", "X-Framed": "1", "X-Canvas-Luma": "110", "X-Rec-Mime": "webm" });
 });
 
 test("face guide falls back to manual Start on detector load failure", async () => {
@@ -2901,6 +2901,7 @@ test("recording checks recover after a failed camera read and count successful m
   assert.equal(reads(), before + 2);
   await finish();
   assert.equal(requests[1].init.headers["X-Client-Face"], "0.0");
+  assert.equal(requests[1].init.headers["X-Face-Size"], undefined);
 });
 
 test("clip checkbox is unticked, optional and sends the header only on opt-in", async () => {
@@ -2919,4 +2920,16 @@ test("clip checkbox is unticked, optional and sends the header only on opt-in", 
     assert.equal(requests[1].init.headers["X-Keep-Clip"], tick ? "1" : undefined);
     assert.equal(node("keep-clip").checked, false);
   }
+});
+
+test("face size rounds the median single-face camera width during recording to 0.05", async () => {
+  const { tick, face, finish, requests } = await guidedPage();
+  for (let t = 0; t <= 1500; t += 100) await tick(t);
+  for (const [index, width] of [90, 18, 33, 29].entries()) {
+    face.boundingBox.width = width;
+    await tick(1800 + index * 300);
+  }
+  await tick(3100, 2);
+  await finish();
+  assert.equal(requests[1].init.headers["X-Face-Size"], "0.30");
 });

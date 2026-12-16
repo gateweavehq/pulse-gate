@@ -128,7 +128,7 @@ for (const mode of [
     const pass = ["pass", "boundary", "breathing"].includes(mode);
     assert.equal(result.reason, pass ? null : mode === "early" ? "step_missed:turn-left" : mode);
     assert.equal(result.pass, pass);
-    assert.deepEqual(Object.keys(result).sort(), ["covered", "faceCoverage", "frames", "liveSignal", "lumaPerSec", "pass", "perSec", "reason", "rotation", "srcH", "srcW", "steps", "total"]);
+    assert.deepEqual(Object.keys(result).sort(), ["covered", "exposure", "faceCoverage", "frames", "liveSignal", "lumaPerSec", "pass", ...(mode === "processing_error" ? [] : ["passUsed"]), "perSec", "reason", "rotation", "srcH", "srcW", "steps", "total"]);
     assert.deepEqual([result.srcW, result.srcH, result.rotation], [1280, 960, -90]);
     for (const step of result.steps) assert.deepEqual(Object.keys(step).sort(), ["action", "detected", "reactionMs"]);
     if (pass)
@@ -476,4 +476,104 @@ test("ffprobe reads a fragmented MediaRecorder-style MP4 with the restricted MOV
   assert.ok(bytes.includes("moof"));
   writeFileSync(file, bytes);
   assert.deepEqual(await probe(bytes, file, new AbortController().signal), { srcW: 320, srcH: 240, rotation: 0 });
+});
+
+test("exposure uses one gain from the unrounded first second only above 150", async t => {
+  for (const [low, high, adjusted] of [[100, 200, 0], [100, 201, 1], [150, 250, 1]]) {
+    const sent = [];
+    const ctx = await setup(t, "too_short", {
+      async *decoder() {
+        for (let i = 0; i < 30; i++) yield Buffer.alloc(3, i < 15 ? low : high);
+        yield Buffer.from([50, 100, 200]);
+        yield Buffer.alloc(3, 250);
+      },
+      onFrame(frame) { sent.push([...frame]); },
+    });
+    const result = await (await ctx.post()).json();
+    assert.equal(result.exposure, adjusted);
+    const mean = (low + high) / 2;
+    assert.deepEqual(result.lumaPerSec, [Math.round(mean), 173]);
+    const gain = adjusted ? 120 / mean : 1;
+    assert.ok(Math.abs((sent[0][0] + sent[15][0]) / 2 - mean * gain) <= 0.5);
+    assert.deepEqual(sent[30], [50, 100, 200].map(v => Math.round(v * gain)));
+    assert.equal(sent[31][0], Math.round(250 * gain));
+  }
+});
+
+async function retryClip(t, { early = 2, retry = "pass", elapsed = 0, frames = 375 } = {}) {
+  let sessions = 0, destroyed = 0, now = 0;
+  if (elapsed) t.mock.method(performance, "now", () => now);
+  const pixels = [];
+  const ctx = await setup(t, "pass", {
+    async *decoder() {
+      // The first frame exercises RGB processing. Reuse a neutral filler for the remaining timestamps.
+      yield Buffer.alloc(640 * 480 * 3, 200);
+      const filler = Buffer.alloc(640 * 480 * 3, 200);
+      for (let i = 1; i < frames; i++) yield filler;
+    },
+    sdkModule: {
+      FrameTransform: {}, PixelFormat: {}, MetricType: {}, decodeMetrics: m => m,
+      SmartSpectraSDK: class extends EventEmitter {
+        index = 0;
+        session = ++sessions;
+        useCustomInput() {}
+        start() {}
+        sendFrame(frame, w, h, stride, format, timestamp) {
+          const i = this.index++;
+          if (!i) pixels.push([frame[0], frame[120 * stride + 159 * 3], frame[120 * stride + 160 * 3], frame[359 * stride + 479 * 3], frame[360 * stride]]);
+          const first = this.session === 1;
+          const missing = first ? i < 150 - early : retry === "worse";
+          const landmarks = missing ? [] : landmarksFor(i, timestamp, "pass");
+          if (!first && retry === "still") landmarks[0].value[0].x = 320;
+          this.emit("metrics", { face: { landmarks }, breathing: { rate: first || retry !== "silent" ? [{ value: 1 }] : [] } });
+          return true;
+        }
+        stopAsync() { now += elapsed; }
+        destroy() { destroyed++; }
+      },
+    },
+  });
+  const result = await (await ctx.post()).json();
+  assert.equal(destroyed, sessions);
+  assert.equal(sessions, early >= 3 || elapsed || frames === 690 ? 1 : 2);
+  assert.deepEqual(pixels[0], [120, 120, 120, 120, 120]);
+  if (sessions === 2) assert.deepEqual(pixels[1], [128, 128, 120, 120, 128]);
+  return result;
+}
+
+test("fallback retries two early landmarks but skips three", async t => {
+  const first = await retryClip(t, { early: 3 });
+  assert.equal(first.passUsed, 1);
+  const better = await retryClip(t);
+  assert.equal(better.passUsed, 2);
+  assert.equal(better.pass, true);
+  assert.equal(better.faceCoverage, 1);
+});
+
+test("fallback skips sufficient coverage even with no early landmarks", async t => {
+  const first = await retryClip(t, { early: 0, frames: 690 });
+  assert.equal(first.passUsed, 1);
+  assert.ok(first.faceCoverage >= 0.7);
+});
+
+test("fallback keeps the higher coverage first pass", async t => {
+  const result = await retryClip(t, { retry: "worse" });
+  assert.equal(result.passUsed, 1);
+  assert.equal(result.reason, "no_face");
+  assert.ok(result.faceCoverage > 0);
+});
+
+test("fallback requires its own turn and live signal", async t => {
+  for (const [retry, reason] of [["still", "step_missed:turn-left"], ["silent", "no_live_signal"]]) {
+    const result = await retryClip(t, { retry });
+    assert.equal(result.passUsed, 2);
+    assert.equal(result.pass, false);
+    assert.equal(result.reason, reason);
+  }
+});
+
+test("fallback skips retry when the first pass consumed too much of the job budget", async t => {
+  const result = await retryClip(t, { elapsed: 40000 });
+  assert.equal(result.passUsed, 1);
+  assert.equal(result.reason, "no_face");
 });

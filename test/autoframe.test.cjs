@@ -77,10 +77,33 @@ test("browser boxes use source pixels for centring, zoom limits, overflow and de
   const crop = box(115, 90, 100);
   assert.equal(crop.x + crop.w / 2, 165);
   assert.equal(crop.y + 0.33 * crop.w * 0.75, 135);
-  assert.equal(crop.w, 420);
+  assert.equal(crop.w, 500);
   assert.equal(box(200, 100, 10).w, 256);
-  assert.equal(box(0, 0, 550).w, 640);
+  assert.equal(box(0, 0, 550).w, 2750);
   assert.equal(box(0, 0, 100).x, -0.3 * crop.w);
-  assert.equal(outsideDeadband(box(136, 90, 100), crop), false);
-  assert.equal(outsideDeadband(box(137, 90, 100), crop), true);
+  assert.equal(outsideDeadband(box(140, 90, 100), crop), false);
+  assert.equal(outsideDeadband(box(141, 90, 100), crop), true);
+});
+
+test("browser zooms out around a large face and pads the whole source in gray", () => {
+  const { boxCrop, drawCrop } = require("../dist/crop.js");
+  const crop = boxCrop(640, 480, { originX: 160, originY: 80, width: 256, height: 256 });
+  assert.equal(256 / crop.w, 0.2);
+  const ctx = {
+    fillRect(...rect) {
+      assert.equal(this.fillStyle, "#808080");
+      assert.deepEqual(rect, [0, 0, 640, 480]);
+    },
+    drawImage(video, ...rect) { assert.deepEqual(rect, [0, 0, 640, 480, 176, 136, 320, 240]); },
+  };
+  drawCrop(ctx, {}, crop, 640, 480, "#808080");
+});
+
+test("browser caps zoom at the target on a wide camera and fits a tall source when zooming out", () => {
+  const { boxCrop } = require("../dist/crop.js");
+  const wide = boxCrop(1280, 720, { originX: 530, originY: 230, width: 220, height: 260 });
+  assert.equal(220 / wide.w, 0.2);
+  const tall = boxCrop(480, 800, { originX: 0, originY: 0, width: 150, height: 170 });
+  assert.ok(tall.x <= 0 && tall.y <= 0);
+  assert.ok(tall.x + tall.w >= 480 && tall.y + tall.w * 0.75 >= 800);
 });

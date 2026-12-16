@@ -2,6 +2,7 @@ export interface Crop { x: number; y: number; w: number }
 
 export const OUT_W = 640;
 export const OUT_H = 480;
+export const TARGET_FACE_WIDTH = 0.2;
 const ASPECT = OUT_H / OUT_W;
 // The face box takes about this share of the crop width: head, shoulders and upper chest.
 const FACE_SHARE = 1 / 4.2;
@@ -37,12 +38,12 @@ function clampCrop(c: Crop, srcW: number, srcH: number): Crop {
   return { w, x: Math.min(Math.max(-ox, c.x), srcW - w + ox), y: Math.min(Math.max(-oy, c.y), srcH - h + oy) };
 }
 
-/** Draw the part of the crop that lies inside the camera image; the rest stays black. */
-export function drawCrop(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, c: Crop, srcW: number, srcH: number): void {
+/** Draw the part of the crop that lies inside the camera image; fill the rest with the chosen background. */
+export function drawCrop(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, c: Crop, srcW: number, srcH: number, background = "#000"): void {
   const h = c.w * ASPECT;
   const sx = Math.max(0, c.x), sy = Math.max(0, c.y);
   const ex = Math.min(srcW, c.x + c.w), ey = Math.min(srcH, c.y + h);
-  ctx.fillStyle = "#000";
+  ctx.fillStyle = background;
   ctx.fillRect(0, 0, OUT_W, OUT_H);
   if (ex <= sx || ey <= sy) return;
   const k = OUT_W / c.w;
@@ -69,6 +70,28 @@ export function outsideDeadband(next: Crop, target: Crop): boolean {
 export function boxCrop(srcW: number, srcH: number, box: {
   originX: number; originY: number; width: number; height: number;
 }): Crop {
-  const { originX: x0, originY: y0, width, height } = box;
-  return targetCrop(srcW, srcH, { x0, y0, x1: x0 + width, y1: y0 + height });
+  const cx = box.originX + box.width / 2;
+  const cy = box.originY + box.height / 2;
+  const full = Math.min(srcW, srcH / ASPECT);
+  const w = Math.max(full * 0.4, box.width / TARGET_FACE_WIDTH);
+  if (w <= full) {
+    return clampCrop({ x: cx - w / 2, y: cy - FACE_Y * w * ASPECT, w }, srcW, srcH);
+  }
+  if (w < srcW) {
+    // Wide camera: crop horizontally at the target scale and pad vertically.
+    const h = w * ASPECT;
+    return {
+      w,
+      x: Math.max(0, Math.min(srcW - w, cx - w / 2)),
+      y: Math.max(srcH - h, Math.min(0, cy - h / 2)),
+    };
+  }
+  // Keep the entire source visible, centring on the face as far as the padding allows.
+  const width = Math.max(w, srcH / ASPECT);
+  const height = width * ASPECT;
+  return {
+    w: width,
+    x: Math.max(srcW - width, Math.min(0, cx - width / 2)),
+    y: Math.max(srcH - height, Math.min(0, cy - height / 2)),
+  };
 }

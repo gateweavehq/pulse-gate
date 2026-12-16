@@ -9,6 +9,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { collector, failure } from "./evaluate.mjs";
 
 const maxBytes = 25 * 1024 * 1024;
+const jobBudgetMs = 75_000;
 const frameSize = 640 * 480 * 3;
 
 function inputArgs(file) {
@@ -112,7 +113,28 @@ export async function* decode(bytes, file, signal) {
   }
 }
 
-async function analyze(schedule, frames, sdkModule, drain, job) {
+// One linear RGB gain for the entire clip, including any retry.
+function exposureTable(mean) {
+  if (!(mean > 150)) return;
+  return Uint8Array.from({ length: 256 }, (_, value) => Math.round(value * 120 / mean));
+}
+
+// Average each 2 by 2 block before replacing the source with the padded view.
+function halfSize(frame, scratch) {
+  const stride = 640 * 3;
+  for (let y = 0; y < 240; y++) {
+    let dst = (120 + y) * stride + 160 * 3;
+    let src = 2 * y * stride;
+    for (let x = 0; x < 320; x++, src += 3) {
+      for (let channel = 0; channel < 3; channel++, src++) {
+        scratch[dst++] = (frame[src] + frame[src + 3] + frame[src + stride] + frame[src + stride + 3] + 2) >> 2;
+      }
+    }
+  }
+  scratch.copy(frame);
+}
+
+async function analyze(schedule, frames, sdkModule, drain, job, exposure, scratch) {
   const { SmartSpectraSDK, MetricType, FrameTransform, PixelFormat, decodeMetrics, ProcessingStatus } = sdkModule;
   const sdk = new SmartSpectraSDK({
     apiKey: process.env.SMARTSPECTRA_API_KEY,
@@ -148,6 +170,10 @@ async function analyze(schedule, frames, sdkModule, drain, job) {
   const start = performance.now();
   for await (const frame of frames) {
     signal.throwIfAborted();
+    if (exposure) {
+      for (let i = 0; i < frame.length; i++) frame[i] = exposure[frame[i]];
+    }
+    if (scratch) halfSize(frame, scratch);
     const us = Math.round((count * 1e6) / 30);
     const delay = start + us / 1000 - performance.now();
     if (drain && delay > 0) await wait(delay, undefined, { signal });
@@ -188,7 +214,8 @@ export function liveServer({
     const controller = new AbortController();
     const job = { signal: controller.signal };
     const expire = () => controller.abort();
-    const totalTimer = setTimeout(expire, 75_000);
+    const deadline = performance.now() + jobBudgetMs;
+    const totalTimer = setTimeout(expire, jobBudgetMs);
     const bodyTimer = setTimeout(expire, 30_000);
     const expired = new Promise((_, reject) => {
       job.signal.addEventListener("abort", () => reject(job.signal.reason), { once: true });
@@ -196,12 +223,16 @@ export function liveServer({
     let file, metadata;
     // One active job, capped by ffmpeg at 690 RGB frames (607 MiB).
     const frames = [];
-    let destruction;
+    let destruction, scratch;
+    function destroySession() {
+      return destruction ??= Promise.resolve().then(() => job.sdk?.destroy());
+    }
     function reset() {
       for (const frame of frames) if (Buffer.isBuffer(frame)) frame.fill(0);
       frames.length = 0;
+      scratch?.fill(0);
       // A deadline can interrupt stopAsync or an already pending destroy.
-      return destruction ??= Promise.resolve().then(() => job.sdk?.destroy());
+      return destroySession();
     }
     async function run() {
       const schedule = JSON.parse(req.headers["x-live-plan"]);
@@ -228,12 +259,13 @@ export function liveServer({
         // Diagnostics are best effort and never determine the verdict.
         metadata = await probeClip(bytes, file, job.signal).catch(() => ({ probeErr: "exit" }));
         const lumaPerSec = [];
-        let sum = 0;
+        let sum = 0, firstMean;
         job.signal.throwIfAborted();
         for await (const frame of decoder(bytes, file, job.signal)) {
           frames.push(frame);
           sum += frameLuma(frame);
           if (frames.length % 30 === 0) {
+            firstMean ??= sum / 30;
             lumaPerSec.push(Math.round(sum / 30));
             sum = 0;
           }
@@ -241,15 +273,27 @@ export function liveServer({
         }
         job.signal.throwIfAborted();
         if (frames.length % 30) lumaPerSec.push(Math.round(sum / (frames.length % 30)));
-        metadata = { ...metadata, lumaPerSec };
-        const result = await analyze(
-          schedule,
-          frames,
-          sdkModule ?? createRequire(import.meta.url)("@smartspectra/node-sdk"),
-          drain,
-          job,
-        );
-        return [200, { ...result, ...metadata }];
+        const exposure = exposureTable(firstMean ?? sum / frames.length);
+        metadata = { ...metadata, lumaPerSec, exposure: exposure ? 1 : 0 };
+        const sdk = sdkModule ?? createRequire(import.meta.url)("@smartspectra/node-sdk");
+        const started = performance.now();
+        const first = await analyze(schedule, frames, sdk, drain, job, exposure);
+        // Only a complete evaluation below the coverage threshold returns no_face.
+        if (first.reason === "no_face" && first.perSec.slice(0, 5).reduce((a, b) => a + b, 0) < 3) {
+          await destroySession();
+          job.signal.throwIfAborted();
+          const now = performance.now();
+          const estimate = Math.max(now - started, frames.length * 1000 / 30 + drain);
+          if (now + estimate + destroyGraceMs < deadline) {
+            job.sdk = undefined;
+            destruction = undefined;
+            scratch = Buffer.alloc(frameSize, 128);
+            // The first pass already normalized these buffers in place.
+            const second = await analyze(schedule, frames, sdk, drain, job, undefined, scratch);
+            if (second.faceCoverage > first.faceCoverage) return [200, { ...second, ...metadata, passUsed: 2 }];
+          }
+        }
+        return [200, { ...first, ...metadata, passUsed: 1 }];
       } finally {
         await reset();
       }

@@ -300,7 +300,7 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     }
     if (!response.ok) return fail(503);
     const result = await response.json<{ pass: boolean; reason: string; faceCoverage: number; frames: number;
-      covered: number; total: number; perSec: number[]; lumaPerSec: number[]; probeErr: string; srcW: number; srcH: number; rotation: number }>();
+      exposure: number; passUsed: number; covered: number; total: number; perSec: number[]; lumaPerSec: number[]; probeErr: string; srcW: number; srcH: number; rotation: number }>();
     const reasons = ["not_accepted", "no_face", "too_short", "processing_error", "no_live_signal",
       "step_missed:turn-left", "step_missed:turn-right", "step_missed:close-eyes"];
     let reason = reasons.includes(result.reason) ? result.reason : "processing_error";
@@ -320,6 +320,10 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     const canvasLuma = /^(0|[1-9][0-9]{0,2})$/.test(brightness) && Number(brightness) <= 255 ? Number(brightness) : "na";
     const format = request.headers.get("X-Rec-Mime") ?? "";
     const recMime = ["webm", "mp4", "other"].includes(format) ? format : "na";
+    const fraction = request.headers.get("X-Face-Size") ?? "";
+    const faceSize = /^(0\.[0-9][05]|1\.00)$/.test(fraction) ? fraction : "na";
+    const exposure = result.exposure === 0 || result.exposure === 1 ? result.exposure : "na";
+    const pass = result.passUsed === 1 || result.passUsed === 2 ? result.passUsed : "na";
     const share = request.headers.get("X-Client-Face") ?? "";
     const clientFace = /^(0\.[0-9]|1\.0)$/.test(share) ? share : "na";
     const size = (n: number) => Number.isInteger(n) && n >= 1 && n <= 4096 ? n : "na";
@@ -338,10 +342,10 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
       if (keep && env.CLIPS && clip instanceof Uint8Array) {
         ctx.waitUntil(storeClip(env.CLIPS, policy.days, clip, type, { reason, coverage: coverage.toFixed(1), ua, framed }));
       }
-      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed} lumaPerSec=${lumaPerSec} probeErr=${probeErr} canvasLuma=${canvasLuma} recMime=${recMime}`);
+      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed} lumaPerSec=${lumaPerSec} probeErr=${probeErr} canvasLuma=${canvasLuma} recMime=${recMime} faceSize=${faceSize} exposure=${exposure} pass=${pass}`);
       Sentry.logger.info("live_check verdict", {
         reason, coverage: coverage.toFixed(1), frames, bins, perSec: counts, clientFace, ua, srcW, srcH, rotation, framed,
-        lumaPerSec, probeErr, canvasLuma, recMime,
+        lumaPerSec, probeErr, canvasLuma, recMime, faceSize, exposure, pass,
       });
     }
     return json({ pass: false, reason });

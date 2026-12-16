@@ -559,7 +559,7 @@ function frameCamera(video, canvas, showRaw) {
         // Stop even the last few pixels of easing once the recording is stable.
         if (!abortRecording || outsideDeadband(crop, target)) crop = stepCrop(crop, target);
       }
-      drawCrop(ctx, video, crop, w, h);
+      drawCrop(ctx, video, crop, w, h, "#808080");
     }
     handle = videoFrames ? video.requestVideoFrameCallback(nextFrame) : requestAnimationFrame(nextFrame);
   }
@@ -616,11 +616,17 @@ function prepareRecorder(attempt, canvas, mimeType) {
   return new MediaRecorder(attempt.stream, options);
 }
 
+function medianFaceSize(sizes) {
+  sizes.sort((a, b) => a - b);
+  const middle = Math.floor(sizes.length / 2);
+  const median = sizes.length % 2 ? sizes[middle] : (sizes[middle - 1] + sizes[middle]) / 2;
+  return (Math.round(median * 20) / 20).toFixed(2);
+}
+
 function judgeFraming(box, frame, luminance, multiple = false) {
   if (multiple) return "Only one face, please";
   if (!box) return "Look at the camera";
-  if (box.width < frame.width * 0.12) return "Move a little closer";
-  if (box.width > frame.width * 0.8) return "Move back a little";
+  if (box.width < frame.width * 0.08) return "Move a little closer";
   if (luminance.frame - luminance.face >= 60) return "Turn away from bright light behind you";
   if (luminance.face < 60) return "Find more light";
   return null;
@@ -675,7 +681,11 @@ function guidePreview(attempt, video, start) {
       const { detections } = detector.detectForVideo(video, now);
       attempt.checks++;
       if (detections.length) attempt.found++;
-      attempt.frame.update(detections.length === 1 && detections[0].boundingBox, now);
+      const box = detections.length === 1 && detections[0].boundingBox;
+      if (box && video.videoWidth && box.width > 0 && box.width <= video.videoWidth) {
+        attempt.faceSizes.push(box.width / video.videoWidth);
+      }
+      attempt.frame.update(box, now);
       const { first, end } = attempt.recording.cue;
       const ms = now - attempt.recording.start;
       if (detections.length || (ms >= first && ms < end)) missing = undefined;
@@ -688,6 +698,7 @@ function guidePreview(attempt, video, start) {
   }
   attempt.beginChecks = () => {
     attempt.checks = attempt.found = 0;
+    attempt.faceSizes = [];
     if (loadFailed) {
       loadFaceDetector().then(loaded => {
         if (closed) loaded.close();
@@ -943,6 +954,7 @@ async function startLive() {
         "X-Rec-Mime": attempt.recMime,
         ...(attempt.canvasLuma !== undefined ? { "X-Canvas-Luma": String(attempt.canvasLuma) } : {}),
         "X-Framed": attempt.usedFraming ? "1" : "0",
+        ...(attempt.faceSizes?.length ? { "X-Face-Size": medianFaceSize(attempt.faceSizes) } : {}),
         ...(attempt.checks ? { "X-Client-Face": (attempt.found / attempt.checks).toFixed(1) } : {}),
       },
     });
