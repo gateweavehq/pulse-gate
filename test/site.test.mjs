@@ -461,7 +461,7 @@ test("the example card is labelled as simulated and every footer carries the Gat
   const home = read("index.html");
   assert.match(home, /<span class="sim-tag">Simulated example<\/span><h2 id="request-title">/);
   for (const page of ["index.html", "beta.html", "privacy.html", "404.html"]) {
-    assert.match(read(page), /<footer>[\s\S]*?<span class="brand"><img src="\/logo-lockup\.svg"[^>]*>\s*<span class="by">by Gateweave<\/span><\/span>/, page);
+    assert.match(read(page), /<footer>[\s\S]*?<span class="brand"><img src="\/logo-lockup\.svg"[^>]*>\s*<a class="by" href="https:\/\/gateweave\.com">by <b>Gateweave<\/b><\/a><\/span>/, page);
   }
   const css = read("styles.css");
   const rule = css.match(/\.payment-head \.sim-tag \{([^}]*)\}/);

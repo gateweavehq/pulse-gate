@@ -1668,9 +1668,14 @@ details p { margin: 0 0 14px; }
 .payment dd small { margin-top: 5px; font-weight: 400; }
 .warnings, .warnings span { display: flex; align-items: center; }
 .warnings { flex-wrap: wrap; gap: 10px 16px; padding-block: 19px 22px; font-size: 13px; font-weight: 600; }
-.warnings span { gap: 6px; color: var(--warning); }
+.warnings span { gap: 6px; padding: 6px 11px; border: 1px solid; border-radius: 20px; }
 .warnings svg { width: 16px; height: 16px; }
-.warnings span:first-child { border-radius: 20px; padding: 6px 10px; color: var(--brand); background: var(--tint); }
+.warnings span:first-child { color: #0f4a2c; background: #dcefe2; border-color: #b9dcc5; }
+.warnings span:last-child { color: #8a1c1a; background: #fbe6e4; border-color: #f1c4c0; }
+@media (prefers-color-scheme: dark) {
+  .warnings span:first-child { color: #c4f0d2; background: #22392a; border-color: #3b5e45; }
+  .warnings span:last-child { color: #ffd0cc; background: #45201f; border-color: #74403d; }
+}
 .decisions { display: grid; gap: 10px; grid-template-columns: 1.6fr 1fr; }
 .payment button { font-size: 15px; border-radius: 12px; padding: 10px 8px; min-height: 54px; }
 #approve, #typed-approve:enabled { background: #11643d; color: white; }
@@ -1713,8 +1718,11 @@ details p { margin: 0 0 14px; }
 .home summary { padding-block: 18px; }
 .home footer { padding-block: 42px; align-items: baseline; }
 .home footer .brand { font-size: 18px; letter-spacing: -.03em; }
-body:not(.home) footer .brand { display: inline-flex; align-items: center; gap: 8px; }
-footer .brand .by { font: 500 15px var(--body-font), sans-serif; letter-spacing: 0; opacity: .72; }
+footer .brand { display: inline-flex; align-items: center; gap: 10px; }
+footer .brand .by { display: inline-flex; align-items: center; gap: 5px; padding-left: 0; font: 500 14px/1.2 var(--body-font), sans-serif; letter-spacing: 0; color: var(--muted); text-decoration: none; }
+footer .brand .by::before { content: ""; width: 1px; height: 18px; margin-right: 6px; background: var(--border); }
+footer .brand .by b { color: var(--ink); font-weight: 650; }
+footer .brand .by:is(:hover, :focus-visible) b { text-decoration: underline; text-underline-offset: 3px; }
 .home footer small { margin: -4px 0 0; font-size: 12px; }
 @media (max-width: 1080px) {
   .decisions { grid-template-columns: 1.9fr 1fr; }
