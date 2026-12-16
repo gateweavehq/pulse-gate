@@ -291,9 +291,11 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     const binding = env.LIVE_CHECK!;
     const instance = binding.get(binding.idFromName("live"));
     signal = AbortSignal.timeout(90_000);
+    const fraction = request.headers.get("X-Face-Size") ?? "";
+    const faceSize = /^(0\.[0-9][05]|1\.00)$/.test(fraction) ? fraction : "na";
     const response = await instance.fetch("http://live/analyze", {
       signal,
-      method: "POST", headers: { "Content-Type": type, "X-Live-Plan": claim.schedule }, body: clip,
+      method: "POST", headers: { "Content-Type": type, "X-Live-Plan": claim.schedule, "X-Face-Size": faceSize }, body: clip,
     });
     if (response.status === 503) {
       return unavailable(response.headers.has("X-Live-Timeout"));
@@ -320,8 +322,6 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     const canvasLuma = /^(0|[1-9][0-9]{0,2})$/.test(brightness) && Number(brightness) <= 255 ? Number(brightness) : "na";
     const format = request.headers.get("X-Rec-Mime") ?? "";
     const recMime = ["webm", "mp4", "other"].includes(format) ? format : "na";
-    const fraction = request.headers.get("X-Face-Size") ?? "";
-    const faceSize = /^(0\.[0-9][05]|1\.00)$/.test(fraction) ? fraction : "na";
     const exposure = result.exposure === 0 || result.exposure === 1 ? result.exposure : "na";
     const pass = result.passUsed === 1 || result.passUsed === 2 ? result.passUsed : "na";
     const share = request.headers.get("X-Client-Face") ?? "";

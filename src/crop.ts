@@ -2,7 +2,7 @@ export interface Crop { x: number; y: number; w: number }
 
 export const OUT_W = 640;
 export const OUT_H = 480;
-export const TARGET_FACE_WIDTH = 0.2;
+export const TARGET_FACE_WIDTH = 0.14;
 const ASPECT = OUT_H / OUT_W;
 // The face box takes about this share of the crop width: head, shoulders and upper chest.
 const FACE_SHARE = 1 / 4.2;

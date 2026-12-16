@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { request } from "node:http";
 import { test } from "node:test";
 import { collector } from "../live/evaluate.mjs";
-import { decode, liveServer, probe } from "../live/server.mjs";
+import { clampedScale, decode, liveServer, probe } from "../live/server.mjs";
 
 const schedule = {
   plan: ["turn-left"],
@@ -93,11 +93,11 @@ async function setup(t, mode, options = {}) {
   await once(server, "listening");
   t.after(() => server.close());
   const base = "http://127.0.0.1:" + server.address().port;
-  const post = (type = "video/webm", body = "clip") =>
+  const post = (type = "video/webm", body = "clip", headers = {}) =>
     fetch(base + "/analyze", {
       method: "POST",
       body,
-      headers: { "Content-Type": type, "X-Live-Plan": JSON.stringify(plan) },
+      headers: { "Content-Type": type, "X-Live-Plan": JSON.stringify(plan), ...headers },
     });
   return {
     post,
@@ -478,13 +478,13 @@ test("ffprobe reads a fragmented MediaRecorder-style MP4 with the restricted MOV
   assert.deepEqual(await probe(bytes, file, new AbortController().signal), { srcW: 320, srcH: 240, rotation: 0 });
 });
 
-test("exposure uses one gain from the unrounded first second only above 150", async t => {
-  for (const [low, high, adjusted] of [[100, 200, 0], [100, 201, 1], [150, 250, 1]]) {
+test("exposure uses one fixed RGB LUT from the unrounded first second only above 150", async t => {
+  for (const [low, high, adjusted] of [[100, 199, 0], [100, 200, 0], [100, 201, 1], [150, 250, 1]]) {
     const sent = [];
     const ctx = await setup(t, "too_short", {
       async *decoder() {
         for (let i = 0; i < 30; i++) yield Buffer.alloc(3, i < 15 ? low : high);
-        yield Buffer.from([50, 100, 200]);
+        yield Buffer.from([0, 127, 128, 200, 255, 0]);
         yield Buffer.alloc(3, 250);
       },
       onFrame(frame) { sent.push([...frame]); },
@@ -492,15 +492,15 @@ test("exposure uses one gain from the unrounded first second only above 150", as
     const result = await (await ctx.post()).json();
     assert.equal(result.exposure, adjusted);
     const mean = (low + high) / 2;
-    assert.deepEqual(result.lumaPerSec, [Math.round(mean), 173]);
-    const gain = adjusted ? 120 / mean : 1;
-    assert.ok(Math.abs((sent[0][0] + sent[15][0]) / 2 - mean * gain) <= 0.5);
-    assert.deepEqual(sent[30], [50, 100, 200].map(v => Math.round(v * gain)));
-    assert.equal(sent[31][0], Math.round(250 * gain));
+    assert.deepEqual(result.lumaPerSec, [Math.round(mean), 200]);
+    assert.equal(sent[0][0], adjusted ? (low === 100 ? 38 : 108) : low);
+    assert.deepEqual(sent[30], adjusted ? [0, 76, 77, 178, 255, 0] : [0, 127, 128, 200, 255, 0]);
+    assert.equal(sent[31][0], adjusted ? 248 : 250);
   }
 });
 
-async function retryClip(t, { early = 2, retry = "pass", elapsed = 0, frames = 375 } = {}) {
+async function retryClip(t, { early = 2, retry = "pass", elapsed = 0, frames = 375,
+  faceSize = "na", width = 320, height = 240, skip = false } = {}) {
   let sessions = 0, destroyed = 0, now = 0;
   if (elapsed) t.mock.method(performance, "now", () => now);
   const pixels = [];
@@ -520,7 +520,12 @@ async function retryClip(t, { early = 2, retry = "pass", elapsed = 0, frames = 3
         start() {}
         sendFrame(frame, w, h, stride, format, timestamp) {
           const i = this.index++;
-          if (!i) pixels.push([frame[0], frame[120 * stride + 159 * 3], frame[120 * stride + 160 * 3], frame[359 * stride + 479 * 3], frame[360 * stride]]);
+          if (!i) {
+            const left = Math.floor((w - width) / 2), top = Math.floor((h - height) / 2);
+            const start = top * stride + left * 3;
+            const last = start + (height - 1) * stride + (width - 1) * 3;
+            pixels.push([frame[start - stride], frame[start - 3], frame[start], frame[last], frame[last + 3], frame[last + stride]]);
+          }
           const first = this.session === 1;
           const missing = first ? i < 150 - early : retry === "worse";
           const landmarks = missing ? [] : landmarksFor(i, timestamp, "pass");
@@ -533,13 +538,31 @@ async function retryClip(t, { early = 2, retry = "pass", elapsed = 0, frames = 3
       },
     },
   });
-  const result = await (await ctx.post()).json();
+  const result = await (await ctx.post(undefined, undefined, { "X-Face-Size": faceSize })).json();
   assert.equal(destroyed, sessions);
-  assert.equal(sessions, early >= 3 || elapsed || frames === 690 ? 1 : 2);
-  assert.deepEqual(pixels[0], [120, 120, 120, 120, 120]);
-  if (sessions === 2) assert.deepEqual(pixels[1], [128, 128, 120, 120, 128]);
+  assert.equal(sessions, skip || early >= 3 || elapsed || frames === 690 ? 1 : 2);
+  assert.deepEqual(pixels[0], Array(6).fill(178));
+  if (sessions === 2) assert.deepEqual(pixels[1], [128, 128, 178, 178, 128, 128]);
   return result;
 }
+
+test("fallback scales a reported face to 14 percent and limits shrinking", async t => {
+  await retryClip(t, { faceSize: "0.35", width: 256, height: 192 });
+  await retryClip(t, { faceSize: "0.50", width: 224, height: 168 });
+});
+
+test("fallback clamps scale before resizing", () => {
+  // The skip rule normally precludes reaching the upper clamp.
+  assert.equal(clampedScale(0.15), 0.8);
+  assert.equal(clampedScale(1), 0.35);
+});
+
+test("fallback skips reported face sizes at or below 0.20", async t => {
+  for (const faceSize of ["0.15", "0.20"]) {
+    const result = await retryClip(t, { faceSize, skip: true });
+    assert.equal(result.passUsed, 1);
+  }
+});
 
 test("fallback retries two early landmarks but skips three", async t => {
   const first = await retryClip(t, { early: 3 });

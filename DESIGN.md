@@ -249,13 +249,12 @@ confirmation. No live keys, test cards only, amount bound in action hash.
 
 ## Optional browser live check
 
-After consent, a mirrored canvas covers the full-size camera video. Your device frames your face and uploads the framed video. When the guide zooms out, this includes the full camera view with gray padding. If your browser cannot record the framed view, it uploads the full camera view instead.
+After consent, a mirrored canvas covers the full-size camera video. Your device frames your face and uploads the framed video. When the guide zooms out, this can include more of the camera view, with gray padding. If your browser cannot record the framed view, it uploads the full camera view instead.
 
 The staging site serves MediaPipe Tasks Vision, its WebAssembly loaders
 and BlazeFace short-range model locally. The guide checks about 12 times
 a second for one face spanning at least 8% of the source width. The browser
-aims for 20% of output width, scaling larger faces down with gray padding
-and keeping the full source in view. A separate camera frame
+aims for 14% of output width, scaling larger faces down with gray padding. A separate camera frame
 callback draws a 640 by 480 image, mirrored only by CSS. During recording
 the crop stops easing within the deadband and stays fixed from the first
 tone through the end of the return window. The browser requests a 30 fps
@@ -307,10 +306,14 @@ so they do not compete for CPU. At most 690 RGB frames occupy about
 Process memory avoids relying on the capacity of the shared tmpfs mount.
 The server paces frames at 30 fps with increasing timestamps and clears
 the frame buffers on success, failure or timeout. If the first second has mean
-brightness above 150, one RGB gain scales it to 120 across the clip.
+brightness above 150, both passes use the same RGB contrast table. Each
+channel maps to `clamp(round(1.4 * (v - 127.5) + 76.5), 0, 255)`.
 When coverage falls below 70% and fewer than three frames show landmarks
 in the first five seconds, the server can retry in a fresh session using
-the same frames at half size on gray. The 75-second job must have room for
+the same frames scaled down on gray. It skips the retry for reported face
+widths at or below 20%. For larger faces, it divides 0.14 by the reported
+fraction and clamps the scale to 0.35 through 0.8. Missing or invalid sizes
+use half scale. The 75-second job must have room for
 another pass and cleanup. The higher coverage pass supplies the entire
 verdict, with ties going to the first.
 

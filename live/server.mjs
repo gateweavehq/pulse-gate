@@ -113,28 +113,54 @@ export async function* decode(bytes, file, signal) {
   }
 }
 
-// One linear RGB gain for the entire clip, including any retry.
+// Decide once from the first second, before either pass.
 function exposureTable(mean) {
   if (!(mean > 150)) return;
-  return Uint8Array.from({ length: 256 }, (_, value) => Math.round(value * 120 / mean));
+  return Uint8Array.from({ length: 256 }, (_, v) =>
+    Math.max(0, Math.min(255, Math.round(1.4 * (v - 127.5) + 76.5))));
 }
 
-// Average each 2 by 2 block before replacing the source with the padded view.
-function halfSize(frame, scratch) {
-  const stride = 640 * 3;
-  for (let y = 0; y < 240; y++) {
-    let dst = (120 + y) * stride + 160 * 3;
-    let src = 2 * y * stride;
-    for (let x = 0; x < 320; x++, src += 3) {
-      for (let channel = 0; channel < 3; channel++, src++) {
-        scratch[dst++] = (frame[src] + frame[src + 3] + frame[src + stride] + frame[src + stride + 3] + 2) >> 2;
+function retryScale(header) {
+  if (!/^(0\.[0-9][05]|1\.00)$/.test(header)) return 0.5;
+  const faceSize = Number(header);
+  if (faceSize <= 0.20) return 0;
+  return clampedScale(faceSize);
+}
+
+export function clampedScale(faceSize) {
+  return Math.max(0.35, Math.min(0.8, 0.14 / faceSize));
+}
+
+// Average the source pixels in each output cell. At half scale these are 2 by 2 blocks.
+function paddedView(scale, scratch) {
+  const width = Math.round(640 * scale), height = Math.round(480 * scale);
+  const left = Math.floor((640 - width) / 2), top = Math.floor((480 - height) / 2);
+  const xs = Array.from({ length: width + 1 }, (_, i) => Math.round(i * 640 / width));
+  const ys = Array.from({ length: height + 1 }, (_, i) => Math.round(i * 480 / height));
+  return frame => {
+    for (let y = 0; y < height; y++) {
+      let dst = ((top + y) * 640 + left) * 3;
+      for (let x = 0; x < width; x++) {
+        let r = 0, g = 0, b = 0;
+        for (let row = ys[y]; row < ys[y + 1]; row++) {
+          let src = (row * 640 + xs[x]) * 3;
+          for (let col = xs[x]; col < xs[x + 1]; col++) {
+            r += frame[src++];
+            g += frame[src++];
+            b += frame[src++];
+          }
+        }
+        const count = (xs[x + 1] - xs[x]) * (ys[y + 1] - ys[y]);
+        scratch[dst++] = Math.round(r / count);
+        scratch[dst++] = Math.round(g / count);
+        scratch[dst++] = Math.round(b / count);
       }
     }
-  }
-  scratch.copy(frame);
+    scratch.copy(frame);
+  };
 }
 
-async function analyze(schedule, frames, sdkModule, drain, job, exposure, scratch) {
+async function analyze(schedule, frames, sdkModule, drain, job, exposure, resize) {
   const { SmartSpectraSDK, MetricType, FrameTransform, PixelFormat, decodeMetrics, ProcessingStatus } = sdkModule;
   const sdk = new SmartSpectraSDK({
     apiKey: process.env.SMARTSPECTRA_API_KEY,
@@ -173,7 +199,7 @@ async function analyze(schedule, frames, sdkModule, drain, job, exposure, scratc
     if (exposure) {
       for (let i = 0; i < frame.length; i++) frame[i] = exposure[frame[i]];
     }
-    if (scratch) halfSize(frame, scratch);
+    resize?.(frame);
     const us = Math.round((count * 1e6) / 30);
     const delay = start + us / 1000 - performance.now();
     if (drain && delay > 0) await wait(delay, undefined, { signal });
@@ -279,7 +305,8 @@ export function liveServer({
         const started = performance.now();
         const first = await analyze(schedule, frames, sdk, drain, job, exposure);
         // Only a complete evaluation below the coverage threshold returns no_face.
-        if (first.reason === "no_face" && first.perSec.slice(0, 5).reduce((a, b) => a + b, 0) < 3) {
+        const scale = retryScale(req.headers["x-face-size"]);
+        if (scale && first.reason === "no_face" && first.perSec.slice(0, 5).reduce((a, b) => a + b, 0) < 3) {
           await destroySession();
           job.signal.throwIfAborted();
           const now = performance.now();
@@ -289,7 +316,7 @@ export function liveServer({
             destruction = undefined;
             scratch = Buffer.alloc(frameSize, 128);
             // The first pass already normalized these buffers in place.
-            const second = await analyze(schedule, frames, sdk, drain, job, undefined, scratch);
+            const second = await analyze(schedule, frames, sdk, drain, job, undefined, paddedView(scale, scratch));
             if (second.faceCoverage > first.faceCoverage) return [200, { ...second, ...metadata, passUsed: 2 }];
           }
         }

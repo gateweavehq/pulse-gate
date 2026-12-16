@@ -2836,6 +2836,20 @@ async function liveAccount(t) {
   return { ...ctx, id, start, submit, enable, calls };
 }
 
+test("browser forwards only validated face sizes to the live container", async t => {
+  const { start, enable, request, cookie } = await liveAccount(t);
+  const forwarded = [];
+  enable(false, init => {
+    forwarded.push(init.headers["X-Face-Size"]);
+    return Response.json({ pass: false, reason: "no_face" });
+  });
+  for (const faceSize of ["0.35", "0.34", undefined]) {
+    const { nonce } = await ok(await start());
+    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", faceSize }));
+  }
+  assert.deepEqual(forwarded, ["0.35", "na", "na"]);
+});
+
 test("browser schedule deterministically issues one turn on either side", async () => {
   const { browserSchedule } = await import("../dist/worker/presence.mjs");
   for (const [prefix, side] of [["00000000", "left"], ["7fffffff", "left"], ["80000000", "right"], ["ffffffff", "right"]]) {
