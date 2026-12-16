@@ -82,8 +82,6 @@ fs.writeFileSync(
     .replace("<!-- consent summary -->", () => bullets),
 );
 const gesture = fs.readFileSync(path.join(root, "shared/hold.js"), "utf8");
-const example = path.join(site, "example.js");
-fs.writeFileSync(example, gesture + fs.readFileSync(example, "utf8"));
 const app = path.join(staging, "app.js");
 fs.writeFileSync(
   app,

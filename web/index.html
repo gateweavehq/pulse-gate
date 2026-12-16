@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>PulseGate by Gateweave</title>
-  <meta name="description" content="PulseGate lets you review an AI agent’s proposed action and approve it with a passkey. The agent gets a single-use receipt for that exact action.">
+  <meta name="description" content="PulseGate stops your agent before a risky action, asks you on your phone in plain words, and lets it go through only after you approve.">
   <link rel="canonical" href="https://pulse.gateweave.com/">
   <meta property="og:title" content="PulseGate by Gateweave">
-  <meta property="og:description" content="PulseGate lets you review an AI agent’s proposed action and approve it with a passkey. The agent gets a single-use receipt for that exact action.">
+  <meta property="og:description" content="PulseGate stops your agent before a risky action, asks you on your phone in plain words, and lets it go through only after you approve.">
   <meta property="og:url" content="https://pulse.gateweave.com/">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary">
@@ -20,7 +20,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "PulseGate",
-    "description": "PulseGate lets you review an AI agent’s proposed action and approve it with a passkey. The agent gets a single-use receipt for that exact action.",
+    "description": "PulseGate stops your agent before a risky action, asks you on your phone in plain words, and lets it go through only after you approve.",
     "applicationCategory": "SecurityApplication",
     "operatingSystem": "Web",
     "publisher": { "@type": "Organization", "name": "Gateweave" },
@@ -29,135 +29,192 @@
   </script>
   <script defer src="/example.js"></script>
 </head>
-<body class="marketing">
+<body class="marketing home">
+  <svg class="symbols" aria-hidden="true" width="0" height="0">
+    <symbol id="external" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6L10 14m0-9H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+  </svg>
   <header class="mast">
-    <span class="brand"><img src="/logo-light.svg" width="32" height="32" alt="">PulseGate</span>
+    <span class="brand"><img src="/logo-light.svg" width="42" height="42" alt="">PulseGate</span>
+    <nav aria-label="Main">
+      <a href="#how">How it works</a>
+      <a href="#developers">Developers</a>
+      <a href="#questions">Questions</a>
+    </nav>
+    <a class="nav-beta" href="/beta">Join the Founding Beta</a>
   </header>
   <main>
     <div class="intro">
       <div class="hero">
-        <h1>Agents propose. <span>A live human approves.</span></h1>
-        <p>PulseGate lets you review an AI agent’s proposed action and approve it with a passkey. The agent gets a single-use receipt for that exact action.</p>
-        <div class="actions">
-          <a class="primary" href="/beta">Join the Founding Beta<small>Email only. 200 seats, nothing charged.</small></a>
-          <a href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner <span class="ext" aria-hidden="true">↗&#xFE0E;</span> <small>Opens a public GitHub issue</small></a>
-          <a href="https://github.com/gateweavehq/pulse-gate#readme">Read the integration guide <span class="ext" aria-hidden="true">↗&#xFE0E;</span><span class="sr-only"> opens on GitHub</span></a>
+        <div class="eyebrow">
+          <svg aria-hidden="true" viewBox="0 0 40 20"><path d="M1 10h11l4-8 6 16 4-8h13"/></svg>
+          PulseGate by Gateweave
         </div>
+        <h1>Let your AI agent act. <span>Keep the final say.</span></h1>
+        <p>PulseGate stops your agent before a risky action, asks you on your phone in plain words, and lets it go through only after you approve.</p>
+        <div class="actions">
+          <a class="primary" href="/beta">Join the Founding Beta</a>
+          <a class="secondary" href="#developers"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-14-4 18"/></svg>For developers</a>
+        </div>
+        <small>Private beta. The example is simulated. Nothing is charged.</small>
       </div>
-      <section class="request" aria-labelledby="request-title">
-        <p class="caption">Simulated payment. No money moves.</p>
-        <h2 id="request-title" tabindex="-1">Send €4,900.00 <span>to vendor@gateweave.com</span></h2>
-        <strong id="first-payment">First time paying this recipient</strong>
-        <div id="review" hidden>
-          <div id="recipient-check" hidden>
-            <label for="recognise-recipient"><input id="recognise-recipient" type="checkbox" autocomplete="off">I recognise this recipient and expected this payment</label>
-            <button id="wrong-recipient" class="quiet" type="button">I don't recognise them</button>
-          </div>
-          <p>Four thousand nine hundred euros</p>
-          <p><strong>demo-agent</strong> wants to pay the vendor for an outstanding invoice.</p>
-          <p><strong>Why PulseGate asks</strong><br>This high-risk payment exceeds the €100 threshold for a live check. This example skips the camera and passkey.</p>
-          <p>Approval cannot be undone. Hold for 1.5 seconds with your finger, mouse, Space or Enter, then release.</p>
-          <div id="recipient-help" hidden>Confirm you recognise the recipient to approve.</div>
+      <section class="payment" aria-labelledby="request-title">
+        <div class="payment-head">
+          <h2 id="request-title">Your agent wants to pay €4,900</h2>
+          <svg class="milo" viewBox="0 0 150 104" aria-hidden="true">
+            <circle cx="81" cy="66" r="58" stroke="none" fill="#b6e5c7"/>
+            <path d="M12 104V55h19V37h14v67m65 0V41h13V29h8v12h6v63" stroke="#76b98e"/>
+            <path d="M7 104h137M24 28v12m-6-6h12m108-22v10m-5-5h10" stroke="#165c38"/>
+            <path fill="#165c38" d="M41 105q3-32 34-32t34 32"/>
+            <path fill="#fffaf0" d="m61 77 14 25 13-25"/>
+            <path fill="#101e17" d="m65 81 10 5 10-5v12l-10-5-10 5z"/>
+            <path fill="#fffaf0" d="M44 50 42 18l21 15q12-3 23 0l21-15-2 32q9 30-30 30T44 50Z"/>
+            <path d="m49 31 8 6-7 5zm51 0-8 6 7 5z" fill="#165c38"/>
+            <path fill="#165c38" d="M59 31 56 14q18-11 38 0l-3 17q-16-5-32 0Z"/>
+            <path d="M59 24q16-6 32 0" stroke="#b6e5c7"/>
+            <path d="M61 51v4m27-4v4" stroke-width="4"/>
+            <path d="m72 58 3 2 3-2zm3 2q-1 7-7 4m7-4q1 7 7 4M55 60l-19-3m19 8-16 4m56-9 19-3m-19 8 16 4"/>
+            <path fill="#fffaf0" d="M99 98a18 18 0 0 1 36 0zm18-18v-5m-4 0h8m-25 23h42v5H96z"/>
+            <path d="M106 92q1-4 6-6"/>
+          </svg>
         </div>
-        <div class="actions">
-          <button id="review-payment" type="button" aria-controls="review">Review payment</button>
-          <button id="approve" class="approve" type="button" hidden>Hold to approve</button>
-          <button id="reject" type="button">Reject</button>
-        </div>
-        <div id="hold-message" role="status" aria-live="polite"></div>
-        <button id="type-instead" type="button" aria-controls="typed-confirm" aria-expanded="false" hidden>Can't hold? Type the amount instead</button>
-        <div id="typed-confirm" hidden>
-          <label id="approval-label" for="approval-value">Type the amount to confirm</label>
-          <input id="approval-value" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="approval-hint">
-          <div id="approval-hint" role="status"></div>
-          <button id="typed-approve" class="approve" type="button" disabled>Approve</button>
-        </div>
-        <p id="state" role="status" tabindex="-1">Waiting for your decision.</p>
-        <div id="receipt" hidden>
-          <h3>Simulated receipt</h3>
-          <p>Send €4,900.00 to vendor@gateweave.com</p>
+        <div class="payment-body">
           <dl>
-            <dt>Action digest (sample)</dt><dd><code>sha256:9f2c…e41a</code></dd>
-            <dt>Executor</dt><dd>demo-agent</dd>
+            <dt>What</dt><dd>Pay Milo's Cat Hotel, Presidential Suite</dd>
+            <dt>Amount</dt><dd><strong>€4,900</strong><small>four thousand nine hundred euros</small></dd>
+            <dt>Agent</dt><dd>Travel assistant</dd>
+            <dt>Reason</dt><dd>Booking the suite you searched for</dd>
           </dl>
-          <p id="countdown" role="timer"></p>
-          <button id="redeem" type="button">Try redeeming again</button>
-          <p id="reuse-result" role="alert"></p>
+          <div class="warnings">
+            <span><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M2 20v-2a7 6 0 0 1 14 0v2m3-12v6m-3-3h6"/></svg>First payment to this recipient</span>
+            <span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 1 21h22zM12 10v4m0 3v.2"/></svg>Cannot be undone</span>
+          </div>
+          <div id="controls">
+            <div class="decisions">
+              <button id="approve" type="button" aria-describedby="instructions">Hold to approve €4,900</button>
+              <button id="reject" type="button">Reject</button>
+            </div>
+            <span id="instructions" class="sr-only">Hold for 1.5 seconds with your finger, mouse, Space or Enter.</span>
+            <button id="type-instead" type="button" aria-controls="typed-confirm" aria-expanded="false">Can't hold? Type the amount instead</button>
+            <div id="typed-confirm" hidden>
+              <label for="approval-value">Type the amount to confirm</label>
+              <input id="approval-value" inputmode="numeric" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="approval-hint">
+              <span id="approval-hint" aria-live="polite">Enter 4900 or 4,900</span>
+              <button type="button" id="typed-approve" disabled>Approve</button>
+            </div>
+          </div>
+          <div class="sr-only" id="hold-message" role="status" aria-live="polite"></div>
+          <p id="state" tabindex="-1" role="status" aria-live="polite"></p>
+          <button id="reset" type="button" hidden>Try again</button>
         </div>
-        <button id="reset" type="button" hidden>Reset example</button>
       </section>
     </div>
-    <!-- AGT-284: unhide when the demo video is recorded -->
-    <section class="section" hidden>
-      <h2>See it in 60 seconds</h2>
-    </section>
-    <section class="section">
-      <h2>How it works</h2>
-      <ol class="steps">
-        <li><strong>Propose</strong><span>The agent asks for approval over MCP.</span></li>
-        <li><strong>Review</strong><span>Tap a Web Push notification to check the amount and recipient.</span></li>
-        <li><strong>Decide</strong><span>Approve with your passkey or reject the request.</span></li>
-        <li><strong>Redeem</strong><span>The executor redeems the signed receipt once.</span></li>
-      </ol>
-    </section>
-    <section class="section split">
-      <h2>What the receipt guarantees</h2>
-      <p>Each Ed25519-signed receipt is bound to the action digest and the executor. It expires within 120 seconds. Change the amount or recipient, or try to use the same receipt twice, and PulseGate refuses redemption.</p>
-    </section>
-    <section class="section split" id="progress">
-      <h2>Status</h2>
-      <div>
-        <p><strong>Private staging.</strong> Phone approval uses a passkey. A push notification opens the request. Higher-risk actions also require a live check in the desktop companion, which is still in testing.</p>
-        <p>Approvers can choose reject reasons and look up past decisions in History.</p>
-        <p><strong>Public approvals are not open yet.</strong></p>
+    <section class="why">
+      <h2>Agents can now pay. Some payments need you.</h2>
+      <div class="risks">
+        <article>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 9h20M6 15h4"/></svg>
+          <h3>Wrong amount or recipient.</h3>
+          <p>An agent misreads a page and pays €4,900 instead of €49. You see the exact amount, in numbers and in words, before anything moves.</p>
+        </article>
+        <article>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 20H4q-2 0-2-2V5q0-2 2-2h16q2 0 2 2v7M2 8h20m-16-2.5h.1M13 12l3 10 2-4 4-2z"/></svg>
+          <h3>A page that gives orders.</h3>
+          <p>A website tells your agent to send money somewhere else. Approval needs your passkey, and your agent never sees it.</p>
+        </article>
+        <article>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="7" y="7" width="14" height="15" rx="2"/><path d="M4 17q-2 0-2-2V4q0-2 2-2h11q2 0 2 2m-6 8 6 6m0-6-6 6"/></svg>
+          <h3>A copied approval.</h3>
+          <p>Each receipt is tied to one action and works once. A copy cannot be reused.</p>
+        </article>
       </div>
     </section>
-    <section class="section split">
-      <h2>What is verified</h2>
-      <ul>
-        <li>Signed receipts with a published JWKS</li>
-        <li>MCP tools <code>request_payment_approval</code> and <code>get_approval_status</code></li>
-        <li>Traces in Sentry follow a real model agent end to end, including model calls, token use, tool calls, the MCP server and the database.</li>
-      </ul>
+    <section id="how">
+      <h2>How it works</h2>
+      <ol>
+        <li>
+          <svg viewBox="0 0 80 60" aria-hidden="true"><rect x="12" y="15" width="48" height="36" rx="10"/><path d="M36 15V6m-3 0h6M6 29v9m20-9v5m18-5v5m-14 8h10M53 25h17l7 6V7H53zM60 15h10m-10 4h5"/></svg>
+          <h3>Your agent asks.</h3>
+          <p>Small payments within your rules go through. Bigger or unusual ones stop and wait.</p>
+        </li>
+        <li>
+          <svg viewBox="0 0 80 60" aria-hidden="true"><rect x="23" y="4" width="32" height="52" rx="6"/><path d="M35 10h8m-7 40h6M16 22q-5 8 0 16m-6-21q-9 13 0 26m52-21q5 8 0 16m6-21q9 13 0 26M32 30l5 5 10-11"/></svg>
+          <h3>Your phone buzzes.</h3>
+          <p>You see what, how much, to whom and why. Hold to approve, or reject.</p>
+        </li>
+        <li>
+          <svg viewBox="0 0 80 60" aria-hidden="true"><rect x="7" y="5" width="66" height="42" rx="5"/><path d="M40 47v8m-13 0h26M22 21v-7h7m22 0h7v7M22 31v7h7m22 0h7v-7M30 38q10-14 20 0"/><circle cx="40" cy="23" r="6"/></svg>
+          <h3>High value adds a live check.</h3>
+          <p>The desktop companion confirms with a live presence signal that a real person is there, then closes the camera.</p>
+        </li>
+        <li>
+          <svg viewBox="0 0 80 60" aria-hidden="true"><path d="M17 55V5l7 4 7-4 7 4 7-4 7 4 7-4v49l-7-4-7 4-7-4-7 4-7-4zM26 19h23M26 27h14m-14 8h9"/><circle cx="56" cy="41" r="14"/><path d="m49 41 5 5 9-10"/></svg>
+          <h3>Your agent gets a one-time receipt.</h3>
+          <p>Signed, tied to that exact action, and expires in 120 seconds.</p>
+        </li>
+      </ol>
     </section>
-    <section class="section split">
+    <div class="lanes">
+      <section>
+        <h2>For people who use agents.</h2>
+        <p>Small payments pass under your rules. You approve the rest from your phone.</p>
+        <a class="primary" href="/beta">Join the Founding Beta</a>
+        <small>200 founding seats. Email signup, nothing charged.</small>
+      </section>
+      <section id="developers">
+        <h2>For developers.</h2>
+        <h3>Ask over MCP, verify one signed receipt.</h3>
+        <p>For payments, the agent uses these two tools:</p>
+        <ul>
+          <li><code>request_payment_approval</code></li>
+          <li><code>get_approval_status</code></li>
+        </ul>
+        <p>Receipts are Ed25519-signed and verified against the published keys.</p>
+        <a href="https://github.com/gateweavehq/pulse-gate#readme">Read the integration guide<svg aria-hidden="true"><use href="#external"/></svg><span class="sr-only"> opens on GitHub</span></a>
+      </section>
+    </div>
+    <section class="promises">
+      <h2>Our promises</h2>
+      <div>
+        <ul>
+          <li><svg aria-hidden="true"><use href="#check"/></svg>The camera opens only after you agree, each time. The microphone is never used.</li>
+          <li><svg aria-hidden="true"><use href="#check"/></svg>The live presence signal checks that a person is there. It is not used to identify you, and it is not a medical measurement.</li>
+          <li><svg aria-hidden="true"><use href="#check"/></svg>Your passkey never leaves your device. Your agent never sees it.</li>
+        </ul>
+        <a href="/privacy">Privacy and camera use</a>
+      </div>
+    </section>
+    <section id="questions">
       <h2>Questions</h2>
       <div>
         <details>
           <summary>What is PulseGate?</summary>
-          <p>PulseGate lets you approve a specific action proposed by an AI agent. Approval gives the agent a signed receipt it can use once. Rejection gives it no receipt.</p>
+          <p>PulseGate lets you review and approve a specific action proposed by an AI agent. You can also reject it.</p>
         </details>
         <details>
           <summary>Who is it for?</summary>
-          <p>People who want to review an agent’s proposed payments and developers connecting agents to an approval process.</p>
+          <p>People who want to review their agent’s payments and developers building those agents.</p>
         </details>
         <details>
-          <summary>How is a passkey different from a live presence signal?</summary>
-          <p>A passkey verifies you when you approve. The desktop companion uses the camera to measure a live presence signal. PulseGate does not use that signal to identify you.</p>
+          <summary>How do agents connect?</summary>
+          <p>Each agent uses its own key to request approval and check your decision over MCP.</p>
         </details>
         <details>
           <summary>What happens with my camera?</summary>
-          <p>Some requests also require a live check. The desktop companion asks for consent before opening the camera every time. It never uses the microphone.</p>
+          <p>The desktop companion asks for consent before each live check and closes the camera afterward.</p>
         </details>
         <details>
-          <summary>What data leaves my device?</summary>
-          <p>The service stores the request (action, arguments, summary, hash, status), any decision and receipt details, timestamps and your passkey's public credential. The companion does not send camera frames or raw readings to the service. Push notices, diagnostics and the demo agent use outside providers, listed on the privacy page.</p>
-          <a href="/privacy">Privacy and camera use</a>
-        </details>
-        <details>
-          <summary>How do agents integrate over MCP?</summary>
-          <p>Each agent connects with its own key. Use <code>request_payment_approval</code> to propose a payment and <code>get_approval_status</code> to check the decision.</p>
-        </details>
-        <details>
-          <summary>Can I use it yet, and what does it cost?</summary>
-          <p>Approvals run on private staging only. Public approvals are not open yet and there are no published prices.</p>
+          <summary>Can I use it yet?</summary>
+          <p>PulseGate is in private beta. You can sign up for the Founding Beta. Seats are approved by hand, in waves.</p>
         </details>
       </div>
     </section>
-    <div class="closing">
-      <a class="primary" href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner">Become a design partner <span class="ext" aria-hidden="true">↗&#xFE0E;</span><small>Opens a public GitHub issue</small></a>
-    </div>
   </main>
-  <footer>PulseGate by Gateweave <a href="/beta">Founding Beta</a> <a href="/privacy">Privacy and camera use</a> <a href="https://github.com/gateweavehq/pulse-gate">GitHub repository <span class="ext" aria-hidden="true">↗&#xFE0E;</span><span class="sr-only"> opens on GitHub</span></a></footer>
+  <footer>
+    <span class="brand"><img src="/logo-light.svg" width="34" height="34" alt="">PulseGate by Gateweave</span>
+    <a href="/privacy">Privacy</a>
+    <div><a href="https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&amp;labels=design-partner" aria-describedby="public-note">Contact<svg aria-hidden="true"><use href="#external"/></svg></a><small id="public-note">opens a public GitHub issue</small></div>
+    <a href="https://github.com/gateweavehq/pulse-gate">GitHub repository<svg aria-hidden="true"><use href="#external"/></svg><span class="sr-only"> opens on GitHub</span></a>
+  </footer>
 </body>
 </html>

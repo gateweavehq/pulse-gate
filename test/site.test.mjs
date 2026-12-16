@@ -95,24 +95,27 @@ test("approval manifest points to installable PNG icons in the built site", () =
   }
 });
 
-test("marketing status lists features without dates, test counts, release or price claims", () => {
+test("homepage leads with payment approval and links to both lanes", () => {
   const html = read("index.html");
-  const status = html.match(/<h2>Status<\/h2>(.*?)<\/section>/s)[1];
-  for (const feature of ["live check", "Phone approval", "History", "reject reasons"]) assert.ok(status.includes(feature));
-  assert.doesNotMatch(status, /\d/);
-  assert.doesNotMatch(html, /\d+ (?:automated )?tests|2026-12-14|14 December 2026/i);
+  assert.equal(html.match(/<h1>(.*?)<\/h1>/)[1].replace(/<\/?span>/g, ""), "Let your AI agent act. Keep the final say.");
+  assert.doesNotMatch(html, /[\u2013\u2014]|<h2>(Status|What is verified)<\/h2>/);
   assert.doesNotMatch(html, /available now|launched|general availability|pricing|\$|€\/month/i);
+  const hero = html.split('<div class="hero">')[1].split('</section>')[0];
+  assert.ok(hero.includes('href="/beta">Join the Founding Beta'));
+  assert.match(hero, /href="#developers">.*For developers/);
+  assert.match(html, /id="developers".*request_payment_approval.*get_approval_status.*pulse-gate#readme/s);
+  assert.deepEqual([...html.matchAll(/<summary>(.*?)<\/summary>/g)].map(match => match[1]), [
+    "What is PulseGate?", "Who is it for?", "How do agents connect?", "What happens with my camera?", "Can I use it yet?",
+  ]);
 });
 
-test("the hero leads to the beta and design partner links appear in the hero and at the end", () => {
+test("every external homepage link uses the shared inline SVG", () => {
   const html = read("index.html");
-  const hero = html.match(/<div class="hero">([\s\S]*?)<\/div>/)[1];
-  const closing = html.match(/<div class="closing">([\s\S]*?)<\/div>\s*<\/main>/)[1];
-  const url = "https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&labels=design-partner";
-  assert.equal(html.match(/class="[^"]*\bprimary\b[^"]*"/g).length, 2);
-  assert.ok(hero.includes('<a class="primary" href="/beta">Join the Founding Beta<small>'));
-  assert.ok(hero.replaceAll("&amp;", "&").includes('<a href="' + url + '">Become a design partner <span'));
-  assert.ok(closing.replaceAll("&amp;", "&").includes('<a class="primary" href="' + url + '">Become a design partner <span'));
+  assert.match(html, /<symbol id="external"[^>]*><path/);
+  const links = [...html.matchAll(/<a\b[^>]*href="https?:\/\/[^"]+"[^>]*>(.*?)<\/a>/gs)];
+  assert.equal(links.length, 3);
+  for (const [, content] of links) assert.match(content, /<svg aria-hidden="true"><use href="#external"\/><\/svg>/);
+  assert.match(html, /aria-describedby="public-note">Contact.*id="public-note">opens a public GitHub issue/);
 });
 
 test("marketing build includes privacy routing and crawl files", () => {
@@ -135,10 +138,6 @@ test("marketing pages describe and identify the application without commercial c
     assert.equal(app["@type"], "SoftwareApplication");
     for (const key of ["offers", "aggregateRating", "review", "reviews"]) assert.ok(!(key in app), key);
   }
-});
-
-test("demo section stays hidden until the video is recorded", () => {
-  assert.match(read("index.html"), /<section\b[^>]*\shidden(?=\s|>)[^>]*>\s*<h2>See it in 60 seconds<\/h2>/);
 });
 
 test("built 404 is branded, noindex and links back to start", () => {
@@ -171,218 +170,85 @@ test("privacy separates live check validity from receipt expiry", () => {
   assert.match(html, /developer recording is off by default/i);
 });
 
-function example() {
+function example(reducedMotion = false) {
   const nodes = new Map();
-  for (const [tag, id] of read("index.html").matchAll(/<[^>]+ id="([^"]+)"[^>]*>/g)) {
+  for (const [, tag, id, text] of read("index.html").matchAll(/(<[^>]+ id="([^"]+)"[^>]*>)([^<]*)/g)) {
     nodes.set(id, {
-      hidden: /\shidden\b/.test(tag), focus() {},
+      hidden: /\shidden\b/.test(tag), disabled: /\sdisabled\b/.test(tag), textContent: text,
+      focus() {},
       setAttribute(name, value) { this[name] = value; },
-      removeAttribute(name) { delete this[name]; },
       addEventListener(type, handler) { this[type] = handler; },
     });
   }
   const node = id => nodes.get(id);
-  const clock = { now: 0 };
+  const clock = {};
   vm.runInNewContext(read("example.js"), {
     window: {
-      addEventListener() {}, setTimeout(fn, ms) { clock.delay = ms; clock.complete = fn; },
-      clearTimeout() {}, clearInterval() {},
+      addEventListener() {},
+      matchMedia: () => ({ matches: reducedMotion }),
+      setTimeout(fn, ms) { assert.equal(ms, 1500); clock.complete = fn; return 1; },
+      clearTimeout() { clock.complete = undefined; },
+      setInterval(fn, ms) { assert.equal(ms, 500); clock.tick = fn; return 2; },
+      clearInterval() { clock.tick = undefined; },
     },
     document: { addEventListener() {}, getElementById: node },
-    Date: { now: () => clock.now },
-    setInterval(handler, delay) { assert.equal(delay, 1000); clock.tick = handler; return 1; },
-    clearInterval(id) { if (id === 1) clock.tick = undefined; },
   });
   return { node, clock };
 }
 
-function recognise(node, checked) {
-  node("recognise-recipient").checked = checked;
-  node("recognise-recipient").change();
-}
-
-test("both reviews label the first-payment choice and explain disabled approval", () => {
-  for (const output of [site, staging]) {
-    const html = read("index.html", output);
-    assert.match(read("styles.css", output), /#review:has\(#recognise-recipient:checked\) #recipient-help \{ visibility: hidden;/);
-    assert.match(html, /id="first-payment"[^>]*>[^<]+<\/strong>\s*(?:<div id="review" hidden>\s*)?<div id="recipient-check" hidden>/);
-    assert.match(html, /<label for="recognise-recipient"><input id="recognise-recipient" type="checkbox"[^>]*>I recognise this recipient and expected this payment<\/label>\s*<button id="wrong-recipient"[^>]*>I don't recognise them</);
-    assert.match(html, /id="recipient-help" hidden>Confirm you recognise the recipient to approve\.</);
-  }
+test("staging review labels the first-payment choice and explains disabled approval", () => {
+  const html = read("index.html", staging);
+  assert.match(read("styles.css", staging), /#review:has\(#recognise-recipient:checked\) #recipient-help \{ visibility: hidden;/);
+  assert.match(html, /id="first-payment"[^>]*>[^<]+<\/strong>\s*(?:<div id="review" hidden>\s*)?<div id="recipient-check" hidden>/);
+  assert.match(html, /<label for="recognise-recipient"><input id="recognise-recipient" type="checkbox"[^>]*>I recognise this recipient and expected this payment<\/label>\s*<button id="wrong-recipient"[^>]*>I don't recognise them</);
+  assert.match(html, /id="recipient-help" hidden>Confirm you recognise the recipient to approve\.</);
 });
 
-test("homepage places the warning immediately after the payment recipient", () => {
-  assert.match(read("index.html"), /id="request-title"[^>]*>[^<]*<span>to vendor@gateweave\.com<\/span><\/h2>\s*<strong id="first-payment"/);
-});
-
-for (const key of ["Enter", " "]) {
-  test(`homepage ignores ${key.trim() || "Space"} holds without recipient recognition`, () => {
+for (const key of ["Enter", " ", undefined]) {
+  test(`homepage hold with ${key === " " ? "Space" : key ?? "pointer"} cancels early and locks on completion`, () => {
     const { node, clock } = example();
-    node("review-payment").click();
     const button = node("approve");
-    button.disabled = false; // Exercise the gesture guard even if key events reach the button.
-    button.keydown({ type: "keydown", key, preventDefault() {} });
-    assert.equal(clock.delay, undefined);
-    button.keyup({ key });
-    assert.equal(node("receipt").hidden, true);
+    assert.equal(button.textContent, "Hold to approve €4,900");
+    const press = () => key ? button.keydown({ key, preventDefault() {} }) : button.pointerdown({ button: 0, pointerId: 1 });
+    press();
+    const stale = clock.complete;
+    if (key) button.keyup({ key });
+    else button.pointerup({ pointerId: 1 });
+    assert.equal(clock.complete, undefined);
+    assert.match(node("hold-message").textContent, /cancelled/);
+    press();
+    stale();
+    assert.equal(node("controls").hidden, false);
+    clock.complete();
+    node("reject").click();
+    assert.equal(node("state").textContent, "Approved. Your agent got a receipt for this payment only. It works once and expires in 120 seconds.");
+    assert.equal(node("controls").hidden, true);
+    assert.equal(node("reset").hidden, false);
   });
 }
 
-test("homepage requires recognition for both paths and cancels a hold or typed approval on uncheck", () => {
-  const { node, clock } = example();
-  const button = node("approve"), toggle = node("type-instead");
-  const check = blocked => {
-    for (const control of [button, toggle]) {
-      assert.equal(control.disabled, blocked);
-      assert.equal(control["aria-disabled"], String(blocked));
-      assert.equal(control["aria-describedby"], blocked ? "recipient-help" : undefined);
-    }
-  };
-  node("review-payment").click();
-  assert.equal(node("recipient-check").hidden, false);
-  assert.equal(node("recognise-recipient").checked, false);
-  assert.equal(node("recipient-help").hidden, false);
-  check(true);
-  button.disabled = false; // Exercise the hold guard independently of native disabled handling.
-  button.pointerdown({ button: 0 });
-  assert.equal(clock.delay, undefined);
-  node("approval-value").focus = test.mock.fn();
-  toggle.click({ preventDefault() {} });
-  assert.equal(node("typed-confirm").hidden, true);
-  assert.equal(node("approval-value").focus.mock.callCount(), 0);
-  recognise(node, true);
-  check(false);
-  button.pointerdown({ button: 0 });
-  assert.equal(button["data-holding"], "true");
-  recognise(node, false);
-  check(true);
-  assert.equal(button["data-holding"], "false");
-  recognise(node, true);
-  clock.complete();
-  button.pointerup({});
-  assert.equal(node("receipt").hidden, true);
-  toggle.click({ preventDefault() {} });
-  node("approval-value").value = "4900";
-  node("approval-value").input();
-  assert.equal(node("typed-approve").disabled, false);
-  recognise(node, false);
-  assert.equal(node("typed-confirm").hidden, true);
-  assert.equal(node("typed-approve").disabled, true);
-  node("typed-approve").click();
-  assert.equal(node("receipt").hidden, true);
-});
-
-test("homepage wrong recipient rejection is terminal and reset clears recognition", () => {
-  const { node } = example();
-  node("review-payment").click();
-  node("wrong-recipient").click();
-  const result = "Rejected. Wrong recipient. The agent receives no receipt.";
-  assert.equal(node("state").textContent, result);
-  node("review-payment").click();
-  node("reject").click();
-  assert.equal(node("state").textContent, result);
-  assert.equal(node("receipt").hidden, true);
-  assert.equal(node("review").hidden, true);
-  assert.equal(node("reset").hidden, false);
-  node("reset").click();
-  node("review-payment").click();
-  recognise(node, true);
-  node("reject").click();
-  node("reset").click();
-  assert.equal(node("recognise-recipient").checked, false);
-  node("review-payment").click();
-  assert.equal(node("approve").disabled, true);
-});
-
-test("homepage shows the first-recipient warning and requires review and a 1.5 second hold", () => {
-  const html = read("index.html");
-  assert.match(html, /Send €4,900.00 .*to vendor@gateweave.com/);
-  assert.match(html, /id="first-payment">First time paying this recipient/);
-  assert.match(html, /id="review" hidden>.*Four thousand nine hundred euros.*demo-agent.*invoice.*Why PulseGate asks.*€100.*cannot be undone/s);
-  const { node, clock } = example();
-  const approve = node("approve");
-  assert.equal(node("first-payment").hidden, false);
-  for (const id of ["review", "approve", "type-instead", "reset"]) assert.equal(node(id).hidden, true);
-  approve.pointerdown({ button: 0 });
-  assert.equal(clock.delay, undefined);
-  node("review-payment").click();
-  recognise(node, true);
-  assert.equal(node("review").hidden, false);
-  assert.equal(approve.hidden, false);
-  approve.click({ preventDefault() {} });
-  assert.equal(node("receipt").hidden, true);
-  approve.pointerdown({ button: 0 });
-  assert.equal(clock.delay, 1500);
-  approve.pointerup({});
-  assert.equal(node("receipt").hidden, true);
-  approve.keydown({ type: "keydown", key: " ", preventDefault() {} });
-  assert.equal(clock.delay, 1500);
-  clock.complete();
-  assert.equal(node("receipt").hidden, true);
-  approve.keyup({ key: " " });
-  assert.match(node("state").textContent, /^Approved/);
-});
-
-test("homepage locks both decisions until Reset example", () => {
-  assert.match(read("index.html"), /id="reset"[^>]*>Reset example/);
-  const { node, clock } = example();
-  node("review-payment").click();
-  recognise(node, true);
+test("reduced motion uses a countdown and Try again is the only reset after rejection", () => {
+  const { node, clock } = example(true);
   node("approve").pointerdown({ button: 0 });
-  clock.complete();
-  node("approve").pointerup({});
-  node("reject").click();
-  assert.match(node("state").textContent, /^Approved/);
-  assert.equal(node("receipt").hidden, false);
-  for (const id of ["approve", "reject", "review-payment", "type-instead"]) assert.equal(node(id).hidden, true);
-  assert.equal(node("reset").hidden, false);
-  node("reset").click();
-  assert.equal(clock.tick, undefined);
-  assert.equal(node("receipt").hidden, true);
-  assert.equal(node("approve").hidden, true);
-  assert.equal(node("reject").hidden, false);
-  assert.equal(node("review-payment").hidden, false);
-  node("reject").click();
-  node("review-payment").click();
-  node("approve").click({ preventDefault() {} });
-  assert.equal(node("state").textContent, "Rejected. The agent receives no receipt.");
-  assert.equal(node("receipt").hidden, true);
-  for (const id of ["approve", "reject", "review-payment"]) assert.equal(node(id).hidden, true);
-  node("reset").click();
-  assert.equal(node("review-payment").hidden, false);
-});
-
-test("homepage example shows a simulated receipt and refuses reuse", () => {
-  const html = read("index.html");
-  assert.match(html, /<div id="receipt" hidden>\s*<h3>Simulated receipt<\/h3>/);
-  assert.match(html, /id="state" role="status"/);
-  const { node, clock } = example();
-  node("review-payment").click();
-  recognise(node, true);
-  // A release arriving before the overdue timer runs must still expire.
-  node("approve").pointerdown({ button: 0 });
-  clock.complete();
-  assert.equal(clock.delay, 4000);
-  clock.now += clock.delay;
-  node("approve").pointerup({});
-  assert.equal(node("approve").textContent, "Hold again to approve");
-  assert.equal(clock.tick, undefined);
-  node("approve").pointerdown({ button: 0 });
-  clock.complete();
-  node("approve").pointerup({});
-  assert.equal(node("receipt").hidden, false);
-  assert.match(node("countdown").textContent, /expires in 120 s/);
-  node("redeem").click();
-  assert.equal(node("reuse-result").textContent, "Refused: this receipt was already used.");
-  clock.now += 119000;
+  assert.equal(node("approve").textContent, "Hold 1.5 s");
   clock.tick();
-  assert.match(node("countdown").textContent, /expires in 1 s$/);
-  clock.now += 1000;
-  clock.tick();
-  assert.equal(node("countdown").textContent, "Expired");
+  assert.equal(node("approve").textContent, "Hold 1.0 s");
+  const stale = clock.complete;
+  node("reject").click();
   assert.equal(clock.tick, undefined);
-  node("redeem").click();
-  assert.equal(node("reuse-result").textContent, "This receipt expired");
+  stale();
+  node("approve").pointerdown({ button: 0 });
+  node("type-instead").click();
+  assert.equal(clock.complete, undefined);
+  assert.equal(node("state").textContent, "Rejected. Your agent got nothing it can use.");
+  assert.equal(node("controls").hidden, true);
+  assert.equal(node("reset").textContent, "Try again");
+  node("reset").click();
+  assert.equal(node("reset").hidden, true);
+  assert.equal(node("controls").hidden, false);
+  assert.equal(node("state").textContent, "");
+  node("approve").pointerdown({ button: 0 });
+  clock.complete();
   assert.match(node("state").textContent, /^Approved/);
 });
 
@@ -422,7 +288,8 @@ test("the built browser shell embeds the companion consent and documents the SDK
 });
 
 test("external destinations, staging footer and accessible hold feedback ship in both builds", () => {
-  for (const page of [read("index.html"), read("privacy.html")]) {
+  {
+    const page = read("privacy.html");
     assert.doesNotMatch(page, /—|>Private staging</);
     const links = [...page.matchAll(/<a [^>]*href="https:\/\/([^"]+)"[^>]*>(.*?)<\/a>/gs)];
     assert.ok(links.length);
@@ -478,20 +345,24 @@ test("both builds label typed confirmation and announce cancellations politely",
   }
 });
 
-test("homepage accepts only the displayed payment digits for a simulated receipt", () => {
+test("typed approval accepts either exact amount and clears on reset", () => {
   const { node } = example();
-  node("review-payment").click();
-  recognise(node, true);
-  assert.equal(node("type-instead").textContent, "Can't hold? Type the amount instead");
-  node("type-instead").click({ preventDefault() {} });
-  for (const value of ["49", "490000", "4900"]) {
-    node("approval-value").value = value;
-    node("approval-value").input();
-    assert.equal(node("typed-approve").disabled, value !== "4900");
-    node("typed-approve").click({ preventDefault() {} });
-    assert.equal(node("receipt").hidden === false, value === "4900");
+  for (const valid of ["4900", "4,900"]) {
+    assert.equal(node("typed-confirm").hidden, true);
+    node("type-instead").click();
+    assert.equal(node("typed-approve").disabled, true);
+    for (const value of ["49", "490000", "49,00", "4900.00", valid]) {
+      node("approval-value").value = value;
+      node("approval-value").input();
+      assert.equal(node("typed-approve").disabled, value !== valid);
+      node("typed-approve").click();
+      assert.equal(node("controls").hidden, value === valid);
+    }
+    node("reject").click();
+    assert.match(node("state").textContent, /^Approved/);
+    node("reset").click();
+    assert.equal(node("approval-value").value, "");
   }
-  assert.equal(node("typed-confirm").hidden, true);
 });
 
 test("only the mobile approval bar sticks to the safe bottom edge", () => {
