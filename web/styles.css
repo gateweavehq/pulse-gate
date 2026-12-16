@@ -1541,6 +1541,7 @@ details p { margin: 0 0 14px; }
 
 .beta #email, .beta button { width: 100%; margin-top: 8px; }
 .beta #email { border-color: var(--muted); }
+.beta #challenge:not([hidden]) { margin-top: 12px; min-height: 65px; }
 .beta #signup > p:not(.caption) { font-size: .95rem; color: var(--muted); }
 .beta #notice { padding: 16px; border: 1px solid var(--border); border-radius: 10px; }
 .beta #notice:focus { outline: 2px solid var(--brand); outline-offset: 2px; }
