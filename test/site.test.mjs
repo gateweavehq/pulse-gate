@@ -456,3 +456,17 @@ test("both privacy notices use the shared browser clip policy", () => {
   }
   for (const page of [markdown, html]) assert.doesNotMatch(page, /delete the clip right away|never store it/i);
 });
+
+test("the example card is labelled as simulated and every footer carries the Gateweave byline", () => {
+  const home = read("index.html");
+  assert.match(home, /<span class="sim-tag">Simulated example<\/span><h2 id="request-title">/);
+  for (const page of ["index.html", "beta.html", "privacy.html", "404.html"]) {
+    assert.match(read(page), /<footer>[\s\S]*?<span class="brand"><img src="\/logo-lockup\.svg"[^>]*>\s*<span class="by">by <b>Gateweave<\/b><\/span><\/span>/, page);
+  }
+  const css = read("styles.css");
+  const rule = css.match(/\.payment-head \.sim-tag \{([^}]*)\}/);
+  assert.ok(rule, "sim-tag rule");
+  for (const name of rule[1].matchAll(/var\((--[\w-]+)\)/g)) {
+    assert.match(css, new RegExp("(:root|\\.home) \\{[^}]*" + name[1] + ":"), name[1] + " is defined for the home page");
+  }
+});

@@ -1650,6 +1650,8 @@ details p { margin: 0 0 14px; }
   background: var(--tint);
 }
 .payment-head h2 { font-size: clamp(22px, 2vw, 27px); letter-spacing: -.03em; word-spacing: .035em; max-width: 12em; text-wrap: balance; padding-block: 18px; }
+.payment-head .sim-tag { display: inline-block; margin-top: 16px; padding: 3px 10px; border-radius: 20px; font: 650 12px/1.5 var(--body-font), sans-serif; letter-spacing: .02em; color: var(--brand); background: var(--surface); }
+.payment-head .sim-tag + h2 { padding-top: 6px; }
 .payment-head .milo { width: 32%; height: auto; align-self: end; stroke: #101e17; stroke-width: 2.3; }
 .payment-body { padding: 0 var(--inset) 10px; }
 .payment dl {
@@ -1666,9 +1668,14 @@ details p { margin: 0 0 14px; }
 .payment dd small { margin-top: 5px; font-weight: 400; }
 .warnings, .warnings span { display: flex; align-items: center; }
 .warnings { flex-wrap: wrap; gap: 10px 16px; padding-block: 19px 22px; font-size: 13px; font-weight: 600; }
-.warnings span { gap: 6px; color: var(--warning); }
+.warnings span { gap: 6px; padding: 6px 11px; border: 1px solid; border-radius: 20px; }
 .warnings svg { width: 16px; height: 16px; }
-.warnings span:first-child { border-radius: 20px; padding: 6px 10px; color: var(--brand); background: var(--tint); }
+.warnings span:first-child { color: #0f4a2c; background: #dcefe2; border-color: #b9dcc5; }
+.warnings span:last-child { color: #8a1c1a; background: #fbe6e4; border-color: #f1c4c0; }
+@media (prefers-color-scheme: dark) {
+  .warnings span:first-child { color: #c4f0d2; background: #22392a; border-color: #3b5e45; }
+  .warnings span:last-child { color: #ffd0cc; background: #45201f; border-color: #74403d; }
+}
 .decisions { display: grid; gap: 10px; grid-template-columns: 1.6fr 1fr; }
 .payment button { font-size: 15px; border-radius: 12px; padding: 10px 8px; min-height: 54px; }
 #approve, #typed-approve:enabled { background: #11643d; color: white; }
@@ -1711,7 +1718,10 @@ details p { margin: 0 0 14px; }
 .home summary { padding-block: 18px; }
 .home footer { padding-block: 42px; align-items: baseline; }
 .home footer .brand { font-size: 18px; letter-spacing: -.03em; }
-.home footer .brand .by { font: 500 15px var(--body-font), sans-serif; letter-spacing: 0; opacity: .72; }
+footer .brand { display: inline-flex; align-items: center; gap: 10px; }
+footer .brand .by { display: inline-flex; align-items: center; gap: 5px; padding-left: 0; font: 500 14px/1.2 var(--body-font), sans-serif; letter-spacing: 0; color: var(--muted); text-decoration: none; }
+footer .brand .by::before { content: ""; width: 1px; height: 18px; margin-right: 6px; background: var(--border); }
+footer .brand .by b { color: var(--ink); font-weight: 650; }
 .home footer small { margin: -4px 0 0; font-size: 12px; }
 @media (max-width: 1080px) {
   .decisions { grid-template-columns: 1.9fr 1fr; }
