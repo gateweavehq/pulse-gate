@@ -1,11 +1,19 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import * as Sentry from "@sentry/node";
 
 const recording = {
   recordInputs: false, recordOutputs: false,
-  onSpanStart: span => span.setAttribute("gen_ai.provider.name", "openrouter"),
+  onSpanStart: span => {
+    span.setAttribute("gen_ai.provider.name", "openrouter");
+    const id = conversation.getStore();
+    if (id) span.setAttribute("gen_ai.conversation.id", id);
+  },
 };
+// One random id per run groups its spans in Sentry's agent conversations view.
+const conversation = new AsyncLocalStorage();
 const agentName = "pulsegate-payments";
 const placeholder = "<held by the agent>";
 
@@ -67,9 +75,11 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
     { role: "system", content: "Use request_human_approval for simulated critical actions. Include a short reason. Request approval once. The status tool waits for the person for 20 polls, at least three seconds apart; call it again while it stays pending, and redeem only after approval. Use the supplied receipt placeholder. Report the outcome." },
     { role: "user", content: instruction },
   ];
-  return Sentry.startSpan({
+  const conversationId = randomUUID();
+  return conversation.run(conversationId, () => Sentry.startSpan({
     op: "gen_ai.invoke_agent", name: "invoke_agent " + agentName,
-    attributes: { "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": agentName, "gen_ai.request.model": model },
+    attributes: { "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": agentName, "gen_ai.request.model": model,
+      "gen_ai.conversation.id": conversationId },
   }, async () => {
     try {
       const listing = await mcp.listTools(undefined, { signal });
@@ -99,7 +109,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
           if (!tools.some(tool => tool.function.name === name)) throw new Error("Unknown tool");
           const result = await Sentry.startSpan({
             op: "gen_ai.execute_tool", name: "execute_tool " + name,
-            attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name },
+            attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name, "gen_ai.conversation.id": conversationId },
           }, async () => {
             const args = JSON.parse(call.function.arguments);
             if (name === "redeem_approved_action") {
@@ -144,7 +154,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
       receipts.clear();
       log(`Tokens: ${input} input, ${output} output`);
     }
-  });
+  }));
 }
 
 const scenarios = {
