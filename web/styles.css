@@ -1616,6 +1616,8 @@ details p { margin: 0 0 14px; }
   text-wrap: balance;
 }
 .home .hero p { margin-top: 26px; max-width: 47ch; font-size: clamp(18px, 1.5vw, 20px); line-height: 1.56; }
+.home .hero > a { margin-top: 10px; color: var(--brand); font-size: 15px; text-decoration: underline; text-wrap: balance; }
+.home .hero > a + small { margin-top: 4px; }
 .home .actions { margin-top: 32px; gap: 12px; }
 .home .actions a, .home .primary {
   justify-content: center;
@@ -1708,6 +1710,9 @@ details p { margin: 0 0 14px; }
 .promises li { display: flex; gap: 14px; }
 .promises li + li { margin-top: 18px; }
 .promises svg { color: var(--brand); margin-top: 5px; }
+#design-partners p { margin-block: 0 20px; }
+#dp-note { margin-top: 4px; }
+#questions p a { display: inline; color: var(--brand); text-decoration: underline; }
 .home summary { padding-block: 18px; }
 .home footer { padding-block: 42px; align-items: baseline; }
 .home footer .brand { font-size: 18px; letter-spacing: -.03em; }
@@ -1735,6 +1740,7 @@ details p { margin: 0 0 14px; }
   .home .hero p { margin-top: 19px; font-size: 17px; }
   .home .actions { margin-top: 24px; gap: 10px; }
   .home .actions a { flex: 1 1 200px; min-height: 50px; }
+  .home .hero > a { width: 100%; justify-content: center; text-align: center; }
   .home .hero small { text-align: center; text-wrap: balance; font-size: 13px; }
   .payment { --inset: 16px; font-size: 14px; }
   .payment-head { padding-right: 6px; }

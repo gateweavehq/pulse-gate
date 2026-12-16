@@ -109,11 +109,28 @@ test("homepage leads with payment approval and links to both lanes", () => {
   ]);
 });
 
+test("the hero and availability FAQ link to design partners", () => {
+  const html = read("index.html");
+  const hero = html.split('<div class="hero">')[1].split("<small>")[0];
+  assert.match(hero, /<\/div>\s*<a href="#design-partners">Building agents for a team\? Become a design partner<\/a>\s*$/);
+  const answer = html.split("<summary>Can I use it yet?</summary>")[1].split("</details>")[0];
+  assert.match(answer, /Teams can also ask to <a href="#design-partners">become a design partner<\/a>\./);
+});
+
+test("the design partner section discloses its public issue link", () => {
+  const html = read("index.html");
+  const section = html.match(/<section id="design-partners"[^>]*>(.*?)<\/section>\s*<section id="questions">/s)?.[1];
+  assert.ok(section, "design partners section before questions");
+  const href = section.match(/<a href="([^"]+)"[^>]*>Ask about the design partner program/)?.[1];
+  assert.equal(href?.replaceAll("&amp;", "&"), "https://github.com/gateweavehq/pulse-gate/issues/new?title=Design%20partner%3A%20&labels=design-partner");
+  assert.match(section, /aria-describedby="dp-note".*<small id="dp-note">opens a public GitHub issue<\/small>/s);
+});
+
 test("every external homepage link uses the shared inline SVG", () => {
   const html = read("index.html");
   assert.match(html, /<symbol id="external"[^>]*><path/);
   const links = [...html.matchAll(/<a\b[^>]*href="https?:\/\/[^"]+"[^>]*>(.*?)<\/a>/gs)];
-  assert.equal(links.length, 3);
+  assert.equal(links.length, 4);
   for (const [, content] of links) assert.match(content, /<svg aria-hidden="true"><use href="#external"\/><\/svg>/);
   assert.match(html, /aria-describedby="public-note">Contact.*id="public-note">opens a public GitHub issue/);
 });
