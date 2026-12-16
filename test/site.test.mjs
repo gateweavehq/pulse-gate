@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { consentSummary, consentText } from "../shared/consent.cjs";
 import vm from "node:vm";
+import clipCopy from "../shared/clip-copy.cjs";
 
 const site = new URL("../site/", import.meta.url);
 const staging = new URL("../site-staging/", import.meta.url);
@@ -12,7 +13,9 @@ execFileSync(process.execPath, ["scripts/build-site.cjs"], { cwd: new URL("../",
 
 for (const [host, output, required] of [
   ["marketing", site, ["example.js", "logo-wordmark.svg", "fonts/inter-LICENSE.txt", "fonts/plus-jakarta-sans-LICENSE.txt"]],
-  ["staging", staging, ["app.js", "sw.js", "staging/sw.js", "fonts/dm-sans.woff2",
+  ["staging", staging, ["app.js", "vision/vision_bundle.mjs", "vision/blaze_face_short_range.tflite",
+    "vision/vision_wasm_internal.js", "vision/vision_wasm_internal.wasm",
+    "vision/vision_wasm_nosimd_internal.js", "vision/vision_wasm_nosimd_internal.wasm", "sw.js", "staging/sw.js", "fonts/dm-sans.woff2",
     "fonts/fraunces.woff2", "fonts/dm-sans-LICENSE.txt", "fonts/fraunces-LICENSE.txt"]],
 ]) {
   test(host + " root page and its assets are present in the deployment", () => {
@@ -41,7 +44,7 @@ for (const [host, output, required] of [
 
 test("each matching path serves a single copy of each expected header", () => {
   const base = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-  const paths = [[site, "/"], [site, "/privacy"], [staging, "/"], [staging, "/styles.css"], [staging, "/app.js"],
+  const paths = [[site, "/"], [site, "/privacy"], [staging, "/"], [staging, "/vision/vision_bundle.mjs"], [staging, "/styles.css"], [staging, "/app.js"],
     [staging, "/sw.js"], [staging, "/staging/sw.js"]];
   for (const [output, path] of paths) {
     const headers = {};
@@ -62,7 +65,8 @@ test("each matching path serves a single copy of each expected header", () => {
       }
     }
     assert.deepEqual(headers, {
-      "content-security-policy": [base + (output === staging ? "; worker-src 'self'; manifest-src 'self'" : "")],
+      "content-security-policy": [(output === staging && path === "/"
+        ? base.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'") : base) + (output === staging ? "; worker-src 'self'; manifest-src 'self'" : "")],
       "permissions-policy": [`camera=${output === staging ? "(self)" : "()"}, microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)`],
       "referrer-policy": ["no-referrer"],
       "x-content-type-options": ["nosniff"],
@@ -544,4 +548,34 @@ test("public type, touch targets and muted text in both themes", () => {
     const b = luminance(theme.match(/--muted: #([\da-f]+)/)[1]);
     assert.ok((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 7);
   }
+});
+
+test("site and live builds prefer native esbuild and fall back when binaries are absent", () => {
+  for (const script of ["site", "live"]) {
+    const source = readFileSync(new URL("../scripts/build-" + script + ".cjs", import.meta.url), "utf8");
+    assert.ok(source.includes('require("./esbuild.cjs")'));
+    assert.ok(!source.includes('require("esbuild-wasm")'));
+  }
+  const helper = readFileSync(new URL("../scripts/esbuild.cjs", import.meta.url), "utf8");
+  for (const native of [true, false]) {
+    const module = {};
+    const resolve = name => {
+      if (native && name === "@esbuild/win32-x64/esbuild.exe") return name;
+      throw Object.assign(Error(), { code: "MODULE_NOT_FOUND" });
+    };
+    const require = Object.assign(name => name === "node:module" ? { createRequire: () => ({ resolve }) }
+      : name === "node:path" ? { basename: path => path } : name, { resolve: name => name });
+    vm.runInNewContext(helper, { module, require, process: { platform: "win32", arch: "x64", env: {} } });
+    assert.equal(module.exports, native ? "esbuild" : "esbuild-wasm");
+  }
+});
+
+test("both privacy notices use the shared browser clip policy", () => {
+  const markdown = readFileSync("PRIVACY.md", "utf8");
+  const html = read("privacy.html");
+  for (const paragraph of clipCopy.privacy) {
+    assert.ok(markdown.includes(paragraph));
+    assert.ok(html.includes(`<p>${paragraph}</p>`));
+  }
+  for (const page of [markdown, html]) assert.doesNotMatch(page, /delete the clip right away|never store it/i);
 });

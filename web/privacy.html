@@ -33,7 +33,7 @@
   <main>
     <div class="hero">
       <h1>Privacy and camera use</h1>
-      <p>Last updated 15 December 2026. This page is being reviewed by a lawyer before public launch.</p>
+      <p>Last updated 16 December 2026. This page is being reviewed by a lawyer before public launch.</p>
     </div>
     <section class="section">
       <h2>What we process and why (legal basis)</h2>
@@ -41,7 +41,7 @@
       <p><strong>Security.</strong> We use IP addresses to limit attempts and prevent abuse. Security logs help us investigate failures. Our legitimate interest is keeping PulseGate secure (Art. 6(1)(f)).</p>
       <p><strong>Live checks.</strong> We process camera frames to derive a live presence signal. We rely on your explicit consent on the consent screen (Art. 6(1)(a) and, if any special-category data is involved, Art. 9(2)(a)).</p>
       <p><strong>Push notifications.</strong> With your consent we use your browser subscription to alert you to requests (Art. 6(1)(a)). Turn off alerts in PulseGate to withdraw consent.</p>
-      <p><strong>Performance traces.</strong> Our legitimate interest in finding slow or failing operations is the basis for optional Sentry tracing and error reports (Art. 6(1)(f)).</p>
+      <p><strong>Performance traces.</strong> Our legitimate interest in finding slow or failing operations is the basis for optional Sentry tracing, browser check logs and error reports (Art. 6(1)(f)).</p>
       <p><strong>Demo agent.</strong> Only when you start the optional AI demo do we send instructions and conversation to OpenRouter to run it for you (Art. 6(1)(b)).</p>
       <p><strong>Test payments.</strong> When configured, we use Stripe test mode to simulate the payment you request (Art. 6(1)(b)).</p>
     </section>
@@ -51,9 +51,12 @@
     </section>
     <section class="section">
       <h2>Optional browser camera check</h2>
-      <p>If you choose this option, we ask for consent each time. Start the camera records about 20 seconds of video of your face without sound. Not now leaves the request pending.</p>
-      <p>The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. We delete the clip right away and never store it. Only measurements without video may reach Presage. The SDK contacts Presage for its license and models. Telemetry is off. We still need to verify this traffic independently.</p>
-      <p>We keep only pass or fail from the measurements. We also keep the request and check details described below, including a single-use code, step names and verification time. We do not keep readings, face points or reaction times from this check.</p>
+      <p>If you choose this option, we ask for consent each time. Start the camera opens a preview. Your device frames your face and uploads the framed video. When the guide zooms out, this can include more of the camera view, with gray padding. If your browser cannot record the framed view, it uploads the full camera view instead. Recording starts automatically after 1.5 seconds of good framing or when you tap Start. We record about 16 seconds of video of your face without sound. Not now leaves the request pending.</p>
+      <p>The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. Only measurements without video may reach Presage. The SDK contacts Presage for its license and models. Telemetry is off. We still need to verify this traffic independently.</p>
+      <p>By default, we delete the video after the check. In a test environment, we keep every video to fix problems. If we offer a checkbox to help improve the check, we keep your video only if you tick it. You can continue without ticking it.</p>
+      <p>We keep one encrypted copy in Cloudflare R2 for the period shown before you start the camera (normally 30 days), then delete it automatically. To request earlier deletion, email privacy@gateweave.com with the date, time and time zone of your check.</p>
+      <p>Legal review (to confirm with a lawyer). Confirm the basis for keeping videos and the process for handling deletion requests.</p>
+      <p>The optional face guide runs on your device. It sends two rounded values with the video, the share of checks with a face and the median face width as a share of the camera view. It sends no separate images or face boxes. We log both shares, whether we adjusted exposure, which pass we used, the outcome, face coverage, covered and total intervals, counts of frames showing a face each second, clip length in frames, device type, video size, rotation, framing, guide status and use of the default zoom, without readings. We also log average preview brightness during framed recording, average video brightness each second, the recording format and a short error category if we cannot read the video details. Our hosting provider keeps logs for a short time. When enabled, Sentry in the EU receives the same log fields. We also keep the request and check details described below, including a single-use code, step names and verification time. We do not keep readings, face points or reaction times from this check.</p>
     </section>
     <section class="section">
       <h2>The desktop live check</h2>
@@ -100,7 +103,7 @@
       <p><strong>Cloudflare</strong> hosts PulseGate. Workers handle requests, D1 stores records and Durable Objects manage live queues and status updates. Cloudflare Email Service sends beta confirmation mail. Cloudflare Turnstile checks beta signups when enabled.</p>
       <p><strong>Presage</strong> validates the SmartSpectra SDK key as described above.</p>
       <p><strong>Browser push services</strong> such as Google, Mozilla, Apple and Microsoft deliver alerts. We store the subscription endpoint and any encryption keys. With keys, the encrypted notice contains the request ID. Otherwise it has no content. We ask the service to try delivery for up to five minutes.</p>
-      <p><strong>Sentry</strong> receives performance traces and error reports when enabled. These can include model and tool names, timings and token counts. We disable recording of model and tool inputs and outputs.</p>
+      <p><strong>Sentry</strong> receives performance traces, browser check logs and error reports when enabled. These can include model and tool names, timings and token counts. We disable recording of model and tool inputs and outputs.</p>
       <p><strong>OpenRouter</strong> sends the demo conversation to the selected model provider. It can include action details, request IDs and tool results. The agent substitutes a placeholder for the receipt.</p>
       <p><strong>Stripe</strong> receives the amount in euros, recipient, request and agent IDs and a test payment method after an approved test payment is redeemed, if enabled.</p>
       <p>Some providers are in the United States. For international transfers we rely on providers’ standard safeguards, such as the EU-US Data Privacy Framework or standard contractual clauses.</p>
@@ -124,7 +127,7 @@
     </section>
     <section class="section">
       <h2>Changes</h2>
-      <p>We last updated this page on 15 December 2026. We will announce changes here and update the date at the top.</p>
+      <p>We last updated this page on 16 December 2026. We will announce changes here and update the date at the top.</p>
     </section>
     <section class="section">
       <h2>Before public launch</h2>

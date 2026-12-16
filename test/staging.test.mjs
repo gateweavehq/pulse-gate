@@ -1,3 +1,4 @@
+import { logger } from "@sentry/cloudflare";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, createDecipheriv, createECDH, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -102,10 +103,18 @@ async function setup(t, beforeApprovers) {
     STAGING_AGENT_KEY: "g".repeat(40), STAGING_SIGNING_JWK: JSON.stringify(await exportJWK(privateKey)),
   };
   async function request(route, { method = "POST", body = {}, raw, contentType = "application/json", key = env.STAGING_ACCESS_KEY,
-    cookie, ip, userAgent, headerOrigin = origin, urlOrigin = origin } = {}) {
+    cookie, ip, userAgent, guide, defaultZoom, clientFace, faceSize, framed, canvasLuma, recMime, keepClip, headerOrigin = origin, urlOrigin = origin } = {}) {
     const path = route.startsWith("/") ? route : api + route;
     const headers = { Origin: headerOrigin, "Content-Type": contentType };
     if (headerOrigin === null) delete headers.Origin;
+    if (guide) headers["X-Guide"] = guide;
+    if (defaultZoom) headers["X-Default-Zoom"] = defaultZoom;
+    if (framed) headers["X-Framed"] = framed;
+    if (canvasLuma) headers["X-Canvas-Luma"] = canvasLuma;
+    if (keepClip) headers["X-Keep-Clip"] = keepClip;
+    if (recMime) headers["X-Rec-Mime"] = recMime;
+    if (faceSize) headers["X-Face-Size"] = faceSize;
+    if (clientFace) headers["X-Client-Face"] = clientFace;
     if (userAgent) headers["User-Agent"] = userAgent;
     if (ip) headers["CF-Connecting-IP"] = ip;
     if (cookie) headers.Cookie = cookie;
@@ -2829,6 +2838,120 @@ async function liveAccount(t) {
   return { ...ctx, id, start, submit, enable, calls };
 }
 
+test("browser forwards only validated face sizes and framing flags to the live container", async t => {
+  const { start, enable, request, cookie } = await liveAccount(t);
+  const forwarded = [];
+  enable(false, init => {
+    forwarded.push([init.headers["X-Face-Size"], init.headers["X-Framed"], init.headers["X-Default-Zoom"]]);
+    assert.equal(init.headers["X-Guide"], undefined);
+    return Response.json({ pass: false, reason: "no_face" });
+  });
+  for (const [faceSize, framed, defaultZoom] of [["0.35", "1", "1"], ["0.34", "0", "0"], [undefined, "01", "01"]]) {
+    const { nonce } = await ok(await start());
+    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", faceSize, framed, defaultZoom, guide: "timeout" }));
+  }
+  assert.deepEqual(forwarded, [["0.35", "1", "1"], ["na", "0", "0"], ["na", "na", "na"]]);
+});
+
+for (const guide of ["load_failed", "timeout", "no_wasm", "detect_error"]) {
+  test(`browser logs guide ${guide} and default zoom in console and Sentry`, async t => {
+    const { start, enable, request, cookie } = await liveAccount(t);
+    const info = t.mock.method(logger, "info", () => {});
+    const log = t.mock.method(console, "log", () => {});
+    enable(false, () => Response.json({ pass: false, reason: "no_face" }));
+    const { nonce } = await ok(await start());
+    await ok(await request("live/submit?nonce=" + nonce, {
+      cookie, raw: "clip", contentType: "video/mp4", framed: "1", guide, defaultZoom: "1",
+    }));
+    const fields = info.mock.calls.at(-1).arguments[1];
+    assert.deepEqual([fields.guide, fields.defaultZoom], [guide, "1"]);
+    assert.ok(log.mock.calls.at(-1).arguments[0].endsWith(" guide=" + guide + " defaultZoom=1"));
+  });
+}
+
+test("browser schedule deterministically issues one turn on either side", async () => {
+  const { browserSchedule } = await import("../dist/worker/presence.mjs");
+  for (const [prefix, side] of [["00000000", "left"], ["7fffffff", "left"], ["80000000", "right"], ["ffffffff", "right"]]) {
+    const nonce = prefix + "-0000-4000-8000-000000000123";
+    const schedule = browserSchedule(nonce);
+    assert.deepEqual(schedule, browserSchedule(nonce));
+    assert.deepEqual(schedule.plan, ["turn-" + side]);
+    assert.equal(schedule.cues.length, 1);
+    const [cue] = schedule.cues;
+    assert.equal(cue.start, 2000);
+    assert.equal(cue.first - cue.prepare, 2000);
+    assert.ok(cue.first >= 6500 && cue.first <= 7000);
+    assert.equal(cue.second - cue.first, 2500);
+    assert.equal(cue.end - cue.second, 2000);
+    assert.equal(schedule.duration - cue.end, 4500);
+    assert.ok(schedule.duration >= 15500 && schedule.duration <= 16000);
+  }
+});
+
+test("browser verdict log has only a safe reason, rounded coverage, frame count and device class", async t => {
+  const { start, enable, request, cookie } = await liveAccount(t);
+  const info = t.mock.method(logger, "info", () => {});
+  const log = t.mock.method(console, "log", () => {});
+  for (const [userAgent, ua, reason, expected] of [
+    ["iPhone OS 18", "ios", null, "pass"],
+    ["Android 16", "android", "step_missed:turn-right", "step_missed:turn-right"],
+    ["Other 123", "desktop", "id=123 nonce=secret", "processing_error"],
+  ]) {
+    enable(false, () => Response.json({ pass: !reason, reason, faceCoverage: 0.863, frames: 375, pulse: 79,
+      exposure: 1, passUsed: 2, srcW: 1280, srcH: 960, rotation: -90, reactionMs: 350, covered: 28, total: 32, lumaPerSec: Array(13).fill(255), probeErr: "parse", perSec: [30,29,21,25,25,17,0,1,0,2,29,30,15] }));
+    const { nonce } = await ok(await start());
+    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", userAgent, guide: "ok", defaultZoom: "0", faceSize: "0.35", clientFace: "0.8", framed: "1", canvasLuma: "0", recMime: "mp4" }));
+    assert.deepEqual(info.mock.calls.at(-1).arguments, ["live_check verdict", {
+      reason: expected, coverage: "0.9", frames: 375, ua, bins: "28/32", perSec: "30,29,21,25,25,17,0,1,0,2,29,30,15",
+      clientFace: "0.8", srcW: 1280, srcH: 960, rotation: -90, framed: "1",
+      lumaPerSec: Array(13).fill(255).join(","), probeErr: "parse", canvasLuma: 0, recMime: "mp4", faceSize: "0.35", exposure: 1, pass: 2, guide: "ok", defaultZoom: "0",
+    }]);
+    assert.deepEqual(log.mock.calls.at(-1).arguments, [
+      `live_check verdict reason=${expected} coverage=0.9 frames=375 ua=${ua} bins=28/32 perSec=30,29,21,25,25,17,0,1,0,2,29,30,15 clientFace=0.8 srcW=1280 srcH=960 rotation=-90 framed=1 lumaPerSec=${Array(13).fill(255).join(",")} probeErr=parse canvasLuma=0 recMime=mp4 faceSize=0.35 exposure=1 pass=2 guide=ok defaultZoom=0`,
+    ]);
+  }
+  assert.equal(info.mock.callCount(), 3);
+  assert.equal(log.mock.callCount(), 3);
+});
+
+test("browser logs only after acceptance and reports not_accepted on a lost race", async t => {
+  const { sql, start, submit, enable } = await liveAccount(t);
+  const events = [];
+  const info = t.mock.method(logger, "info", () => {});
+  t.mock.method(console, "log", line => {
+    const { count } = sql.prepare("SELECT count(*) AS count FROM staging_presence WHERE result_hash IS NOT NULL").get();
+    events.push([line, count]);
+  });
+  const verdict = () => Response.json({ pass: true, faceCoverage: 1, frames: 480 });
+  enable(true, verdict);
+  assert.equal((await submit((await ok(await start())).nonce)).status, 200);
+  const fields = info.mock.calls.at(-1).arguments[1];
+  assert.deepEqual([fields.faceSize, fields.exposure, fields.pass], ["na", "na", "na"]);
+  assert.deepEqual(events, [["live_check verdict reason=pass coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na", 1]]);
+  const { nonce } = await ok(await start());
+  enable(true, () => {
+    sql.prepare("DELETE FROM staging_presence WHERE id = ?").run(nonce);
+    return verdict();
+  });
+  assert.equal((await submit(nonce)).status, 409);
+  assert.deepEqual(events.slice(1), [["live_check verdict reason=not_accepted coverage=1.0 frames=480 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na", 1]]);
+});
+
+test("browser legacy three-step server row still binds its receipt claim", async t => {
+  const { sql, start, submit, enable, env } = await liveAccount(t);
+  enable();
+  const { nonce } = await ok(await start());
+  await ok(await submit(nonce));
+  const row = sql.prepare("SELECT * FROM current_presence").get();
+  const challenge = ["turn-right", "close-eyes", "turn-left"];
+  const result = canonicalJSON({ ...JSON.parse(row.result_json), challenge: challenge.map(action => ({ action })) });
+  sql.prepare("UPDATE staging_presence SET result_json = ?, result_hash = ? WHERE id = ?")
+    .run(result, createHash("sha256").update(result).digest("base64url"), nonce);
+  const { acceptedPresence } = await import("../dist/worker/presence.mjs");
+  const accepted = await acceptedPresence(env.DB, row.proposal_id, row.action_hash, row.approver_id, "challenge");
+  assert.deepEqual(accepted.claim, { method: "smartspectra-server", challenge, verifiedAt: row.used_at });
+});
+
 test("browser live routes stay off and reject bearer-only starts", async t => {
   const { request, start, submit, enable, id } = await liveAccount(t);
   assert.equal((await start()).status, 404);
@@ -2841,12 +2964,13 @@ test("browser live routes stay off and reject bearer-only starts", async t => {
 test("browser live plan, single-use claim, minimized pass and real passkey receipt without companion", async t => {
   const { sql, request, agent, id, cookie, start, submit, enable, calls } = await liveAccount(t);
   enable();
-  const { issuedPlan } = await import("../dist/worker/presence.mjs");
+  const { browserPlan } = await import("../dist/worker/presence.mjs");
   const { nonce, plan, cues, duration, expiresAt } = await ok(await start(true));
-  assert.deepEqual(plan, issuedPlan(nonce, true));
+  assert.deepEqual(plan, browserPlan(nonce));
+  assert.equal(plan.length, 1);
   assert.equal(expiresAt - sql.prepare("SELECT created_at FROM staging_presence").get().created_at, 120000);
-  assert.equal(cues[0].start, 3000);
-  assert.ok(duration >= 20000 && duration <= 22000);
+  assert.equal(cues[0].start, 2000);
+  assert.ok(duration >= 15500 && duration <= 16000);
   assert.deepEqual(await ok(await submit(nonce)), { pass: true, reason: null });
   assert.equal((await submit(nonce)).status, 409);
   assert.deepEqual(calls, [{ url: "http://live/analyze", schedule: { plan, cues, duration }, bytes: "PRIVATE-CLIP" }]);
@@ -3003,4 +3127,129 @@ test("browser live busy response cannot refund a newer limit window", async t =>
   const { nonce } = await ok(await start());
   assert.equal((await submit(nonce)).status, 503);
   assert.equal(sql.prepare("SELECT attempts FROM live_limits").get().attempts, 2);
+});
+
+test("browser verdict rejects extra fields and invalid counts", async t => {
+  const { start, enable, request, cookie } = await liveAccount(t);
+  const info = t.mock.method(logger, "info", () => {});
+  const log = t.mock.method(console, "log", () => {});
+  enable(false, () => Response.json({
+    pass: false, reason: "no_face", faceCoverage: 0.4, frames: 30,
+    exposure: "1", passUsed: 3, srcW: 0, srcH: 4097, rotation: "90", covered: "2 id=private", total: 4, perSec: [31], lumaPerSec: [256], probeErr: "private", pulse: 80, extra: "private",
+  }));
+  const { nonce } = await ok(await start());
+  await ok(await request("live/submit?nonce=" + nonce, {
+    cookie, raw: "clip", contentType: "video/mp4", guide: "ok private", defaultZoom: "01", faceSize: "0.34", clientFace: "0.9 id=private", framed: "01", canvasLuma: "256", recMime: "mp4 private",
+  }));
+  assert.deepEqual(info.mock.calls[0].arguments, ["live_check verdict", {
+    reason: "no_face", coverage: "0.4", frames: 30, ua: "desktop", bins: "0/0", perSec: "",
+    clientFace: "na", srcW: "na", srcH: "na", rotation: "na", framed: "na",
+    lumaPerSec: "na", probeErr: "na", canvasLuma: "na", recMime: "na", faceSize: "na", exposure: "na", pass: "na", guide: "na", defaultZoom: "na",
+  }]);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    ["live_check verdict reason=no_face coverage=0.4 frames=30 ua=desktop bins=0/0 perSec= clientFace=na srcW=na srcH=na rotation=na framed=na lumaPerSec=na probeErr=na canvasLuma=na recMime=na faceSize=na exposure=na pass=na guide=na defaultZoom=na"],
+  ]);
+});
+
+test("clip retention validates modes, binding and day limits and warns once", async t => {
+  const { retention } = await import("../dist/worker/retention.mjs");
+  const warn = t.mock.method(console, "warn", () => {});
+  assert.deepEqual(retention({}), { mode: "off", days: 30 });
+  assert.equal(retention({ CLIP_RETENTION_MODE: "all" }).mode, "off");
+  for (const mode of ["ALL", "yes", "", "all "]) {
+    assert.equal(retention({ CLIPS: {}, CLIP_RETENTION_MODE: mode }).mode, "off");
+  }
+  assert.equal(warn.mock.callCount(), 1);
+  for (const days of ["1", "30", "90", "0", "91", "-1", "2.5", "1e1", "5 days"]) {
+    assert.equal(retention({ CLIP_RETENTION_DAYS: days }).days, ["1", "90"].includes(days) ? Number(days) : 30);
+  }
+});
+
+test("browser consent reflects effective clip retention and configured days", async t => {
+  const { env, request, enable } = await liveAccount(t);
+  enable();
+  const headers = async () => (await request("live/start", { method: "HEAD" })).headers;
+  env.CLIP_RETENTION_MODE = "all";
+  const off = await headers();
+  assert.equal(off.get("X-Clip-Consent"), "We delete it right away and never store it.");
+  assert.equal(off.has("X-Clip-Option"), false);
+  env.CLIPS = {};
+  const all = await headers();
+  assert.equal(all.get("X-Clip-Consent"), "This is a test environment. Your video is kept encrypted for 30 days to fix problems, then deleted.");
+  assert.equal(all.has("X-Clip-Option"), false);
+  env.CLIP_RETENTION_DAYS = "7";
+  assert.match((await headers()).get("X-Clip-Consent"), /encrypted for 7 days/);
+  env.CLIP_RETENTION_MODE = "optin";
+  const optin = await headers();
+  assert.match(optin.get("X-Clip-Consent"), /Unless you choose/);
+  assert.equal(optin.get("X-Clip-Option"), "Help improve the check: keep my video for 7 days");
+});
+
+for (const [mode, keepClip, store, pass] of [
+  ["off", "1", false, true], ["all", undefined, true, false],
+  ["optin", undefined, false, false], ["optin", "true", false, true], ["optin", "1", true, true],
+]) {
+  test(`clip retention ${mode} with header ${keepClip} stores ${store} with anonymous key and metadata`, async t => {
+    const { env, enable, start, request, cookie, background, id } = await liveAccount(t);
+    const writes = [];
+    env.CLIPS = { put(...args) { writes.push(args); } };
+    env.CLIP_RETENTION_MODE = mode;
+    env.CLIP_RETENTION_DAYS = "7";
+    enable(pass);
+    const { nonce } = await ok(await start());
+    const ext = pass ? "mp4" : "webm";
+    const before = Date.now();
+    const result = await ok(await request("live/submit?nonce=" + nonce, {
+      cookie, raw: "PRIVATE-CLIP", contentType: "video/" + ext, keepClip, framed: "1", userAgent: "Android private@example.com",
+    }));
+    assert.deepEqual(result, { pass, reason: pass ? null : "no_face" });
+    await Promise.all(background);
+    assert.equal(writes.length, Number(store));
+    if (!store) return;
+    const [[key, bytes, { customMetadata }]] = writes;
+    assert.equal(new TextDecoder().decode(bytes), "PRIVATE-CLIP");
+    assert.match(key, /^clips\/\d{4}-\d\d-\d\d\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(mp4|webm)$/);
+    assert.ok(key.endsWith("." + ext) && !key.includes(id) && !key.includes(nonce));
+    const created = Date.parse(customMetadata.deleteAfter) - 7 * 86400000;
+    assert.ok(created >= before && created <= Date.now());
+    assert.equal(key.split("/")[1], new Date(created).toISOString().slice(0, 10));
+    assert.deepEqual(customMetadata, {
+      reason: pass ? "pass" : "no_face", coverage: "1.0", ua: "android", framed: "1",
+      deleteAfter: new Date(created + 7 * 86400000).toISOString(),
+    });
+  });
+}
+
+test("failed clip write counts once and preserves the verdict", async t => {
+  const { env, enable, start, submit, background } = await liveAccount(t);
+  env.CLIP_RETENTION_MODE = "all";
+  env.CLIPS = { async put() { throw Error("private failure"); } };
+  enable();
+  const { nonce } = await ok(await start());
+  const count = t.mock.method(console, "count", () => {});
+  assert.deepEqual(await ok(await submit(nonce)), { pass: true, reason: null });
+  await Promise.all(background);
+  assert.deepEqual(count.mock.calls.map(call => call.arguments), [["clip write failure"]]);
+});
+
+test("scheduled clip cleanup deletes expired objects only across pages even in off mode", async t => {
+  const { env } = await setup(t);
+  const removed = [];
+  env.CLIPS = {
+    async list({ prefix, include, cursor }) {
+      assert.equal(prefix, "clips/");
+      assert.deepEqual(include, ["customMetadata"]);
+      if (!cursor) return { truncated: true, cursor: "next", objects: [
+        { key: "missing" }, { key: "future", customMetadata: { deleteAfter: "2099-01-01T00:00:00Z" } },
+      ] };
+      assert.equal(cursor, "next");
+      return { truncated: false, objects: [
+        { key: "old", customMetadata: { deleteAfter: "2020-01-01T00:00:00Z" } },
+        { key: "bad", customMetadata: { deleteAfter: "invalid" } },
+      ] };
+    },
+    async delete(keys) { removed.push(...keys); },
+  };
+  await staging.scheduled({}, env);
+  assert.deepEqual(removed, ["old"]);
 });

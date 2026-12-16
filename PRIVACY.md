@@ -1,6 +1,6 @@
 # Privacy and camera use
 
-Last updated 15 December 2026. This page is being reviewed by a lawyer before public launch. We announce changes on the [public page](https://pulse.gateweave.com/privacy) and update its date. Keep this summary in step with `web/privacy.html`.
+Last updated 16 December 2026. This page is being reviewed by a lawyer before public launch. We announce changes on the [public page](https://pulse.gateweave.com/privacy) and update its date. Keep this summary in step with `web/privacy.html`.
 
 PulseGate is for adults only. Do not use it if you are under 18.
 
@@ -8,9 +8,9 @@ PulseGate is for adults only. Do not use it if you are under 18.
 
 - **Service (Art. 6(1)(b)).** We use approver accounts, public passkey credentials, sessions, rules, requests, decisions and receipts to provide approvals. Manual approval needs a browser passkey. Your rules can approve eligible actions automatically.
 - **Security (Art. 6(1)(f)).** Our legitimate interest is preventing abuse and keeping the service secure. We use IP addresses for rate limits and logs to investigate failures.
-- **Live check (Art. 6(1)(a) and, for any special-category data, Art. 9(2)(a)).** We rely on explicit consent. Every check and re-check starts with the consent screen. In the desktop companion, only Continue allows camera access or a check code, and Cancel refuses or withdraws consent. In the browser, only Start the camera allows recording, and Not now refuses. Either way the request stays pending. You cannot complete the check or approve a request that requires it without consent. You can still reject it.
+- **Live check (Art. 6(1)(a) and, for any special-category data, Art. 9(2)(a)).** We rely on explicit consent. Every check and re-check starts with the consent screen. In the desktop companion, only Continue allows camera access or a check code, and Cancel refuses or withdraws consent. In the browser, Start the camera opens a preview, Start begins recording and Not now refuses. Either way the request stays pending. You cannot complete the check or approve a request that requires it without consent. You can still reject it.
 - **Push (Art. 6(1)(a)).** We use your subscription with consent. Turn off alerts in PulseGate to withdraw.
-- **Sentry (Art. 6(1)(f)).** Optional performance traces and error reports serve our legitimate interest in finding slow or failing operations.
+- **Sentry (Art. 6(1)(f)).** Optional performance traces, browser check logs and error reports serve our legitimate interest in finding slow or failing operations.
 - **Requested demos (Art. 6(1)(b)).** We use OpenRouter only when you start the optional AI agent. We use Stripe test mode for requested simulated payments when configured.
 
 ## Camera and sharing
@@ -27,9 +27,15 @@ Signed-in approvers share a queue and history that can include approver names. W
 
 ## Optional browser camera check
 
-Each attempt asks for consent. **Not now** leaves the request pending. **Start the camera** records about 20 seconds of video of your face without sound. Our Cloudflare server runs the Presage SmartSpectra SDK in memory. MP4 may use a temporary file in RAM. We delete the clip right away and never store it. Only measurements without video may reach Presage. The SDK contacts Presage for authorization and models. Telemetry is off. We still need to verify that traffic independently.
+Each attempt asks for consent. **Not now** leaves the request pending. **Start the camera** opens a preview. Your device frames your face and uploads the framed video. When the guide zooms out, this can include more of the camera view, with gray padding. If your browser cannot record the framed view, it uploads the full camera view instead. Recording starts automatically after 1.5 seconds of good framing or when you tap **Start**. We record about 16 seconds of video of your face without sound. Our Cloudflare server decodes the full video in memory before running the Presage SmartSpectra SDK. We clear the decoded frames immediately after each attempt. Outside the turn and return, at least 70% of quarter-second intervals must show a face. MP4 may use a temporary file in RAM. Only measurements without video may reach Presage. The SDK contacts Presage for authorization and models. Telemetry is off. We still need to verify that traffic independently.
 
-From the measurements we keep only pass or fail. We do not keep face points, blink samples, pulse or breathing readings, or reaction times. The service keeps an attempt counter and window start for rate limits. The check code, account, proposal, issued cues and timing follow the existing check cleanup rules. A pass replaces the cues with the accepted result and its hash. The approval receipt includes the method, step names and verification time. You still approve with a passkey.
+By default, we delete the video after the check. In a test environment, we keep every video to fix problems. If we offer a checkbox to help improve the check, we keep your video only if you tick it. You can continue without ticking it.
+
+We keep one encrypted copy in Cloudflare R2 for the period shown before you start the camera (normally 30 days), then delete it automatically. To request earlier deletion, email privacy@gateweave.com with the date, time and time zone of your check.
+
+Legal review (to confirm with a lawyer). Confirm the basis for keeping videos and the process for handling deletion requests.
+
+The optional face guide runs on your device. It sends two rounded values with the video, the share of checks with a face and the median face width as a share of the camera view. It sends no separate images or face boxes. We log the detection share (`clientFace`, one decimal or `na`), median face size (`faceSize`, rounded to 0.05), whether exposure was adjusted (`exposure`), the pass used (`pass`), the outcome, rounded face coverage, covered and total intervals (`bins`), counts of frames with face landmarks per second (`perSec`), clip length in frames, device type, video size, rotation, framing, guide status and use of the default zoom, without readings. We also log average preview brightness during framed recording (`canvasLuma`), average video brightness each second (`lumaPerSec`), the recording format (`recMime`) and a short error category (`probeErr`) if we cannot read the video details. Our hosting provider keeps logs for a short time. When enabled, Sentry in the EU receives the same log fields. We do not keep face points, blink samples, pulse or breathing readings, or reaction times. The service keeps an attempt counter and window start for rate limits. The check code, account, proposal, issued cues and timing follow the existing check cleanup rules. A pass replaces the cues with the accepted result and its hash. The approval receipt includes the method, step names and verification time. You still approve with a passkey.
 
 ## Storage and retention
 

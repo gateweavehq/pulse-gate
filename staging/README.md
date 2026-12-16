@@ -302,6 +302,9 @@ Leave the supplied config unchanged. In a private staging config next to it, mer
 
 ```jsonc
 // "main": "../worker/container.mts",
+// Staging only. Merge these settings into the existing vars.
+// "vars": { "CLIP_RETENTION_MODE": "all", "CLIP_RETENTION_DAYS": "30" },
+// "r2_buckets": [{ "binding": "CLIPS", "bucket_name": "pulse-gate-staging-clips" }],
 // "build": { "command": "npm run build:site && npm run build:live" },
 // "containers": [{
 //   "class_name": "LiveCheck",
@@ -314,3 +317,5 @@ Leave the supplied config unchanged. In a private staging config next to it, mer
 // Append to migrations with the next unused tag
 // { "tag": "v3", "new_sqlite_classes": ["LiveCheck"] }
 ```
+
+Use a private bucket and configure the [R2 lifecycle backstop](../README.md#browser-clip-retention) before enabling retention.

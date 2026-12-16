@@ -1,7 +1,9 @@
+import clipCopy from "../shared/clip-copy.cjs";
+import { expireClips, retention, storeClip, type ClipEnv } from "./retention.mjs";
 import rejectReasons from "../shared/reject-reasons.cjs";
 import ruleLimits from "../shared/rule-limits.cjs";
 import { notFound } from "./not-found.js";
-import { withSentry } from "@sentry/cloudflare";
+import * as Sentry from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
 import { autoApprovable, describeAction, maxPayment, needsLiveCheck, policyGuide, validateAction } from "./actions.mjs";
@@ -24,7 +26,7 @@ import { publicKey, readPushKeys, sendApprovalPush, validEndpoint } from "./push
 
 export { ApprovalLive, Approver };
 
-interface Env {
+interface Env extends ClipEnv {
   LIVE_CHECK?: DurableObjectNamespace;
   STRIPE_SANDBOX_KEY?: string;
   SENTRY_DSN?: string;
@@ -262,7 +264,7 @@ async function boundedBody(request: Request, limit = 16_384): Promise<Uint8Array
   }
 }
 
-async function submitBrowser(request: Request, env: Env, owner: string, nonce: string) {
+async function submitBrowser(request: Request, env: Env, owner: string, nonce: string, ctx: ExecutionContext, policy: ReturnType<typeof retention>) {
   const fail = (status: number) => json({ pass: false, reason: "processing_error" }, status);
   const type = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
   if (type !== "video/webm" && type !== "video/mp4") return fail(415);
@@ -279,30 +281,78 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
   };
   let signal: AbortSignal | undefined;
   try {
-    // Forward browser Blob uploads without allocating 25 MiB per request.
-    // For chunked clients enforce the same cap before starting a container.
-    const clip = request.headers.has("content-length") ? request.body : await boundedBody(request, limit);
+    // Only buffer known-length uploads when we need the bytes after the verdict.
+    const keep = policy.mode === "all" || (policy.mode === "optin" && request.headers.get("X-Keep-Clip") === "1");
+    const length = Number(request.headers.get("content-length"));
+    const clip = !keep && request.headers.has("content-length") ? request.body
+      : await boundedBody(request, Number.isInteger(length) && length > 0 ? length : limit);
     if (!clip) return fail(400);
     if (clip instanceof Response) return fail(clip.status);
     const binding = env.LIVE_CHECK!;
     const instance = binding.get(binding.idFromName("live"));
     signal = AbortSignal.timeout(90_000);
+    const fraction = request.headers.get("X-Face-Size") ?? "";
+    const faceSize = /^(0\.[0-9][05]|1\.00)$/.test(fraction) ? fraction : "na";
+    const status = request.headers.get("X-Guide") ?? "";
+    const guide = /^(ok|load_failed|no_wasm|timeout|detect_error)$/.test(status) ? status : "na";
+    const zoom = request.headers.get("X-Default-Zoom");
+    const defaultZoom = zoom === "0" || zoom === "1" ? zoom : "na";
+    const flag = request.headers.get("X-Framed");
+    const framed = flag === "0" || flag === "1" ? flag : "na";
     const response = await instance.fetch("http://live/analyze", {
       signal,
-      method: "POST", headers: { "Content-Type": type, "X-Live-Plan": claim.schedule }, body: clip,
+      method: "POST", headers: { "Content-Type": type, "X-Live-Plan": claim.schedule, "X-Face-Size": faceSize, "X-Framed": framed, "X-Default-Zoom": defaultZoom }, body: clip,
     });
     if (response.status === 503) {
       return unavailable(response.headers.has("X-Live-Timeout"));
     }
     if (!response.ok) return fail(503);
-    const result = await response.json<{ pass: boolean; reason: string }>();
-    if (result.pass === true) {
-      if (!await acceptBrowser(env.DB, owner, nonce, claim.schedule)) return fail(409);
-      return json({ pass: true, reason: null });
-    }
-    const reasons = ["no_face", "too_short", "processing_error", "no_live_signal",
+    const result = await response.json<{ pass: boolean; reason: string; faceCoverage: number; frames: number;
+      exposure: number; passUsed: number; covered: number; total: number; perSec: number[]; lumaPerSec: number[]; probeErr: string; srcW: number; srcH: number; rotation: number }>();
+    const reasons = ["not_accepted", "no_face", "too_short", "processing_error", "no_live_signal",
       "step_missed:turn-left", "step_missed:turn-right", "step_missed:close-eyes"];
-    return json({ pass: false, reason: reasons.includes(result.reason) ? result.reason : "processing_error" });
+    let reason = reasons.includes(result.reason) ? result.reason : "processing_error";
+    const agent = request.headers.get("user-agent") ?? "";
+    const ua = /iPhone|iPad|iPod|Macintosh.*Mobile/i.test(agent) ? "ios" : /Android/i.test(agent) ? "android" : "desktop";
+    const coverage = Number.isFinite(result.faceCoverage) ? Math.min(1, Math.max(0, result.faceCoverage)) : 0;
+    const frames = Number.isInteger(result.frames) && result.frames >= 0 && result.frames <= 690 ? result.frames : 0;
+    const { covered, total, perSec } = result;
+    const bins = Number.isInteger(total) && Number.isInteger(covered) && covered >= 0 && covered <= total && total <= 92
+      ? covered + "/" + total : "0/0";
+    const counts = Array.isArray(perSec) && perSec.length === Math.ceil(frames / 30)
+      && perSec.every(n => Number.isInteger(n) && n >= 0 && n <= 30) ? perSec.join(",") : "";
+    const lumaPerSec = frames && Array.isArray(result.lumaPerSec) && result.lumaPerSec.length === Math.ceil(frames / 30)
+      && result.lumaPerSec.every(n => Number.isInteger(n) && n >= 0 && n <= 255) ? result.lumaPerSec.join(",") : "na";
+    const probeErr = ["exit", "timeout", "parse", "nostream"].includes(result.probeErr) ? result.probeErr : "na";
+    const brightness = request.headers.get("X-Canvas-Luma") ?? "";
+    const canvasLuma = /^(0|[1-9][0-9]{0,2})$/.test(brightness) && Number(brightness) <= 255 ? Number(brightness) : "na";
+    const format = request.headers.get("X-Rec-Mime") ?? "";
+    const recMime = ["webm", "mp4", "other"].includes(format) ? format : "na";
+    const exposure = result.exposure === 0 || result.exposure === 1 ? result.exposure : "na";
+    const pass = result.passUsed === 1 || result.passUsed === 2 ? result.passUsed : "na";
+    const share = request.headers.get("X-Client-Face") ?? "";
+    const clientFace = /^(0\.[0-9]|1\.0)$/.test(share) ? share : "na";
+    const size = (n: number) => Number.isInteger(n) && n >= 1 && n <= 4096 ? n : "na";
+    const srcW = size(result.srcW), srcH = size(result.srcH);
+    const rotation = [0, 90, 180, 270, -90, -180, -270].includes(result.rotation) ? result.rotation : "na";
+    try {
+      if (result.pass === true) {
+        reason = "not_accepted";
+        if (!await acceptBrowser(env.DB, owner, nonce, claim.schedule)) return fail(409);
+        reason = "pass";
+        return json({ pass: true, reason: null });
+      }
+    } finally {
+      if (keep && env.CLIPS && clip instanceof Uint8Array) {
+        ctx.waitUntil(storeClip(env.CLIPS, policy.days, clip, type, { reason, coverage: coverage.toFixed(1), ua, framed }));
+      }
+      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed} lumaPerSec=${lumaPerSec} probeErr=${probeErr} canvasLuma=${canvasLuma} recMime=${recMime} faceSize=${faceSize} exposure=${exposure} pass=${pass} guide=${guide} defaultZoom=${defaultZoom}`);
+      Sentry.logger.info("live_check verdict", {
+        reason, coverage: coverage.toFixed(1), frames, bins, perSec: counts, clientFace, ua, srcW, srcH, rotation, framed,
+        lumaPerSec, probeErr, canvasLuma, recMime, faceSize, exposure, pass, guide, defaultZoom,
+      });
+    }
+    return json({ pass: false, reason });
   } catch (error) {
     if (signal?.aborted || (error instanceof Error && error.name === "TimeoutError")) {
       return unavailable(true);
@@ -801,6 +851,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
 const handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    const policy = retention(env);
     // Migration aliases: remove after clients move. Old companions validate the legacy approval link.
     if (url.pathname === "/staging/" || url.pathname === "/staging/index.html") {
       return new Response(null, { status: 301, headers: { Location: "/" } });
@@ -851,7 +902,7 @@ const handler = {
       const live = url.pathname.startsWith("/api/live/");
       if (live && !env.LIVE_CHECK) return json({ error: "not_found" }, 404);
       if (request.method === "HEAD" && url.pathname === "/api/live/start") {
-        return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+        return new Response(null, { status: 204, headers: { "Cache-Control": "no-store", ...clipCopy.consentHeaders(policy) } });
       }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
       const agentRoute = url.pathname.startsWith("/api/agent/");
@@ -873,7 +924,7 @@ const handler = {
       if (live) {
         if (!session) return json({ error: "unauthorized" }, 401);
         if (url.pathname === "/api/live/submit") {
-          return await submitBrowser(request, env, session.id, url.searchParams.get("nonce") ?? "");
+          return await submitBrowser(request, env, session.id, url.searchParams.get("nonce") ?? "", ctx, policy);
         }
         if (url.pathname !== "/api/live/start") return json({ error: "not_found" }, 404);
         const body = await readBody(request);
@@ -1200,7 +1251,8 @@ const handler = {
   },
 };
 
-const traced = withSentry((env: Env) => ({
+// SDK 11 captures structured logs by default.
+const traced = Sentry.withSentry((env: Env) => ({
   dsn: env.SENTRY_DSN,
   environment: "staging",
   tracesSampleRate: 1.0,
@@ -1211,8 +1263,10 @@ const traced = withSentry((env: Env) => ({
 }), { ...handler });
 
 export default {
-  scheduled(_event: ScheduledController, env: Env) {
-    return prunePresence(env.DB, Date.now());
+  async scheduled(_event: ScheduledController, env: Env) {
+    const now = Date.now();
+    // Existing objects still expire after new writes are switched off.
+    await Promise.all([prunePresence(env.DB, now), env.CLIPS && expireClips(env.CLIPS, now)]);
   },
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     return (env.SENTRY_DSN?.trim() ? traced : handler).fetch(request, env, ctx);
