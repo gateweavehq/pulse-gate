@@ -2836,18 +2836,18 @@ async function liveAccount(t) {
   return { ...ctx, id, start, submit, enable, calls };
 }
 
-test("browser forwards only validated face sizes to the live container", async t => {
+test("browser forwards only validated face sizes and framing flags to the live container", async t => {
   const { start, enable, request, cookie } = await liveAccount(t);
   const forwarded = [];
   enable(false, init => {
-    forwarded.push(init.headers["X-Face-Size"]);
+    forwarded.push([init.headers["X-Face-Size"], init.headers["X-Framed"]]);
     return Response.json({ pass: false, reason: "no_face" });
   });
-  for (const faceSize of ["0.35", "0.34", undefined]) {
+  for (const [faceSize, framed] of [["0.35", "1"], ["0.34", "0"], [undefined, "01"]]) {
     const { nonce } = await ok(await start());
-    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", faceSize }));
+    await ok(await request("live/submit?nonce=" + nonce, { cookie, raw: "clip", contentType: "video/mp4", faceSize, framed }));
   }
-  assert.deepEqual(forwarded, ["0.35", "na", "na"]);
+  assert.deepEqual(forwarded, [["0.35", "1"], ["na", "0"], ["na", "na"]]);
 });
 
 test("browser schedule deterministically issues one turn on either side", async () => {

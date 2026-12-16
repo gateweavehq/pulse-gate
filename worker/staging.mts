@@ -293,9 +293,11 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     signal = AbortSignal.timeout(90_000);
     const fraction = request.headers.get("X-Face-Size") ?? "";
     const faceSize = /^(0\.[0-9][05]|1\.00)$/.test(fraction) ? fraction : "na";
+    const flag = request.headers.get("X-Framed");
+    const framed = flag === "0" || flag === "1" ? flag : "na";
     const response = await instance.fetch("http://live/analyze", {
       signal,
-      method: "POST", headers: { "Content-Type": type, "X-Live-Plan": claim.schedule, "X-Face-Size": faceSize }, body: clip,
+      method: "POST", headers: { "Content-Type": type, "X-Live-Plan": claim.schedule, "X-Face-Size": faceSize, "X-Framed": framed }, body: clip,
     });
     if (response.status === 503) {
       return unavailable(response.headers.has("X-Live-Timeout"));
@@ -329,8 +331,6 @@ async function submitBrowser(request: Request, env: Env, owner: string, nonce: s
     const size = (n: number) => Number.isInteger(n) && n >= 1 && n <= 4096 ? n : "na";
     const srcW = size(result.srcW), srcH = size(result.srcH);
     const rotation = [0, 90, 180, 270, -90, -180, -270].includes(result.rotation) ? result.rotation : "na";
-    const flag = request.headers.get("X-Framed");
-    const framed = flag === "0" || flag === "1" ? flag : "na";
     try {
       if (result.pass === true) {
         reason = "not_accepted";

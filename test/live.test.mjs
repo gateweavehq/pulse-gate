@@ -500,7 +500,7 @@ test("exposure uses one fixed RGB LUT from the unrounded first second only above
 });
 
 async function retryClip(t, { early = 2, retry = "pass", elapsed = 0, frames = 375,
-  faceSize = "na", width = 320, height = 240, skip = false } = {}) {
+  faceSize = "na", framed = "0", width = 320, height = 240, skip = false } = {}) {
   let sessions = 0, destroyed = 0, now = 0;
   if (elapsed) t.mock.method(performance, "now", () => now);
   const pixels = [];
@@ -538,7 +538,7 @@ async function retryClip(t, { early = 2, retry = "pass", elapsed = 0, frames = 3
       },
     },
   });
-  const result = await (await ctx.post(undefined, undefined, { "X-Face-Size": faceSize })).json();
+  const result = await (await ctx.post(undefined, undefined, { "X-Face-Size": faceSize, "X-Framed": framed })).json();
   assert.equal(destroyed, sessions);
   assert.equal(sessions, skip || early >= 3 || elapsed || frames === 690 ? 1 : 2);
   assert.deepEqual(pixels[0], Array(6).fill(178));
@@ -549,6 +549,20 @@ async function retryClip(t, { early = 2, retry = "pass", elapsed = 0, frames = 3
 test("fallback scales a reported face to 14 percent and limits shrinking", async t => {
   await retryClip(t, { faceSize: "0.35", width: 256, height: 192 });
   await retryClip(t, { faceSize: "0.50", width: 224, height: 168 });
+});
+
+test("fallback skips framed clips with a valid source face size", async t => {
+  const result = await retryClip(t, { framed: "1", faceSize: "0.35", skip: true });
+  assert.equal(result.passUsed, 1);
+});
+
+test("fallback halves framed clips with unknown face size", async t => {
+  await retryClip(t, { framed: "1", faceSize: "na" });
+});
+
+test("fallback treats unknown framing as unframed", async t => {
+  await retryClip(t, { framed: "na", faceSize: "0.35", width: 256, height: 192 });
+  await retryClip(t, { framed: "na", faceSize: "0.20", skip: true });
 });
 
 test("fallback clamps scale before resizing", () => {

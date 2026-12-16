@@ -120,10 +120,11 @@ function exposureTable(mean) {
     Math.max(0, Math.min(255, Math.round(1.4 * (v - 127.5) + 76.5))));
 }
 
-function retryScale(header) {
+function retryScale(header, framed) {
   if (!/^(0\.[0-9][05]|1\.00)$/.test(header)) return 0.5;
   const faceSize = Number(header);
-  if (faceSize <= 0.20) return 0;
+  // The size describes the source camera. Framed clips already target 14%.
+  if (framed === "1" || faceSize <= 0.20) return 0;
   return clampedScale(faceSize);
 }
 
@@ -305,7 +306,7 @@ export function liveServer({
         const started = performance.now();
         const first = await analyze(schedule, frames, sdk, drain, job, exposure);
         // Only a complete evaluation below the coverage threshold returns no_face.
-        const scale = retryScale(req.headers["x-face-size"]);
+        const scale = retryScale(req.headers["x-face-size"], req.headers["x-framed"]);
         if (scale && first.reason === "no_face" && first.perSec.slice(0, 5).reduce((a, b) => a + b, 0) < 3) {
           await destroySession();
           job.signal.throwIfAborted();
