@@ -26,9 +26,10 @@ Only the product UI shows the states. Marketing uses the mark at rest, or the wa
 |---|---|
 | `ring-on-light.svg`, `ring-on-dark.svg` | Primary mark |
 | `ring-mono-black.svg`, `ring-mono-white.svg` | One colour: print, stamps, embossing, partner pages |
-| `ring-favicon.svg` | 16 to 32 px: solid Forest disc with a thick Cream pulse |
-| `app-icon.svg` | 1024 px app and PWA icon: gradient tile, glass highlight |
-| `lockup-on-light.svg`, `lockup-on-dark.svg` | Ring plus wordmark. The text is live: outline it before print |
+| `ring-favicon.svg` | 16 to 32 px: solid Forest disc with a Cream pulse, slightly enlarged with a moderate stroke so the peaks stay sharp |
+| `app-icon.svg` | 1024 px app and PWA icon: gradient tile, glass highlight, ring at about two thirds of the tile |
+| `lockup-on-light.svg`, `lockup-on-dark.svg` | Ring plus wordmark, outlined, so no font is needed |
+| `ring-adaptive.svg`, `lockup-adaptive.svg` | Web versions whose colours follow the reader's light or dark setting. The site serves them as `/logo-light.svg` (also the staging app mark) and `/logo-lockup.svg` |
 | `monolith-p-on-light.svg`, `monolith-p-on-dark.svg`, `monolith-p-app-icon.svg` | Letter mark for tight square spots: avatars, social profile, passkey prompt, card art |
 
 `kit.cjs` regenerates every file. Geometry lives in one place there. Edit it there, not by hand in the SVGs.
@@ -63,7 +64,7 @@ Red is reserved for "cannot be undone" in the product. It never appears in the l
 ## Type
 
 - **Wordmark:** "Pulse" in Ink, "Gate" in Forest (on dark: Cream and Mint). Set in one word, with no space.
-- **Typeface:** the owner wants it improved, and eight options are on the design canvas. Until he picks, use Plus Jakarta Sans 800 at -0.04 em, which the site already ships. The lockup SVGs use it. My recommendation is Geist 800 at -0.035 em, with Sora 700 as the more futuristic alternative. Both are under the SIL Open Font License.
+- **Typeface:** Geist 800 at -0.035 em, the owner's pick on 16 Dec 2026. The lockups carry it as outlines (geist npm 1.9.2, variable font instanced at weight 800, OFL-1.1), so pages do not need to load the font. Set "PulseGate by Gateweave" as two pieces: the lockup, then "by Gateweave" in the body font at a lighter weight.
 - **Body text:** Inter.
 
 ## Motion

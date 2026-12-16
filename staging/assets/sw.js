@@ -1,5 +1,5 @@
 const cachePrefix = "pulsegate-root-shell-";
-const cacheName = cachePrefix + "v7";
+const cacheName = cachePrefix + "v8";
 const index = "/";
 const assets = [
   index,

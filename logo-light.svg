@@ -1,5 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
-  <rect width="240" height="240" rx="52" fill="#f4f7f5"/>
-  <path d="M58 202 V112 a62 62 0 0 1 124 0 V202" fill="none" stroke="#0a0f0d" stroke-width="22" stroke-linecap="round"/>
-  <polyline points="26,142 82,142 104,100 130,180 148,142 214,142" fill="none" stroke="#00b35c" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="PulseGate"><style>.r{stroke:#0f5a35}.p{stroke:#0d1a13}.t{fill:#0d1a13}.a{fill:#0f5a35}@media (prefers-color-scheme: dark){.r{stroke:#8ff0b8}.p{stroke:#f6f3ea}.t{fill:#f6f3ea}.a{fill:#8ff0b8}}</style><circle class="r" cx="60" cy="60" r="46" fill="none" stroke-width="12"/><polyline class="p" points="30,62 46,62 53,44 63,80 69,62 90,62" fill="none" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>

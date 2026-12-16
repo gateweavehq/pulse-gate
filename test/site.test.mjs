@@ -12,7 +12,7 @@ const read = (file, output = site) => readFileSync(new URL(file, output), "utf8"
 execFileSync(process.execPath, ["scripts/build-site.cjs"], { cwd: new URL("../", import.meta.url) });
 
 for (const [host, output, required] of [
-  ["marketing", site, ["example.js", "logo-wordmark.svg", "fonts/inter-LICENSE.txt", "fonts/plus-jakarta-sans-LICENSE.txt"]],
+  ["marketing", site, ["example.js", "logo-wordmark.svg", "logo-lockup.svg", "favicon.svg", "fonts/inter-LICENSE.txt", "fonts/plus-jakarta-sans-LICENSE.txt"]],
   ["staging", staging, ["app.js", "vision/vision_bundle.mjs", "vision/blaze_face_short_range.tflite",
     "vision/vision_wasm_internal.js", "vision/vision_wasm_internal.wasm",
     "vision/vision_wasm_nosimd_internal.js", "vision/vision_wasm_nosimd_internal.wasm", "sw.js", "staging/sw.js", "fonts/dm-sans.woff2",
