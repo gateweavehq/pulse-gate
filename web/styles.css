@@ -1752,3 +1752,29 @@ details p { margin: 0 0 14px; }
   .home .secondary { border-color: var(--muted); }
   .home #approve, .home #typed-approve:enabled { background: #167345; }
 }
+
+/* Mobile: each step becomes a full-width card, icon tile on the left, text on the right. */
+@media (max-width: 700px) {
+  .home ol { gap: 14px; }
+  .home ol li {
+    display: grid;
+    grid-template-columns: 64px 1fr;
+    column-gap: 16px;
+    align-items: start;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 18px;
+  }
+  .home ol svg {
+    grid-row: span 2;
+    width: 64px;
+    height: 64px;
+    margin: 0;
+    padding: 8px;
+    border-radius: 16px;
+    background: var(--tint);
+  }
+  .home ol svg :is(rect, circle) { fill: var(--surface); }
+  .home ol li p { margin-top: 6px; }
+}
