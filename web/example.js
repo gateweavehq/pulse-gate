@@ -1,73 +1,115 @@
-const state = document.getElementById("state");
-const receipt = document.getElementById("receipt");
-const countdown = document.getElementById("countdown");
-const review = document.getElementById("review");
-const start = document.getElementById("review-payment");
-const approve = document.getElementById("approve");
-const reject = document.getElementById("reject");
-const reset = document.getElementById("reset");
-const reuse = document.getElementById("reuse-result");
-let timer;
-let expires;
+const byId = id => document.getElementById(id);
+const approve = byId("approve");
+const reject = byId("reject");
+const toggle = byId("type-instead");
+const panel = byId("typed-confirm");
+const amount = byId("approval-value");
+const typed = byId("typed-approve");
+const reset = byId("reset");
+const state = byId("state");
+const message = byId("hold-message");
+const label = approve.textContent;
+let hold;
 let decided = false;
 
-function decide(result) {
-  if (decided) return false;
-  decided = true;
-  review.hidden = start.hidden = approve.hidden = reject.hidden = true;
-  approval.configure(false);
-  reset.hidden = false;
-  state.textContent = result;
-  state.focus();
-  return true;
+function stopHold() {
+  if (!hold) return;
+  window.clearTimeout(hold.timer);
+  window.clearInterval(hold.countdown);
+  hold = undefined;
+  approve.setAttribute("data-holding", "false");
+  approve.textContent = label;
+  message.textContent = "Hold cancelled. Hold for 1.5 seconds to approve.";
 }
 
-const approval = window.approvalGesture(approve, () => {
-  if (review.hidden || !decide("Approved. The agent redeemed the receipt once.")) return;
-  receipt.hidden = false;
-  expires = Date.now() + 120000;
-  function tick() {
-    const seconds = Math.ceil((expires - Date.now()) / 1000);
-    countdown.textContent = seconds > 0 ? "Receipt expires in " + seconds + " s" : "Expired";
-    if (seconds <= 0) clearInterval(timer);
-  }
-  tick();
-  timer = setInterval(tick, 1000);
-});
-
-document.getElementById("recognise-recipient").addEventListener("change", () => approval.syncControls());
-document.getElementById("wrong-recipient").addEventListener("click", () => {
-  if (!review.hidden) decide("Rejected. Wrong recipient. The agent receives no receipt.");
-});
-
-start.addEventListener("click", () => {
+function decide(approved) {
   if (decided) return;
-  start.hidden = true;
-  review.hidden = approve.hidden = false;
-  approval.requireRecipient(true);
-  approval.configure(true, 490000);
-  approval.syncControls();
-  document.getElementById("request-title").focus();
+  decided = true;
+  stopHold();
+  message.textContent = "";
+  byId("controls").hidden = true;
+  state.textContent = approved
+    ? "Approved. Your agent got a receipt for this payment only. It works once and expires in 120 seconds."
+    : "Rejected. Your agent got nothing it can use.";
+  reset.hidden = false;
+  state.focus({ preventScroll: true });
+}
+
+function startHold(event) {
+  if (decided || hold || document.hidden) return;
+  const current = { key: event.key, pointerId: event.pointerId };
+  hold = current;
+  approve.setAttribute("data-holding", "true");
+  message.textContent = "Holding to approve.";
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    let ticks = 3;
+    const showTime = () => { approve.textContent = "Hold " + (ticks-- / 2).toFixed(1) + " s"; };
+    showTime();
+    current.countdown = window.setInterval(showTime, 500);
+  }
+  current.timer = window.setTimeout(() => {
+    if (hold !== current) return;
+    if (document.hidden) return stopHold();
+    decide(true);
+  }, 1500);
+}
+
+approve.addEventListener("keydown", event => {
+  if (event.key !== " " && event.key !== "Enter") return;
+  event.preventDefault();
+  if (!event.repeat) startHold(event);
+});
+approve.addEventListener("keyup", event => {
+  if (hold?.key === event.key) stopHold();
+});
+approve.addEventListener("pointerdown", event => {
+  if (event.button === 0 && event.isPrimary !== false) startHold(event);
+});
+approve.addEventListener("pointermove", event => {
+  // Touch pointers may stay captured even when the finger slides off.
+  if (hold?.pointerId !== event.pointerId) return;
+  const rect = approve.getBoundingClientRect();
+  if (event.clientX < rect.left || event.clientX > rect.right ||
+      event.clientY < rect.top || event.clientY > rect.bottom) stopHold();
+});
+for (const type of ["pointerup", "pointercancel", "pointerleave", "lostpointercapture"]) {
+  approve.addEventListener(type, event => {
+    if (hold?.pointerId === event.pointerId) stopHold();
+  });
+}
+approve.addEventListener("contextmenu", event => event.preventDefault());
+approve.addEventListener("blur", stopHold);
+window.addEventListener("blur", stopHold);
+window.addEventListener("pagehide", stopHold);
+document.addEventListener("visibilitychange", stopHold);
+reject.addEventListener("click", () => decide(false));
+
+toggle.addEventListener("click", () => {
+  if (decided) return;
+  stopHold();
+  message.textContent = "";
+  panel.hidden = !panel.hidden;
+  toggle.setAttribute("aria-expanded", String(!panel.hidden));
+  if (!panel.hidden) amount.focus();
+});
+const matches = () => amount.value === "4900" || amount.value === "4,900";
+amount.addEventListener("input", () => {
+  typed.disabled = !matches();
+  byId("approval-hint").textContent = typed.disabled ? "Enter 4900 or 4,900" : "Amount matches.";
+});
+typed.addEventListener("click", () => {
+  if (!panel.hidden && matches()) decide(true);
 });
 
 reset.addEventListener("click", () => {
   if (!decided) return;
-  clearInterval(timer);
-  expires = undefined;
   decided = false;
-  approval.requireRecipient(false);
-  reset.hidden = receipt.hidden = true;
-  start.hidden = reject.hidden = false;
-  reuse.textContent = countdown.textContent = "";
-  state.textContent = "Waiting for your decision.";
-  start.focus();
-});
-
-document.getElementById("redeem").addEventListener("click", () => {
-  if (!expires) return;
-  reuse.textContent = Date.now() >= expires ? "This receipt expired" : "Refused: this receipt was already used.";
-});
-
-reject.addEventListener("click", () => {
-  decide("Rejected. The agent receives no receipt.");
+  state.textContent = "";
+  message.textContent = "Ready for your decision.";
+  reset.hidden = panel.hidden = typed.disabled = true;
+  amount.value = "";
+  byId("approval-hint").textContent = "Enter 4900 or 4,900";
+  toggle.setAttribute("aria-expanded", "false");
+  byId("controls").hidden = false;
+  approve.focus({ preventScroll: true });
 });
