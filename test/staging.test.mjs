@@ -1,4 +1,4 @@
-import { logger } from "@sentry/cloudflare";
+import { getClient, logger } from "@sentry/cloudflare";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, createDecipheriv, createECDH, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -1576,6 +1576,7 @@ test("traced MCP tool continues the incoming trace and excludes payment argument
       Accept: "application/json, text/event-stream", "Content-Type": "application/json",
       Authorization: "Bearer " + env.STAGING_AGENT_KEY, "sentry-trace": trace + "-" + parent + "-1",
       baggage: "sentry-trace_id=" + trace, "MCP-Protocol-Version": "2025-11-25",
+      "X-PulseGate-Conversation-Id": "untrusted-mailbox@example.invalid",
     }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
       params: { name: "request_payment_approval", arguments: args } }),
   }), env, { waitUntil(promise) { background.push(promise); } });
@@ -1588,13 +1589,151 @@ test("traced MCP tool continues the incoming trace and excludes payment argument
   const tool = spans.find(span => span.attributes["mcp.method.name"]?.value === "tools/call");
   assert.ok(tool, "missing MCP tools/call span");
   assert.equal(tool.trace_id, trace);
+  assert.equal(tool.attributes["gen_ai.conversation.id"], undefined);
   assert.ok(spans.some(span => span.parent_span_id === parent && span.trace_id === trace));
   for (const key of Object.keys(tool.attributes)) assert.doesNotMatch(key, /arguments|call\.result/);
   const sent = envelopes.join("");
-  for (const value of [args.recipient, env.STAGING_AGENT_KEY, message.result.structuredContent.id]) {
+  for (const value of [args.recipient, env.STAGING_AGENT_KEY, message.result.structuredContent.id, "untrusted-mailbox@example.invalid"]) {
     assert.ok(!sent.includes(value));
   }
 });
+
+for (const [scenario, demoSecondRedeem, expected] of [
+  ["default", false, ["redeemed"]],
+  ["staging proof", true, ["redeemed", "refused"]],
+  ["invalid replay signature", true, ["redeemed", "refused"]],
+  ["late replay", true, ["redeemed", "refused"]],
+  ["expired first receipt", true, ["expired"]],
+  ["unexpected refusal", false, ["refused"]],
+]) {
+  test("one sampled approval trace with " + scenario, async t => {
+    const { connectMcp, initTracing, modelClient, runAgent } = await import("../llm-agent.mjs");
+    const sdk = await import("@sentry/node");
+    const context = await setup(t);
+    const { sql, env, background, request } = context;
+    context.seedPasskey();
+    const dsn = "https://fixture@telemetry.invalid/1";
+    const url = new URL("/mcp", origin);
+    const events = [], envelopes = [], statuses = [], logs = [], modelInputs = [];
+    const rates = new Set();
+    const DB = { ...env.DB, prepare(query) {
+      rates.add(getClient()?.getOptions().tracesSampleRate);
+      return env.DB.prepare(query);
+    } };
+    initTracing(dsn, url, { ...sdk, init(options) {
+      assert.equal(options.tracesSampleRate, 1);
+      sdk.init({ ...options, transport: () => ({ async send([, items]) {
+        for (const [header, payload] of items) if (header.type === "span") events.push(...payload.items);
+        return {};
+      }, flush: async () => true }) });
+    } });
+    t.after(() => sdk.close(5000));
+    t.mock.method(globalThis, "fetch", async (input, init) => {
+      assert.equal(new URL(input).origin, "https://telemetry.invalid");
+      envelopes.push(await new Response(init.body).text());
+      return new Response("{}");
+    });
+    let token;
+    const mcp = await connectMcp(url, env.STAGING_AGENT_KEY, true, async (input, init) => {
+      const params = init.body && JSON.parse(init.body).params;
+      const redeem = params?.name === "redeem_approved_action";
+      if (redeem) {
+        const receipt = params.arguments.receipt;
+        if (token) assert.ok(receipt === token);
+        token = receipt;
+        if (expected[0] === "refused" || (scenario === "invalid replay signature" && statuses.length === 1)) {
+          // Neither a marker nor a consumed proposal alone should silence an unexpected refusal.
+          const body = JSON.parse(init.body);
+          body.params.arguments.receipt = statuses.length ? token.replace(/\.([^.]+)$/, (_, signature) =>
+            "." + (signature[0] === "A" ? "B" : "A") + signature.slice(1)) : "invalid";
+          init = { ...init, body: JSON.stringify(body) };
+          init.headers.set("X-PulseGate-Demo-Second-Redeem", "1");
+        }
+      }
+      const late = expected[0] === "expired" || (scenario === "late replay" && statuses.length === 1);
+      const clock = redeem && late && t.mock.method(Date, "now", () => decodeJwt(token).exp * 1000);
+      try {
+        const response = await staging.fetch(new Request(input, init), { ...env, DB, SENTRY_DSN: dsn },
+          { waitUntil(task) { background.push(task); } });
+        if (redeem) {
+          // MCP can start the response stream before the actual handler runs.
+          const text = await response.clone().text();
+          const { result } = JSON.parse(text.startsWith("{") ? text : text.match(/^data: (.+)$/m)[1]);
+          statuses.push(result.isError ? result.content[0].text : result.structuredContent.simulated);
+        }
+        return response;
+      } finally { if (clock) clock.mock.restore(); }
+    });
+    t.after(() => mcp.close());
+    let id, turn = 0;
+    const client = await modelClient("model-key-fixture", true, async (_, init) => {
+      const { messages } = JSON.parse(init.body);
+      modelInputs.push(messages);
+      if (turn === 1) id = JSON.parse(messages.at(-1).content).id;
+      const step = [
+        ["request_human_approval", { action: payment.tool, args: payment.args }],
+        ["get_approval_status", { id }], ["redeem_approved_action", { id, receipt: "placeholder" }],
+      ][turn++];
+      const message = step ? { role: "assistant", content: null, tool_calls: [{ type: "function", id: "call" + turn,
+        function: { name: step[0], arguments: JSON.stringify(step[1]) } }] } : { role: "assistant", content: "Done" };
+      return Response.json({ model: "test/model", choices: [{ message, finish_reason: step ? "tool_calls" : "stop" }],
+        usage: { prompt_tokens: 120, completion_tokens: 15 } });
+    });
+    let waited = false;
+    const code = await runAgent({ model: "test/model", client, mcp, instruction: "private instruction", demoSecondRedeem,
+      now: () => 0, log: line => logs.push(line), wait: async () => {
+        assert.equal(waited, false);
+        waited = true;
+        await finishProposal(context, await ok(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } })));
+        // A non-round delay distinguishes the database decision from a fixed polling interval.
+        sql.prepare("UPDATE staging_proposals SET created_at = decided_at - 4321 WHERE id = ?").run(id);
+      } });
+    assert.equal(code, expected[0] === "redeemed" ? 0 : 1);
+    assert.ok(waited);
+    assert.deepEqual(statuses, expected.map(status => status === "redeemed" ? true : "receipt_" + status));
+    assert.deepEqual([...rates], [1]);
+    await Promise.all(background);
+    await sdk.flush(5000);
+    const worker = envelopes.flatMap(e => e.trim().split("\n").flatMap(line => JSON.parse(line).items ?? []));
+    const attr = (s, key) => s.attributes[key]?.value;
+    const roots = events.filter(s => attr(s, "sentry.op") === "gen_ai.invoke_agent");
+    assert.equal(roots.length, 1);
+    const root = roots[0], conversation = attr(root, "gen_ai.conversation.id");
+    assert.ok(conversation);
+    const calls = worker.filter(s => attr(s, "mcp.method.name") === "tools/call");
+    const tools = events.filter(s => attr(s, "sentry.op") === "gen_ai.execute_tool");
+    assert.equal(calls.length, 3 + statuses.length);
+    assert.equal(tools.length, 2 + statuses.length);
+    const waits = calls.filter(s => attr(s, "approval.wait_ms") !== undefined);
+    assert.equal(waits.length, 1);
+    assert.equal(attr(waits[0], "approval.wait_ms"), 4321);
+    assert.equal(attr(waits[0], "approval.method"), "passkey");
+    assert.deepEqual(calls.filter(s => attr(s, "redeem.outcome")).map(s => s.status),
+      expected.map(status => status === "redeemed" ? "ok" : "error"));
+    const marked = [...events, ...worker].filter(s => attr(s, "pulsegate.demo_second_redeem") !== undefined);
+    assert.deepEqual(marked.map(s => [s.name, attr(s, "pulsegate.demo_second_redeem"), attr(s, "redeem.outcome")]),
+      scenario === "staging proof" ? [["tools/call redeem_approved_action", true, "refused"]] : []);
+    for (const spans of [tools, calls]) {
+      assert.deepEqual(spans.map(s => attr(s, "redeem.outcome")).filter(Boolean), expected);
+      for (const span of spans) {
+        assert.equal(span.trace_id, root.trace_id);
+        assert.equal(attr(span, "gen_ai.conversation.id"), conversation);
+      }
+    }
+    const ids = new Map([...events, ...worker].map(span => [span.span_id, span]));
+    for (const call of calls) {
+      let parent = call;
+      for (let depth = 0; parent && parent !== root && depth < 10; depth++) parent = ids.get(parent.parent_span_id);
+      assert.equal(parent?.span_id, root.span_id);
+    }
+    const sent = JSON.stringify([events, envelopes, logs]);
+    assert.ok(token);
+    for (const value of [id, token, credential.id, payment.args.recipient, env.STAGING_AGENT_KEY, "model-key-fixture", "private instruction"]) {
+      assert.ok(value && !sent.includes(value));
+    }
+    assert.ok(!JSON.stringify(modelInputs).includes(token));
+  });
+}
 
 const catalogCases = [
   [payment.tool, payment.args, "high", [{ amountMinor: "1" }, { amountMinor: 0 }, { currency: "USD" }]],

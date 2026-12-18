@@ -292,6 +292,12 @@ Approve the proposal on the staging page while the agent polls. The agent prints
 
 In Sentry’s staging environment, open `invoke_agent pulsegate-payments` to see the model, token counts, tool names and durations. The agent sends trace headers to the configured MCP origin so each Worker tool call appears on the same trace. A successful CLI exit requires a confirmed simulated redemption, in addition to a normal model stop. Sentry excludes prompts, responses, tool arguments and results, receipts and keys. The agent holds each claimed receipt in memory for redemption and gives OpenRouter a placeholder.
 
+When tracing is enabled the runner samples every agent run. A random conversation ID links the agent, model, tools and MCP calls. On the first successful claim, the Worker records `approval.wait_ms` from the saved request and decision times. This excludes polling delay. Filter `approval.method` by `passkey` or `rule` to distinguish human decisions from automatic approvals. The phone's separate browser request is outside the agent trace. The status tool captures the wait and its outcome. Successful claims provide the timing metric. Pending and unclaimed requests do not.
+
+The default runner deletes a used receipt. A model asking to use it again gets `receipt_unavailable` locally. For the hosted staging demonstration only, set `PULSEGATE_DEMO_SECOND_REDEEM=1` for one invocation of `npm run agent:llm`. This asks for a human decision even if a rule matches. After the first confirmed simulated redemption the runner makes one additional call with the same receipt and expects `receipt_refused`. A second success, expiry or transport failure fails the demonstration. Leave the switch unset in normal configurations.
+
+Graph `redeem.outcome` on MCP tool calls for `redeemed`, `refused` and `expired`. A refusal is still an SDK error. Only the marked follow-up for an already redeemed proposal carries `pulsegate.demo_second_redeem=true` on the MCP span. The marker is telemetry only and cannot authorize a redemption.
+
 To turn tracing off, unset `SENTRY_DSN` in the agent shell and remove the Worker secret with `wrangler secret delete SENTRY_DSN --config "$config"`.
 
 See [Claude Code PreToolUse setup](../integrations/claude-code/README.md) to review risky shell commands on your phone.

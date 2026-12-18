@@ -14,6 +14,7 @@ const recording = {
 };
 // One random id per run groups its spans in Sentry's agent conversations view.
 const conversation = new AsyncLocalStorage();
+const secondRedeem = new AsyncLocalStorage();
 const agentName = "pulsegate-payments";
 const placeholder = "<held by the agent>";
 
@@ -51,6 +52,9 @@ export async function connectMcp(url, executorKey, tracing, send = fetch) {
         headers.set("Authorization", "Bearer " + executorKey);
         if (tracing) {
           for (const [name, value] of Object.entries(Sentry.getTraceData())) headers.set(name, value);
+          const id = conversation.getStore();
+          if (id) headers.set("X-PulseGate-Conversation-Id", id);
+          if (id && secondRedeem.getStore()) headers.set("X-PulseGate-Demo-Second-Redeem", "1");
         }
         return send(input, { ...init, headers, redirect: "error" });
       },
@@ -64,8 +68,17 @@ export async function connectMcp(url, executorKey, tracing, send = fetch) {
 
 export const statusPolls = 20;
 
+// Report only protocol outcomes. Never attach receipt values or arbitrary error text.
+function redemptionOutcome(reply, span) {
+  const reason = reply.isError === true && reply.content?.[0]?.type === "text" ? reply.content[0].text : undefined;
+  const outcome = reason === "receipt_refused" ? "refused" : reason === "receipt_expired" ? "expired"
+    : !reply.isError && reply.structuredContent?.simulated === true ? "redeemed" : undefined;
+  if (outcome) span.setAttribute("redeem.outcome", outcome);
+  return outcome;
+}
+
 export async function runAgent({ instruction, model, client, mcp, log = console.log, wait = sleep,
-  now = Date.now, signal = AbortSignal.timeout(300_000) }) {
+  now = Date.now, signal = AbortSignal.timeout(300_000), demoSecondRedeem = false }) {
   const receipts = new Map();
   let lastStatus = -Infinity;
   let redeemed = false;
@@ -107,11 +120,14 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
         for (const call of message.tool_calls) {
           const name = call.function.name;
           if (!tools.some(tool => tool.function.name === name)) throw new Error("Unknown tool");
-          const result = await Sentry.startSpan({
+          const traceTool = fn => Sentry.startSpan({
             op: "gen_ai.execute_tool", name: "execute_tool " + name,
             attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name, "gen_ai.conversation.id": conversationId },
-          }, async () => {
+          }, fn);
+          let verifyOnce;
+          const result = await traceTool(async span => {
             const args = JSON.parse(call.function.arguments);
+            if (demoSecondRedeem && name === "request_human_approval") args.requireHuman = true;
             if (name === "redeem_approved_action") {
               if (!receipts.has(args.id)) return { status: "receipt_unavailable" };
               args.receipt = receipts.get(args.id);
@@ -126,6 +142,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
                 lastStatus = now();
               }
               const reply = await mcp.callTool({ name, arguments: args }, { signal });
+              if (name === "redeem_approved_action") redemptionOutcome(reply, span);
               if (reply.isError || !reply.structuredContent) return { status: "failed" };
               data = reply.structuredContent;
               if (name === "get_approval_status" && data.receipt) receipts.set(args.id, data.receipt);
@@ -137,6 +154,7 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
             if (name === "redeem_approved_action") {
               receipts.delete(args.id);
               if (data.simulated === true) {
+                if (demoSecondRedeem && !redeemed) verifyOnce = { id: args.id, receipt: args.receipt };
                 redeemed = true;
                 return { status: "redeemed" };
               }
@@ -145,6 +163,18 @@ export async function runAgent({ instruction, model, client, mcp, log = console.
             return { status: "requested", id: data.id };
           });
           log(name + " " + result.status);
+          // A staging-only proof, outside model control. An unexpected second success fails the run.
+          if (verifyOnce) {
+            const outcome = await traceTool(async span => {
+              const reply = await secondRedeem.run(true, () => mcp.callTool({ name, arguments: verifyOnce }, { signal }));
+              return redemptionOutcome(reply, span);
+            });
+            if (outcome !== "refused") {
+              log("Could not verify a second redeem refusal");
+              return 1;
+            }
+            log("Staged second redeem refused");
+          }
           messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
         }
       }
@@ -180,7 +210,13 @@ async function main() {
     return 1;
   }
   const env = process.env;
-  const url = new URL(env.PULSEGATE_MCP_URL || "https://pulse-staging.gateweave.com/mcp");
+  const staging = "https://pulse-staging.gateweave.com/mcp";
+  const url = new URL(env.PULSEGATE_MCP_URL || staging);
+  const demoSecondRedeem = env.PULSEGATE_DEMO_SECOND_REDEEM === "1";
+  if (demoSecondRedeem && url.href !== staging) {
+    console.error("The second redeem proof is restricted to the staging MCP endpoint");
+    return 1;
+  }
   initTracing(env.SENTRY_DSN, url);
   let mcp;
   try {
@@ -189,7 +225,7 @@ async function main() {
     }
     const client = await modelClient(env.OPENROUTER_API_KEY, !!env.SENTRY_DSN?.trim());
     mcp = await connectMcp(url, env.PULSEGATE_EXECUTOR_KEY, !!env.SENTRY_DSN?.trim());
-    return await runAgent({ client, mcp, instruction, model: env.PULSEGATE_AGENT_MODEL || "anthropic/claude-haiku-5-5" });
+    return await runAgent({ client, mcp, instruction, demoSecondRedeem, model: env.PULSEGATE_AGENT_MODEL || "anthropic/claude-haiku-5-5" });
   } finally {
     try { await mcp?.close(); } finally { await Sentry.flush(5000); }
   }

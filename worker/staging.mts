@@ -14,7 +14,7 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
-import { base64url, importJWK, type JWK } from "jose";
+import { base64url, importJWK, type JWK, jwtVerify } from "jose";
 import { socketAgentHeader } from "./staging-socket.mjs";
 import { ApprovalLive, type LiveState } from "./live.mjs";
 import { approveByPolicy, approveWithPasskey, redeemSignedApproval } from "./approval.mjs";
@@ -478,9 +478,31 @@ async function stagingJwks(env: Env) {
   }
 }
 
-async function redeem(env: Env, token: string, digest: string, tier: "practice" | "presence" | "standard") {
+async function stagingPublicKey(env: Env) {
   const { kty, crv, x } = JSON.parse(env.STAGING_SIGNING_JWK) as JWK;
-  const publicKey = await importJWK({ kty, crv, x } as JWK, "Ed25519");
+  return importJWK({ kty, crv, x } as JWK, "Ed25519");
+}
+
+// The alert exception needs proof of the same, still-valid receipt. Never consume a receipt here.
+async function isDemoReplay(env: Env, proposal: Proposal, token: string): Promise<boolean> {
+  try {
+    const now = Date.now();
+    const { payload, protectedHeader } = await jwtVerify(token, await stagingPublicKey(env), {
+      algorithms: ["Ed25519"], typ: "pulsegate-approval+jwt", issuer: env.STAGING_ORIGIN, audience,
+      requiredClaims: ["jti", "exp", "act"], currentDate: new Date(now),
+    });
+    if (protectedHeader.kid !== signingKeyId || payload.act !== proposal.action_hash || !payload.jti) return false;
+    return !!await env.DB.prepare(`SELECT 1 FROM approval_receipts r JOIN staging_proposals p
+      ON p.challenge_id = r.challenge_id WHERE p.id = ? AND r.jti = ? AND r.consumed_at IS NOT NULL AND r.expires_at > ?`)
+      .bind(proposal.id, payload.jti, now).first();
+  } catch {
+    // Keep the ordinary refusal visible if signature, expiry or read-back cannot be verified.
+    return false;
+  }
+}
+
+async function redeem(env: Env, token: string, digest: string, tier: "practice" | "presence" | "standard") {
+  const publicKey = await stagingPublicKey(env);
   if (publicKey instanceof Uint8Array || publicKey.type !== "public") return json({ error: "staging_unavailable" }, 503);
   let expired = false;
   const used = await redeemSignedApproval(env.DB, token, { audience, actionHash: digest,
@@ -759,7 +781,8 @@ async function errorWaitingFor(db: Env["DB"], p: Proposal, owner?: string) {
   return row && !row.mine ? { waitingFor: true } : {};
 }
 
-async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdentity, route: string, body: Record<string, unknown>, pagePath: string, storedAction = false) {
+async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdentity, route: string, body: Record<string, unknown>, pagePath: string,
+  mcp?: { demoSecondRedeem: boolean }) {
   const db = env.DB;
   const link = async () => {
     if (!agent.isApprover || agent.id === "legacy") return {};
@@ -834,20 +857,35 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
         if (p.status === "approved" && !observeOnly) {
           const claimed = await db.prepare(`UPDATE staging_proposals SET token_taken_at = ?
             WHERE id = ? AND status = 'approved' AND token_taken_at IS NULL AND token IS NOT NULL
-            RETURNING status, expires_at AS expiresAt, token`).bind(Date.now(), field(body.id)).first();
-          if (claimed) return json({ ...claimed, ...await link() });
+            RETURNING status, expires_at AS expiresAt, token, decided_at - created_at AS waitMs,
+              decided_by = 'passkey' AS passkey`).bind(Date.now(), field(body.id))
+            .first<{ status: string; expiresAt: number; token: string; waitMs: number | null; passkey: number }>();
+          if (claimed) {
+            const { waitMs, passkey, ...fields } = claimed;
+            // A claim happens once. Report the persisted decision time, excluding polling and network delay.
+            if (env.SENTRY_DSN?.trim() && waitMs !== null && waitMs >= 0) {
+              Sentry.getActiveSpan()?.setAttributes({ "approval.wait_ms": waitMs, "approval.method": passkey ? "passkey" : "rule" });
+            }
+            return json({ ...fields, ...await link() });
+          }
         }
         return json({ status: p.status, expiresAt: p.expires_at, ...rejection(p), ...await link() });
       }
-      const tool = storedAction ? p.tool : body.tool;
-      const args = storedAction ? JSON.parse(p.args_json) : body.args;
-      if (!describeAction(tool, args) || (storedAction && body.tool && tool !== body.tool)) return json({ error: "receipt_refused" }, 409);
+      const tool = mcp ? p.tool : body.tool;
+      const args = mcp ? JSON.parse(p.args_json) : body.args;
+      if (!describeAction(tool, args) || (mcp && body.tool && tool !== body.tool)) return json({ error: "receipt_refused" }, 409);
       const digest = await actionHash(tool, args);
       const token = field(body.token);
       const match = await db.prepare(`SELECT id FROM staging_proposals
         WHERE id = ? AND action_hash = ? AND status = 'approved' AND token = ?`)
         .bind(p.id, digest, token).first();
-      if (!match) return json({ error: "receipt_refused" }, 409);
+      if (!match) {
+        if (mcp?.demoSecondRedeem && p.status === "redeemed" && !body.tool && env.SENTRY_DSN?.trim()
+            && await isDemoReplay(env, p, token)) {
+          Sentry.getActiveSpan()?.setAttribute("pulsegate.demo_second_redeem", true);
+        }
+        return json({ error: "receipt_refused" }, 409);
+      }
       const response = await redeem(env, token, digest, p.require_presence ? "presence" : "standard");
       if (!response.ok) return response;
       const stripe = tool === "payments.send" ? await sandboxPayment(env.STRIPE_SANDBOX_KEY, p.id, agent.id, args) : {};
@@ -892,7 +930,9 @@ const handler = {
           if (bytes instanceof Response) return bytes;
           request = new Request(request, { body: bytes });
         }
-        return await serveMcp(request, agent.id, (route, body) => agentOperation(env, ctx, agent, route, body, pagePath, true), !!env.SENTRY_DSN?.trim());
+        const demoSecondRedeem = request.headers.get("X-PulseGate-Demo-Second-Redeem") === "1";
+        return await serveMcp(request, agent.id, (route, body) =>
+          agentOperation(env, ctx, agent, route, body, pagePath, { demoSecondRedeem }), !!env.SENTRY_DSN?.trim());
       }
       if (!url.pathname.startsWith("/api/")) return notFound(request);
       if (request.method === "GET" && url.pathname === "/api/push/key" && url.origin === env.STAGING_ORIGIN) {
