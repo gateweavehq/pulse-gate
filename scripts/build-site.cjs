@@ -33,11 +33,19 @@ for (const output of [site, staging]) {
   }
 }
 
-for (const file of ["index.html", "beta.html", "beta.js", "privacy.html", "404.html", "example.js", "_headers", "robots.txt", "sitemap.xml"]) {
+for (const file of ["index.html", "beta.html", "beta.js", "privacy.html", "404.html", "example.js", "_headers", "_redirects", "robots.txt", "sitemap.xml"]) {
   fs.copyFileSync(path.join(root, "web", file), path.join(site, file));
 }
 fs.copyFileSync(path.join(root, "logo-wordmark.svg"), path.join(site, "logo-wordmark.svg"));
+fs.copyFileSync(path.join(root, "brand/svg/lockup-adaptive.svg"), path.join(site, "logo-lockup.svg"));
+fs.copyFileSync(path.join(root, "brand/svg/ring-favicon.svg"), path.join(site, "favicon.svg"));
 fs.cpSync(path.join(root, "staging/assets"), staging, { recursive: true });
+
+const vision = path.join(root, "node_modules/@mediapipe/tasks-vision");
+for (const file of ["vision_bundle.mjs", "wasm/vision_wasm_internal.js", "wasm/vision_wasm_internal.wasm",
+  "wasm/vision_wasm_nosimd_internal.js", "wasm/vision_wasm_nosimd_internal.wasm"]) {
+  fs.copyFileSync(path.join(vision, file), path.join(staging, "vision", path.basename(file)));
+}
 
 // Bundle the same consent copy into the existing offline shell script.
 const { consentSummary, consentText } = require("../shared/consent.cjs");
@@ -48,9 +56,15 @@ fs.writeFileSync(
   JSON.stringify({ ...manifest, theme_color: "#181c19", background_color: "#181c19" }),
 );
 const rejectReasons = JSON.stringify(require("../shared/reject-reasons.cjs"));
+// Include the companion crop logic in the offline shell and its cache key.
+const crop = require("./esbuild.cjs").buildSync({
+  entryPoints: [path.join(root, "src/crop.ts")], bundle: true, write: false,
+  platform: "browser", format: "iife", globalName: "cameraCrop",
+}).outputFiles[0].text;
 const buildId = require("node:crypto")
   .createHash("sha256")
   .update(sharedStyles)
+  .update(crop)
   .update(consentText)
   .update(rejectReasons)
   .update(fs.readFileSync(page))
@@ -70,12 +84,10 @@ fs.writeFileSync(
     .replace("<!-- consent summary -->", () => bullets),
 );
 const gesture = fs.readFileSync(path.join(root, "shared/hold.js"), "utf8");
-const example = path.join(site, "example.js");
-fs.writeFileSync(example, gesture + fs.readFileSync(example, "utf8"));
 const app = path.join(staging, "app.js");
 fs.writeFileSync(
   app,
   `const rejectReasons = ${rejectReasons};\nconst ruleLimits = ${JSON.stringify(require("../shared/rule-limits.cjs"))};\nconst consentText = ${JSON.stringify(consentText)};\n` +
-    gesture +
+    crop + gesture +
     fs.readFileSync(app, "utf8"),
 );

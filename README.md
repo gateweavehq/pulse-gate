@@ -63,7 +63,7 @@ The public Worker ([worker/index.ts](worker/index.ts)) still returns HTTP 503
 for challenge, verification, redemption and key discovery.
 
 The staging Worker ([worker/staging.mts](worker/staging.mts)) runs the full
-passkey flow. The presence tier needs migrations through 0014, a companion key
+passkey flow. The companion presence path needs migrations through 0014, a companion key
 linked to the enrolled approver and that approver’s signed-in browser.
 See [agent handoff](staging/README.md#agent-handoff). Agents can propose EUR test payments and
 collect a single-use receipt after browser approval.
@@ -218,11 +218,55 @@ The SmartSpectra software checks its license with Presage's servers; video and i
 
 [Get a SmartSpectra API key](https://physiology.presagetech.com)
 
+## Browser live check (optional server path)
+
+This staging feature stays off until you bind `LIVE_CHECK`. A signed-in approver can choose **Check with this device's camera** without a companion. The browser checks availability with HEAD, asks for consent on each attempt and shows a preview. Your device frames your face and uploads the framed video. When the guide zooms out, this can include more of the camera view, with gray padding. If your browser cannot record the framed view, it uploads the full camera view instead. The on-device guide gives one framing or lighting hint at a time. A green preview border means the framing looks good. Hold still for one second to enable **Start** or for 1.5 seconds to start automatically. If the guide is unavailable, press **Start** manually. The browser records about 16 seconds of silent face video. You can keep your glasses on. Wait for the first tone and the bright arrow to turn. Hold until the second tone, then face the camera and hold still. The browser speaks the cues when speech is available. It stops the camera before uploading WebM or MP4 over HTTPS. The Worker issues a single-use challenge valid for up to 120 seconds and allows five starts and three submissions per approver per two minutes. Browser and companion attempts are independent. Starting one does not replace a pass or use an attempt on the other path.
+
+The Worker must claim the nonce before it expires. A pass can arrive up to 180 seconds after that claim while the proposal is still pending and valid. The container allows 30 seconds for upload and 75 seconds total, including SDK shutdown. The Worker times out after 90 seconds. A busy response or timeout refunds the submission. A timeout releases the nonce for just one retry within its original lifetime. Busy responses leave it available. When the Worker signals a retry, the browser waits one second and resends the same clip once without reopening the camera.
+
+A private Cloudflare Container decodes the entire clip into RAM with ffmpeg before feeding Presage SmartSpectra at 30 fps. It requires a live presence signal (a stable pulse or a breathing sample), one timed head turn and return, and at least one face landmark sample in 70% or more of the 250 ms intervals outside the turn and return window. Start turning 200 to 2,000 ms after the first tone. The passkey and receipt flow is the same as for a companion check. The method is `smartspectra-server`. The browser needs the cue times to play the tones, so a tampered client knows them in advance by design. A recording from an untrusted device cannot prove camera provenance. Approval still requires the approver’s passkey.
+
+Run `npm test` on Linux to exercise the MP4 path and crash cleanup with the fake SDK. These tests require tmpfs at `/dev/shm`. Other platforms exercise WebM only. The container clears its dedicated `/dev/shm/pulsegate-live` directory before listening.
+
+The container processes clips in memory, including a temporary RAM file for seekable MP4 input. It clears its copy after processing. The Worker can retain the uploaded clip as described below. We do not archive landmarks or readings. Only measurements without video may reach Presage. Telemetry is off. Verify SDK traffic independently before launch. The Worker logs the outcome, rounded time coverage, frame count, device class, covered and total intervals (`bins`), landmark frame counts by second (`perSec`) and the browser's face detection share (`clientFace`, rounded to one decimal or `na`). It also logs video size (`srcW`, `srcH`), rotation, framing (`framed`), guide status (`guide`) and use of the default zoom (`defaultZoom`). It logs median face width as a fraction of camera width (`faceSize`, rounded to 0.05), whether exposure was adjusted (`exposure`, 0 or 1) and the pass used (`pass`, 1 or 2). Unavailable fields use `na`. If the face guide fails to load, we log a technical error category (`guideErr`) for the GPU and CPU delegates. It carries no personal data or error message. We log the rounded mean brightness of the first second excluding gray padding (`srcLuma`). The Worker records average brightness during canvas recording (`canvasLuma`), average decoded brightness each second (`lumaPerSec`), recording format (`recMime`) and the video probe error category (`probeErr`). The same fields go to Sentry Logs in the EU when enabled. The guide sends no images or boxes. The detection share and guide status are for logging only. Face size and default zoom help decide whether to retry. D1 also holds challenge and approval metadata, and the receipt identifies the method, step names and verification time. See [the draft privacy note](PRIVACY.md).
+
+### Browser clip retention
+
+Set these on the browser check Worker. Changes need no code edits.
+
+| Setting | Staging example | Production today |
+| --- | --- | --- |
+| `CLIP_RETENTION_MODE` | `all` | `off` (default) |
+| `CLIP_RETENTION_DAYS` | `30` | `30` (default, inactive) |
+| Private R2 binding `CLIPS` | `pulse-gate-staging-clips` | Omit |
+
+`off` discards every clip after processing. `all` keeps every clip with a verdict for debugging. For a future beta, bind a separate private bucket and select `optin` to offer an optional, unticked checkbox. Only a checked box sends `X-Keep-Clip: 1`. Unknown modes warn once per Worker isolate and fall back to `off`. Missing `CLIPS` also forces `off`. Use a whole number of days from 1 to 90. Invalid values fall back to 30.
+
+In R2 bucket settings, add an object lifecycle rule for prefix `clips/` to delete objects 30 days after upload in staging. Match that age to the configured days as a backstop for the minute cron. When changing the period, account for existing objects before shortening the lifecycle rule. Keep the binding and cron until the bucket drains after switching off writes.
+
+### Deploy to staging
+
+Cloudflare Containers requires a Workers Paid plan. Budget for compute, memory, disk, network and Presage usage. The example runs one `standard-3` instance (2 vCPU, 8 GiB RAM, 16 GB disk), one analysis at a time, sleeping after two idle minutes. Keep outbound HTTPS enabled for Presage authorization and model downloads on every session.
+
+1. Install dependencies with `npm ci` and use Docker with Linux amd64 support and a recent Wrangler 4. Merge the [commented staging example](staging/README.md#optional-browser-check) into a private staging config. Apply D1 migrations through 0018.
+2. Run the following from the root, replacing the config path and D1 database name with yours. Enter the key at the secret prompt. The Container class supplies it at runtime.
+
+   ```sh
+   wrangler d1 migrations apply pulse-staging --remote --config staging/wrangler.jsonc
+   wrangler secret put SMARTSPECTRA_API_KEY --config staging/wrangler.jsonc
+   npm run build:live
+   docker build --platform linux/amd64 -t pulsegate-live live
+   wrangler deploy --config staging/wrangler.jsonc
+   wrangler containers list --config staging/wrangler.jsonc
+   ```
+
+3. Wrangler builds and pushes the image on deploy. Check a pending presence request on HTTPS, complete the tones and confirm with the passkey. Test both Safari MP4 and Chromium WebM before rollout. Verify that `/dev/shm` is tmpfs with at least 25 MiB free for MP4 and benchmark software Vulkan under load.
+
 ## Honest limits
 
 The live presence signal cannot identify you or tell how well you are.
 The passkey binds the result to the approver account and action. A modified
-client or virtual camera can mislead the check. The approval service receives
+client or virtual camera can mislead the check. For companion checks the approval service receives
 no frames or raw readings. Optional developer recording saves video, stills
 and check logs locally. See PRIVACY.md.
 

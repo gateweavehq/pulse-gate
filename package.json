@@ -34,15 +34,18 @@
     "dev": "tsc -p tsconfig.json --watch",
     "start": "npm run build && electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && tsc worker/public.mts worker/staging.mts worker/index.ts worker/approval.mts worker/issuance.ts worker/receipts.ts worker/passkeys.ts --strict --skipLibCheck --target ES2022 --module NodeNext --allowJs --outDir dist && node --test test/claude-code-hook.test.mjs test/agent-key.test.mjs test/local-demo.test.mjs test/liveness.test.cjs test/glasses.test.cjs test/challenge-controller.test.cjs test/renderer.test.cjs test/worker.test.cjs test/action.test.mjs test/receipts.test.cjs test/issuance.test.cjs test/passkeys.test.cjs test/approval.test.mjs test/staging.test.mjs test/measurement.test.cjs test/autoframe.test.cjs test/adaptive.test.cjs test/companion-staging.test.cjs test/demo-agent.test.mjs test/staging-page.test.mjs test/site.test.mjs test/public-beta.test.mjs test/staging-sw.test.mjs test/llm-agent.test.mjs",
-    "agent:llm": "node llm-agent.mjs"
+    "test": "npm run build && npm run build:live && tsc worker/container.mts worker/public.mts worker/staging.mts worker/index.ts worker/approval.mts worker/issuance.ts worker/receipts.ts worker/passkeys.ts --strict --skipLibCheck --target ES2022 --module NodeNext --allowJs --outDir dist && node --test test/live.test.mjs test/claude-code-hook.test.mjs test/agent-key.test.mjs test/local-demo.test.mjs test/liveness.test.cjs test/glasses.test.cjs test/challenge-controller.test.cjs test/renderer.test.cjs test/worker.test.cjs test/action.test.mjs test/receipts.test.cjs test/issuance.test.cjs test/passkeys.test.cjs test/approval.test.mjs test/staging.test.mjs test/measurement.test.cjs test/autoframe.test.cjs test/adaptive.test.cjs test/companion-staging.test.cjs test/demo-agent.test.mjs test/staging-page.test.mjs test/site.test.mjs test/public-beta.test.mjs test/staging-sw.test.mjs test/llm-agent.test.mjs",
+    "agent:llm": "node llm-agent.mjs",
+    "build:live": "node scripts/build-live.cjs"
   },
   "version": "0.1.0",
   "dependencies": {
     "@base-ui/react": "1.9.0",
     "@block65/webcrypto-web-push": "2.0.0",
+    "@cloudflare/containers": "0.3.7",
     "@fontsource-variable/dm-sans": "5.3.0",
     "@fontsource-variable/fraunces": "5.3.0",
+    "@mediapipe/tasks-vision": "0.10.35",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
     "@sentry/cloudflare": "11.23.0",

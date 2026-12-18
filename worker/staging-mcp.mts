@@ -1,4 +1,4 @@
-import { wrapMcpServerWithSentry } from "@sentry/cloudflare";
+import { getActiveSpan, wrapMcpServerWithSentry } from "@sentry/cloudflare";
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
@@ -15,10 +15,20 @@ export function serveMcp(request: Request, agentId: string, operation: Operation
     const requireHuman = z.boolean().optional().describe("Require a passkey decision even if an auto-approval rule matches.");
     const id = z.string().max(2048);
     async function call(route: Parameters<Operation>[0], body: Record<string, unknown>, text: string, legacy = false) {
+      const span = tracing ? getActiveSpan() : undefined;
+      const id = request.headers.get("X-PulseGate-Conversation-Id");
+      if (span && id && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) {
+        span.setAttribute("gen_ai.conversation.id", id);
+      }
       const failure = (message: string) => ({ isError: true, content: [{ type: "text" as const, text: message }] });
       try {
         const response = await operation(route, body);
         const data = await response.json() as Record<string, unknown>;
+        if (route === "redeem" && span) {
+          const outcome = data.error === "receipt_refused" ? "refused" : data.error === "receipt_expired" ? "expired"
+            : response.ok && data.simulated === true ? "redeemed" : undefined;
+          if (outcome) span.setAttribute("redeem.outcome", outcome);
+        }
         if (!response.ok) {
           if (data.error === "action_not_allowed" && typeof data.detail === "string") {
             return { ...failure(`${data.error}: ${data.detail}`), structuredContent: data };

@@ -246,3 +246,140 @@ answers 503 on the approval routes until a reviewed production release.
 ## Stripe test-mode demo
 Demo agent creates a Stripe test PaymentIntent; PulseGate approval gates
 confirmation. No live keys, test cards only, amount bound in action hash.
+
+## Optional browser live check
+
+After consent, a mirrored canvas covers the full-size camera video. Your device frames your face and uploads the framed video. When the guide zooms out, this can include more of the camera view, with gray padding. If your browser cannot record the framed view, it uploads the full camera view instead.
+
+The staging site serves MediaPipe Tasks Vision, its WebAssembly loaders
+and BlazeFace short-range model locally. The guide checks about 12 times
+a second for one face spanning at least 8% of the source width. The browser
+aims for 14% of output width, scaling larger faces down with gray padding. A separate camera frame
+callback draws a 640 by 480 image, mirrored only by CSS. During recording
+the crop stops easing within the deadband and stays fixed from the first
+tone through the end of the return window. The browser requests a 30 fps
+canvas stream and tries to construct the recorder with the selected format
+before Start. If capture or recorder setup fails, the camera video becomes the preview.
+The camera request prefers 1280 by 960 and retries with just the facing
+mode if the constraints fail. A one-second stall or a second of canvas brightness below 8
+on a 0 to 255 scale switches preview and recording to the camera stream.
+Either problem during recording cancels the upload. The browser checks
+a 32 by 32 copy of the canvas before recording and once a second during it. After an asynchronous recorder error, subsequent
+attempts on this page record the camera stream directly.
+
+The guide samples
+the face and full frame at 32 by 32 pixels. A frame at least 60 points
+brighter than the face suggests backlight. Otherwise a mean face luminance
+below 60 on a 0 to 255 scale suggests low light.
+
+The guide speaks a hint once after two unchanged seconds. Good framing
+turns the preview border green, enables Start after one second and starts the check
+after 1.5 continuous seconds. Missing WebAssembly, a load failure or a
+12-second timeout before the first check leaves a manual Start button.
+The guide tries GPU then CPU. If the guide fails, iOS, Android and portrait
+camera tracks use a fixed centered view with the whole source at 40% of
+output width, reduced further if needed to fit the height. Gray fills the padding. Either start requests
+a nonce and begins recording. During recording, about four checks a second
+contribute to a local count. More than one second without a face outside
+the turn and return window triggers a silent reminder. The one-decimal
+share of checks with a face accompanies the clip in the `X-Client-Face`
+header. `X-Face-Size` gives the median face width fraction from single-face checks during recording, rounded to 0.05. `X-Framed` indicates a canvas recording (1) or raw video (0).
+`X-Guide` reports ok, load_failed, no_wasm, timeout or detect_error for logging.
+On load failure, `X-Guide-Error` pairs GPU and CPU codes. Shared import and
+fileset failures apply to both slots. A timeout sets the CPU code to
+`timeout` and keeps any known GPU code (for example, `gpu:webgl,cpu:timeout`).
+If the GPU code is unknown, both codes are `timeout`. The Worker validates
+the pair for logging only and sends neither code to the container.
+`X-Default-Zoom: 1` marks a fixed zoom recording with `X-Face-Size: na`.
+`X-Canvas-Luma` gives the rounded mean brightness of the framed recording.
+`X-Rec-Mime` gives the recording format (mp4, webm or other).
+These headers have no effect on the verdict.
+
+The Worker uses the first 32 random UUID bits
+to choose one left or right turn. After a two-second countdown the voice
+says “Look at the camera”. Separate UUID bits vary the steady interval
+from 4.5 to 5 seconds. Two seconds before the first tone, a dim arrow
+points to the viewer's own side and the voice says “Get ready to turn
+left” or “Get ready to turn right”. At 6.5 to 7 seconds the first tone
+sounds, the arrow brightens and the voice says “Turn now and hold”.
+A bar fills over 2.5 seconds. At the second tone the arrow and bar
+disappear and the voice says “Look back at the camera”. Two seconds
+later the voice says “Hold still”. Recording continues for 4.5 more
+seconds, for a total of 15.5 to 16 seconds.
+
+D1 binds this timeline to the proposal, digest and account. The Worker spends
+the nonce before forwarding a bounded clip to a single-session SmartSpectra
+process. The container probes the coded size and rotation with ffprobe, then
+finishes ffmpeg decoding with autorotation before starting the SDK
+so they do not compete for CPU. At most 690 RGB frames occupy about
+607 MiB for the single active job, well within 12 GiB on standard-4.
+Process memory avoids relying on the capacity of the shared tmpfs mount.
+The server paces frames at 30 fps with increasing timestamps and clears
+the frame buffers on success, failure or timeout. If the first second has mean
+brightness above 150, measured outside the #808080
+padding (each channel within 4 of 128), both passes use the same RGB contrast table. Each
+channel maps to `clamp(round(1.4 * (v - 127.5) + 76.5), 0, 255)`.
+When coverage falls below 70% and fewer than three frames show landmarks
+in the first five seconds, the server can retry in a fresh session using
+the same frames scaled down on gray. It skips the retry for reported face
+widths at or below 20%. For larger faces, it divides 0.14 by the reported
+fraction and clamps the scale to 0.35 through 0.8. Missing or invalid sizes
+use 40% scale for raw clips. Framed clips skip the retry when the size is known
+or default zoom was applied. Other framed clips use half scale. The 75-second job must have room for
+another pass and cleanup. The higher coverage pass supplies the entire
+verdict, with ties going to the first.
+
+### Browser clip retention
+
+The Worker validates bindings at request entry. Staging uses
+`CLIP_RETENTION_MODE=all`, `CLIP_RETENTION_DAYS=30` and private R2 binding
+`CLIPS` to `pulse-gate-staging-clips`. Production defaults to `off`, 30 days
+and no binding. Missing `CLIPS` forces `off`. Unrecognized modes warn once
+per isolate and disable retention. Days outside integers 1 through 90
+fall back to 30. The existing uncached availability response supplies
+consent text and, only in `optin`, the optional checkbox label. The
+Worker independently requires `X-Keep-Clip: 1` in that mode.
+
+Only eligible uploads need to stay in memory through the verdict.
+The Worker uses a background write for passes and failures. A storage
+error increments a counter and leaves the verdict alone. R2 encrypts
+the sole retained copy at rest. Keys use a UTC date and independent
+random UUID under `clips/`, with an MP4 or WebM extension. Metadata
+contains only the filtered reason, rounded coverage, device class,
+framing flag and ISO UTC `deleteAfter`. There is no account index.
+For deletion requests ask for the check time to narrow the search.
+
+The minute cron pages through R2 metadata even in `off` mode, deleting
+only objects whose stored deadline has arrived. Period changes affect
+new writes. Backstop the cron with an R2 lifecycle rule expiring
+`clips/` after the configured age (30 days in staging).
+
+### Browser verdict
+
+The container checks for anticipation before the first tone.
+A shift of 5% of frame width toward the requested side from the initial
+position fails. The median horizontal face position in the last 500 ms
+before the tone sets the baseline. Drift at the tone can reach 4% of
+frame width. The turn must start 200 to 2,000 ms after the first tone,
+reach 6% depth and hold until the second tone. The face must return
+within two seconds of that tone. The detector uses the last visible
+hold position at the second tone. An early return during a landmark gap
+around that tone can go unseen.
+
+The server removes the time from the first tone through the return window
+and groups the remaining timeline into 250 ms bins. At least 70% of bins
+must contain a landmark sample. A gap during the turn still matters for
+turn detection. For a browser pass, `attention: "ok"` rests only on the timed turn
+and return and a live presence signal from a stable pulse or breathing
+sample. There is no eyes step or blink assessment.
+
+The Worker logs the final verdict reason, rounded time coverage, frame count,
+device class, covered and total bins (`bins`), landmark frame counts for
+each second including the turn (`perSec`, 0 to 30), and the local share
+(`clientFace` or `na`). It also logs video size (`srcW`, `srcH`), rotation,
+framing (`framed`), guide status (`guide`) and use of the default zoom (`defaultZoom`). It logs median face width as a fraction of camera width (`faceSize`, rounded to 0.05), whether exposure was adjusted (`exposure`, 0 or 1) and the pass used (`pass`, 1 or 2). Unavailable fields use `na`. If the face guide fails to load, we log a technical error category (`guideErr`) for the GPU and CPU delegates. It carries no personal data or error message. We log the rounded mean brightness of the first second excluding gray padding (`srcLuma`). The Worker records average brightness during canvas recording (`canvasLuma`), average decoded brightness each second (`lumaPerSec`), recording format (`recMime`) and the video probe error category (`probeErr`). These fields go to the console and
+to Sentry Logs in the EU when enabled. A container pass that fails acceptance logs `not_accepted`. A current pass enters the hashed presence and passkey transaction as
+`smartspectra-server`. Receipts carry the one turn or all three step names
+for an older accepted result. A single turn offers less replay resistance
+than three steps. The browser knows the timeline and can fabricate footage.
+The replay estimates above apply only to the companion.

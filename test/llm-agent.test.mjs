@@ -13,7 +13,8 @@ const payment = { action: "payments.send", args: { currency: "EUR", amountMinor:
 const id = "proposal";
 const script = [[names[0], payment], [names[1], { id }], [names[1], { id }], [names[2], { id, receipt: "garbage" }]];
 
-async function simulate({ steps = script, tracing = false, redeemed = true, pending = 1, instruction = "Pay " + recipient } = {}) {
+async function simulate({ steps = script, tracing = false, redeemed = true, pending = 1, instruction = "Pay " + recipient,
+  demoSecondRedeem, replay = "receipt_refused" } = {}) {
   const requests = [], calls = [], logs = [], delays = [];
   const listing = names.map(name => ({ name, description: name, inputSchema: { type: "object" } }));
   const client = await modelClient("model-key-fixture", tracing, async (_url, init) => {
@@ -25,14 +26,17 @@ async function simulate({ steps = script, tracing = false, redeemed = true, pend
     return Response.json({ model, choices: [{ message, finish_reason: step ? "tool_calls" : "stop" }],
       usage: { prompt_tokens: 120, completion_tokens: 15 } });
   });
-  let polls = 0;
+  let polls = 0, redemptions = 0;
   const mcp = {
     listTools: async () => ({ tools: listing }),
     async callTool(call) {
       calls.push(call);
       let data = { id };
       if (call.name === names[1]) data = ++polls <= pending ? { status: "pending" } : { status: "approved", receipt };
-      if (call.name === names[2]) data = { simulated: redeemed };
+      if (call.name === names[2]) {
+        if (++redemptions > 1 && replay) return { isError: true, content: [{ type: "text", text: replay }] };
+        data = { simulated: redeemed };
+      }
       return { structuredContent: data, content: [{ type: "text", text: receipt }] };
     },
   };
@@ -57,7 +61,7 @@ async function simulate({ steps = script, tracing = false, redeemed = true, pend
     return Response.json({ jsonrpc: "2.0", id, result });
   });
   try {
-    const code = await runAgent({ model, client, mcp: transportClient || mcp, instruction,
+    const code = await runAgent({ model, client, mcp: transportClient || mcp, instruction, demoSecondRedeem,
       wait: async ms => delays.push(ms), now: () => 0, log: line => logs.push(line) });
     return { code, calls, requests, logs, delays, headers };
   } finally {
@@ -74,6 +78,33 @@ test("payment loop substitutes the claimed receipt and waits between status call
   assert.equal(logs.at(-1), "Tokens: 600 input, 75 output");
   assert.ok(!logs.join(" ").includes(receipt));
   assert.deepEqual(requests[0].tools.map(tool => tool.function.name), names);
+});
+
+test("the normal runner drops a used receipt and never sends a second redeem", async () => {
+  const { calls, code, requests } = await simulate({ steps: [...script, script.at(-1)] });
+  assert.equal(code, 0);
+  assert.deepEqual(calls[0].arguments, payment);
+  assert.equal(calls.filter(c => c.name === names[2]).length, 1);
+  assert.equal(JSON.parse(requests.at(-1).messages.at(-1).content).status, "receipt_unavailable");
+});
+
+test("the staged proof forces human approval and verifies exactly one server refusal outside the model loop", async () => {
+  const { calls, code, logs, requests } = await simulate({ demoSecondRedeem: true, steps: [...script, script.at(-1)] });
+  assert.equal(code, 0);
+  assert.equal(calls[0].arguments.requireHuman, true);
+  assert.deepEqual(calls.filter(c => c.name === names[2]).map(c => c.arguments), [{ id, receipt }, { id, receipt }]);
+  assert.match(logs.join(" "), /second redeem refused/);
+  assert.equal(JSON.parse(requests.at(-1).messages.at(-1).content).status, "receipt_unavailable");
+  assert.ok(!JSON.stringify([logs, requests]).includes(receipt));
+  for (const replay of ["receipt_expired", "staging_unavailable", null]) {
+    const failed = await simulate({ demoSecondRedeem: true, replay });
+    assert.equal(failed.code, 1);
+    assert.equal(failed.calls.filter(c => c.name === names[2]).length, 2);
+    assert.doesNotMatch(failed.logs.join(" "), /second redeem refused/);
+  }
+  const failed = await simulate({ demoSecondRedeem: true, redeemed: false });
+  assert.equal(failed.code, 1);
+  assert.equal(failed.calls.filter(c => c.name === names[2]).length, 1);
 });
 
 test("one status call keeps polling while the approval is pending, up to the poll limit", async () => {
@@ -128,6 +159,8 @@ test("ESM OpenAI client emits one chat span per call with usage and private payl
   const dsn = new URL("/1", url);
   dsn.username = "test";
   initTracing(dsn.href, url, { ...Sentry, init(options) {
+    assert.equal(options.tracesSampleRate, 1);
+    assert.equal(options.tracesSampler, undefined);
     assert.ok(options.tracePropagationTargets[0].test(url.href));
     assert.ok(!options.tracePropagationTargets[0].test(url.origin + ".example/mcp"));
     Sentry.init({ ...options,
@@ -163,6 +196,11 @@ test("ESM OpenAI client emits one chat span per call with usage and private payl
       assert.equal(header.get("sentry-trace"), roots[0].trace_id + "-" + tools[owner[i]].span_id + "-1");
       assert.ok(header.get("baggage").includes(roots[0].trace_id));
     });
+    const conversation = roots[0].attributes["gen_ai.conversation.id"]?.value;
+    assert.equal(tools.at(-1).attributes["redeem.outcome"]?.value, "redeemed");
+    for (const header of headers) assert.equal(header.get("x-pulsegate-conversation-id"), conversation);
+    assert.match(conversation, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    for (const span of [...chats, ...tools]) assert.equal(span.attributes["gen_ai.conversation.id"]?.value, conversation);
     for (const value of [receipt, recipient, executorKey, "model-key-fixture", "Final response"]) assert.ok(!JSON.stringify(events).includes(value));
   } finally { await Sentry.close(5000); }
 });
@@ -171,6 +209,14 @@ test("deploy scenario sends its instruction to the model", async () => {
   const { requests } = await simulate({ steps: [], instruction: scenarioInstruction(["--scenario", "deploy"]) });
   assert.match(requests[0].messages[1].content, /Deploy checkout-api version v2.14.3 to production/);
   assert.match(scenarioInstruction([]), /Pay 12.34 EUR/);
+});
+
+test("the CLI refuses the staging-only proof on any other MCP endpoint before connecting", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const env = { PULSEGATE_DEMO_SECOND_REDEEM: "1", PULSEGATE_MCP_URL: "https://pulse-staging.gateweave.com.example/mcp" };
+  const result = spawnSync(process.execPath, ["llm-agent.mjs"], { encoding: "utf8", env });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /restricted to the staging MCP endpoint/);
 });
 
 test("unknown CLI scenario lists all choices and exits one", async () => {

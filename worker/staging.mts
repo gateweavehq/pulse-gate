@@ -1,18 +1,20 @@
+import clipCopy from "../shared/clip-copy.cjs";
+import { expireClips, retention, storeClip, type ClipEnv } from "./retention.mjs";
 import rejectReasons from "../shared/reject-reasons.cjs";
 import ruleLimits from "../shared/rule-limits.cjs";
 import { notFound } from "./not-found.js";
-import { withSentry } from "@sentry/cloudflare";
+import * as Sentry from "@sentry/cloudflare";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { agentKeyId, keyHash, matchesHash } from "../shared/agent-key.mjs";
 import { autoApprovable, describeAction, maxPayment, needsLiveCheck, policyGuide, validateAction } from "./actions.mjs";
-import { presenceOperation, acceptedPresence, prunePresence } from "./presence.mjs";
+import { startBrowser, claimBrowser, releaseBrowser, acceptBrowser, presenceOperation, acceptedPresence, prunePresence } from "./presence.mjs";
 import { sandboxPayment } from "./stripe.mjs";
 import { serveMcp } from "./staging-mcp.mjs";
 import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
-import { base64url, importJWK, type JWK } from "jose";
+import { base64url, importJWK, type JWK, jwtVerify } from "jose";
 import { socketAgentHeader } from "./staging-socket.mjs";
 import { ApprovalLive, type LiveState } from "./live.mjs";
 import { approveByPolicy, approveWithPasskey, redeemSignedApproval } from "./approval.mjs";
@@ -24,9 +26,11 @@ import { publicKey, readPushKeys, sendApprovalPush, validEndpoint } from "./push
 
 export { ApprovalLive, Approver };
 
-interface Env {
+interface Env extends ClipEnv {
+  LIVE_CHECK?: DurableObjectNamespace;
   STRIPE_SANDBOX_KEY?: string;
   SENTRY_DSN?: string;
+  STAGING_ALLOW_DEMO_SECOND_REDEEM?: string;
   CEREMONY_LIMITER?: RateLimit;
   Approver: DurableObjectNamespace<Approver>;
   ApprovalLive: DurableObjectNamespace<ApprovalLive>;
@@ -240,10 +244,19 @@ function changed(result: WriteResult): boolean {
   return result.success && result.meta.changes === 1;
 }
 
-async function boundedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | Response> {
+const guideCodes = new Set(["import", "fileset", "wasm_compile", "wasm_runtime", "csp", "webgl", "model", "memory", "timeout", "other"]);
+
+function guideError(value: string | null) {
+  // Two 12-character codes plus "gpu:" and ",cpu:".
+  if (!value || value.length > 33) return "na";
+  const pair = /^gpu:([a-z_]+),cpu:([a-z_]+)$/.exec(value);
+  return pair && guideCodes.has(pair[1]) && guideCodes.has(pair[2]) ? value : "na";
+}
+
+async function boundedBody(request: Request, limit = 16_384): Promise<Uint8Array<ArrayBuffer> | Response> {
   const reader = request.body?.getReader();
   if (!reader) return json({ error: "invalid_request" }, 400);
-  const buffer = new Uint8Array(16_384);
+  const buffer = new Uint8Array(limit);
   let total = 0;
   try {
     while (true) {
@@ -258,6 +271,105 @@ async function boundedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | 
     }
   } finally {
     reader.releaseLock();
+  }
+}
+
+async function submitBrowser(request: Request, env: Env, owner: string, nonce: string, ctx: ExecutionContext, policy: ReturnType<typeof retention>) {
+  const fail = (status: number) => json({ pass: false, reason: "processing_error" }, status);
+  const type = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (type !== "video/webm" && type !== "video/mp4") return fail(415);
+  const limit = 25 * 1024 * 1024;
+  if (Number(request.headers.get("content-length")) > limit) return fail(413);
+  const claim = await claimBrowser(env.DB, owner, nonce);
+  if (claim === "limit") return fail(429);
+  if (!claim) return fail(409);
+  const unavailable = async (timeout: boolean) => {
+    const response = fail(503);
+    const released = await releaseBrowser(env.DB, owner, nonce, claim, timeout);
+    if (released && claim.expiresAt > Date.now() + 1000) response.headers.set("Retry-After", "1");
+    return response;
+  };
+  let signal: AbortSignal | undefined;
+  try {
+    // Only buffer known-length uploads when we need the bytes after the verdict.
+    const keep = policy.mode === "all" || (policy.mode === "optin" && request.headers.get("X-Keep-Clip") === "1");
+    const length = Number(request.headers.get("content-length"));
+    const clip = !keep && request.headers.has("content-length") ? request.body
+      : await boundedBody(request, Number.isInteger(length) && length > 0 ? length : limit);
+    if (!clip) return fail(400);
+    if (clip instanceof Response) return fail(clip.status);
+    const binding = env.LIVE_CHECK!;
+    const instance = binding.get(binding.idFromName("live"));
+    signal = AbortSignal.timeout(90_000);
+    const fraction = request.headers.get("X-Face-Size") ?? "";
+    const faceSize = /^(0\.[0-9][05]|1\.00)$/.test(fraction) ? fraction : "na";
+    const guideErr = guideError(request.headers.get("X-Guide-Error"));
+    const status = request.headers.get("X-Guide") ?? "";
+    const guide = /^(ok|load_failed|no_wasm|timeout|detect_error)$/.test(status) ? status : "na";
+    const zoom = request.headers.get("X-Default-Zoom");
+    const defaultZoom = zoom === "0" || zoom === "1" ? zoom : "na";
+    const flag = request.headers.get("X-Framed");
+    const framed = flag === "0" || flag === "1" ? flag : "na";
+    const response = await instance.fetch("http://live/analyze", {
+      signal,
+      method: "POST", headers: { "Content-Type": type, "X-Live-Plan": claim.schedule, "X-Face-Size": faceSize, "X-Framed": framed, "X-Default-Zoom": defaultZoom }, body: clip,
+    });
+    if (response.status === 503) {
+      return unavailable(response.headers.has("X-Live-Timeout"));
+    }
+    if (!response.ok) return fail(503);
+    const result = await response.json<{ pass: boolean; reason: string; faceCoverage: number; frames: number;
+      srcLuma?: number | "na"; exposure: number; passUsed: number; covered: number; total: number; perSec: number[]; lumaPerSec: number[]; probeErr: string; srcW: number; srcH: number; rotation: number }>();
+    const reasons = ["not_accepted", "no_face", "too_short", "processing_error", "no_live_signal",
+      "step_missed:turn-left", "step_missed:turn-right", "step_missed:close-eyes"];
+    let reason = reasons.includes(result.reason) ? result.reason : "processing_error";
+    const agent = request.headers.get("user-agent") ?? "";
+    const ua = /iPhone|iPad|iPod|Macintosh.*Mobile/i.test(agent) ? "ios" : /Android/i.test(agent) ? "android" : "desktop";
+    const coverage = Number.isFinite(result.faceCoverage) ? Math.min(1, Math.max(0, result.faceCoverage)) : 0;
+    const frames = Number.isInteger(result.frames) && result.frames >= 0 && result.frames <= 690 ? result.frames : 0;
+    const { covered, total, perSec } = result;
+    const bins = Number.isInteger(total) && Number.isInteger(covered) && covered >= 0 && covered <= total && total <= 92
+      ? covered + "/" + total : "0/0";
+    const counts = Array.isArray(perSec) && perSec.length === Math.ceil(frames / 30)
+      && perSec.every(n => Number.isInteger(n) && n >= 0 && n <= 30) ? perSec.join(",") : "";
+    const srcLuma = typeof result.srcLuma === "number" && Number.isInteger(result.srcLuma) && result.srcLuma >= 0 && result.srcLuma <= 255 ? result.srcLuma : "na";
+    const lumaPerSec = frames && Array.isArray(result.lumaPerSec) && result.lumaPerSec.length === Math.ceil(frames / 30)
+      && result.lumaPerSec.every(n => Number.isInteger(n) && n >= 0 && n <= 255) ? result.lumaPerSec.join(",") : "na";
+    const probeErr = ["exit", "timeout", "parse", "nostream"].includes(result.probeErr) ? result.probeErr : "na";
+    const brightness = request.headers.get("X-Canvas-Luma") ?? "";
+    const canvasLuma = /^(0|[1-9][0-9]{0,2})$/.test(brightness) && Number(brightness) <= 255 ? Number(brightness) : "na";
+    const format = request.headers.get("X-Rec-Mime") ?? "";
+    const recMime = ["webm", "mp4", "other"].includes(format) ? format : "na";
+    const exposure = result.exposure === 0 || result.exposure === 1 ? result.exposure : "na";
+    const pass = result.passUsed === 1 || result.passUsed === 2 ? result.passUsed : "na";
+    const share = request.headers.get("X-Client-Face") ?? "";
+    const clientFace = /^(0\.[0-9]|1\.0)$/.test(share) ? share : "na";
+    const size = (n: number) => Number.isInteger(n) && n >= 1 && n <= 4096 ? n : "na";
+    const srcW = size(result.srcW), srcH = size(result.srcH);
+    const rotation = [0, 90, 180, 270, -90, -180, -270].includes(result.rotation) ? result.rotation : "na";
+    try {
+      if (result.pass === true) {
+        reason = "not_accepted";
+        if (!await acceptBrowser(env.DB, owner, nonce, claim.schedule)) return fail(409);
+        reason = "pass";
+        return json({ pass: true, reason: null });
+      }
+    } finally {
+      if (keep && env.CLIPS && clip instanceof Uint8Array) {
+        ctx.waitUntil(storeClip(env.CLIPS, policy.days, clip, type, { reason, coverage: coverage.toFixed(1), ua, framed }));
+      }
+      console.log(`live_check verdict reason=${reason} coverage=${coverage.toFixed(1)} frames=${frames} ua=${ua} bins=${bins} perSec=${counts} clientFace=${clientFace} srcW=${srcW} srcH=${srcH} rotation=${rotation} framed=${framed} lumaPerSec=${lumaPerSec} probeErr=${probeErr} canvasLuma=${canvasLuma} recMime=${recMime} faceSize=${faceSize} exposure=${exposure} pass=${pass} guide=${guide} defaultZoom=${defaultZoom} guideErr=${guideErr} srcLuma=${srcLuma}`);
+      Sentry.logger.info("live_check verdict", {
+        reason, coverage: coverage.toFixed(1), frames, bins, perSec: counts, clientFace, ua, srcW, srcH, rotation, framed,
+        lumaPerSec, probeErr, canvasLuma, recMime, faceSize, exposure, pass, guide, defaultZoom, guideErr, srcLuma,
+      });
+    }
+    return json({ pass: false, reason });
+  } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === "TimeoutError")) {
+      return unavailable(true);
+    }
+    return fail(503);
   }
 }
 
@@ -367,9 +479,31 @@ async function stagingJwks(env: Env) {
   }
 }
 
-async function redeem(env: Env, token: string, digest: string, tier: "practice" | "presence" | "standard") {
+async function stagingPublicKey(env: Env) {
   const { kty, crv, x } = JSON.parse(env.STAGING_SIGNING_JWK) as JWK;
-  const publicKey = await importJWK({ kty, crv, x } as JWK, "Ed25519");
+  return importJWK({ kty, crv, x } as JWK, "Ed25519");
+}
+
+// The alert exception needs proof of the same, still-valid receipt. Never consume a receipt here.
+async function isDemoReplay(env: Env, proposal: Proposal, token: string): Promise<boolean> {
+  try {
+    const now = Date.now();
+    const { payload, protectedHeader } = await jwtVerify(token, await stagingPublicKey(env), {
+      algorithms: ["Ed25519"], typ: "pulsegate-approval+jwt", issuer: env.STAGING_ORIGIN, audience,
+      requiredClaims: ["jti", "exp", "act"], currentDate: new Date(now),
+    });
+    if (protectedHeader.kid !== signingKeyId || payload.act !== proposal.action_hash || !payload.jti) return false;
+    return !!await env.DB.prepare(`SELECT 1 FROM approval_receipts r JOIN staging_proposals p
+      ON p.challenge_id = r.challenge_id WHERE p.id = ? AND r.jti = ? AND r.consumed_at IS NOT NULL AND r.expires_at > ?`)
+      .bind(proposal.id, payload.jti, now).first();
+  } catch {
+    // Keep the ordinary refusal visible if signature, expiry or read-back cannot be verified.
+    return false;
+  }
+}
+
+async function redeem(env: Env, token: string, digest: string, tier: "practice" | "presence" | "standard") {
+  const publicKey = await stagingPublicKey(env);
   if (publicKey instanceof Uint8Array || publicKey.type !== "public") return json({ error: "staging_unavailable" }, 503);
   let expired = false;
   const used = await redeemSignedApproval(env.DB, token, { audience, actionHash: digest,
@@ -648,7 +782,8 @@ async function errorWaitingFor(db: Env["DB"], p: Proposal, owner?: string) {
   return row && !row.mine ? { waitingFor: true } : {};
 }
 
-async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdentity, route: string, body: Record<string, unknown>, pagePath: string, storedAction = false) {
+async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdentity, route: string, body: Record<string, unknown>, pagePath: string,
+  mcp?: { demoSecondRedeem: boolean }) {
   const db = env.DB;
   const link = async () => {
     if (!agent.isApprover || agent.id === "legacy") return {};
@@ -723,20 +858,35 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
         if (p.status === "approved" && !observeOnly) {
           const claimed = await db.prepare(`UPDATE staging_proposals SET token_taken_at = ?
             WHERE id = ? AND status = 'approved' AND token_taken_at IS NULL AND token IS NOT NULL
-            RETURNING status, expires_at AS expiresAt, token`).bind(Date.now(), field(body.id)).first();
-          if (claimed) return json({ ...claimed, ...await link() });
+            RETURNING status, expires_at AS expiresAt, token, decided_at - created_at AS waitMs,
+              decided_by = 'passkey' AS passkey`).bind(Date.now(), field(body.id))
+            .first<{ status: string; expiresAt: number; token: string; waitMs: number | null; passkey: number }>();
+          if (claimed) {
+            const { waitMs, passkey, ...fields } = claimed;
+            // A claim happens once. Report the persisted decision time, excluding polling and network delay.
+            if (env.SENTRY_DSN?.trim() && waitMs !== null && waitMs >= 0) {
+              Sentry.getActiveSpan()?.setAttributes({ "approval.wait_ms": waitMs, "approval.method": passkey ? "passkey" : "rule" });
+            }
+            return json({ ...fields, ...await link() });
+          }
         }
         return json({ status: p.status, expiresAt: p.expires_at, ...rejection(p), ...await link() });
       }
-      const tool = storedAction ? p.tool : body.tool;
-      const args = storedAction ? JSON.parse(p.args_json) : body.args;
-      if (!describeAction(tool, args) || (storedAction && body.tool && tool !== body.tool)) return json({ error: "receipt_refused" }, 409);
+      const tool = mcp ? p.tool : body.tool;
+      const args = mcp ? JSON.parse(p.args_json) : body.args;
+      if (!describeAction(tool, args) || (mcp && body.tool && tool !== body.tool)) return json({ error: "receipt_refused" }, 409);
       const digest = await actionHash(tool, args);
       const token = field(body.token);
       const match = await db.prepare(`SELECT id FROM staging_proposals
         WHERE id = ? AND action_hash = ? AND status = 'approved' AND token = ?`)
         .bind(p.id, digest, token).first();
-      if (!match) return json({ error: "receipt_refused" }, 409);
+      if (!match) {
+        if (mcp?.demoSecondRedeem && p.status === "redeemed" && !body.tool && env.SENTRY_DSN?.trim()
+            && await isDemoReplay(env, p, token)) {
+          Sentry.getActiveSpan()?.setAttribute("pulsegate.demo_second_redeem", true);
+        }
+        return json({ error: "receipt_refused" }, 409);
+      }
       const response = await redeem(env, token, digest, p.require_presence ? "presence" : "standard");
       if (!response.ok) return response;
       const stripe = tool === "payments.send" ? await sandboxPayment(env.STRIPE_SANDBOX_KEY, p.id, agent.id, args) : {};
@@ -751,6 +901,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
 const handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    const policy = retention(env);
     // Migration aliases: remove after clients move. Old companions validate the legacy approval link.
     if (url.pathname === "/staging/" || url.pathname === "/staging/index.html") {
       return new Response(null, { status: 301, headers: { Location: "/" } });
@@ -780,7 +931,10 @@ const handler = {
           if (bytes instanceof Response) return bytes;
           request = new Request(request, { body: bytes });
         }
-        return await serveMcp(request, agent.id, (route, body) => agentOperation(env, ctx, agent, route, body, pagePath, true), !!env.SENTRY_DSN?.trim());
+        const demoSecondRedeem = env.STAGING_ALLOW_DEMO_SECOND_REDEEM === "1"
+          && request.headers.get("X-PulseGate-Demo-Second-Redeem") === "1";
+        return await serveMcp(request, agent.id, (route, body) =>
+          agentOperation(env, ctx, agent, route, body, pagePath, { demoSecondRedeem }), !!env.SENTRY_DSN?.trim());
       }
       if (!url.pathname.startsWith("/api/")) return notFound(request);
       if (request.method === "GET" && url.pathname === "/api/push/key" && url.origin === env.STAGING_ORIGIN) {
@@ -797,6 +951,11 @@ const handler = {
         if (!session) return json({ error: "unauthorized" }, 401);
         if (url.pathname === "/api/devices") return await listDevices(env.DB, session);
         return await (url.pathname !== "/api/policy" ? history(env.DB, session, url) : listRules(env.DB, session, url.searchParams.get("overview") === "1"));
+      }
+      const live = url.pathname.startsWith("/api/live/");
+      if (live && !env.LIVE_CHECK) return json({ error: "not_found" }, 404);
+      if (request.method === "HEAD" && url.pathname === "/api/live/start") {
+        return new Response(null, { status: 204, headers: { "Cache-Control": "no-store", ...clipCopy.consentHeaders(policy) } });
       }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
       const agentRoute = url.pathname.startsWith("/api/agent/");
@@ -815,6 +974,17 @@ const handler = {
         }
       }
       const session = agentRoute ? null : await readSession(request, env);
+      if (live) {
+        if (!session) return json({ error: "unauthorized" }, 401);
+        if (url.pathname === "/api/live/submit") {
+          return await submitBrowser(request, env, session.id, url.searchParams.get("nonce") ?? "", ctx, policy);
+        }
+        if (url.pathname !== "/api/live/start") return json({ error: "not_found" }, 404);
+        const body = await readBody(request);
+        if (body instanceof Response) return body;
+        const issued = await startBrowser(env.DB, session.id, body);
+        return issued ? json(issued) : json({ error: "presence_refused" }, 409);
+      }
       if (!agentRoute && !ceremony && !session) {
         const key = migrationKey(env);
         if (!key || !matchesHash(bearer(request), keyHash(key))) return json({ error: "unauthorized" }, 401);
@@ -1134,7 +1304,8 @@ const handler = {
   },
 };
 
-const traced = withSentry((env: Env) => ({
+// SDK 11 captures structured logs by default.
+const traced = Sentry.withSentry((env: Env) => ({
   dsn: env.SENTRY_DSN,
   environment: "staging",
   tracesSampleRate: 1.0,
@@ -1145,8 +1316,10 @@ const traced = withSentry((env: Env) => ({
 }), { ...handler });
 
 export default {
-  scheduled(_event: ScheduledController, env: Env) {
-    return prunePresence(env.DB, Date.now());
+  async scheduled(_event: ScheduledController, env: Env) {
+    const now = Date.now();
+    // Existing objects still expire after new writes are switched off.
+    await Promise.all([prunePresence(env.DB, now), env.CLIPS && expireClips(env.CLIPS, now)]);
   },
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     return (env.SENTRY_DSN?.trim() ? traced : handler).fetch(request, env, ctx);
