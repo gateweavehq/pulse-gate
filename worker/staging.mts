@@ -30,6 +30,7 @@ interface Env extends ClipEnv {
   LIVE_CHECK?: DurableObjectNamespace;
   STRIPE_SANDBOX_KEY?: string;
   SENTRY_DSN?: string;
+  STAGING_ALLOW_DEMO_SECOND_REDEEM?: string;
   CEREMONY_LIMITER?: RateLimit;
   Approver: DurableObjectNamespace<Approver>;
   ApprovalLive: DurableObjectNamespace<ApprovalLive>;
@@ -930,7 +931,8 @@ const handler = {
           if (bytes instanceof Response) return bytes;
           request = new Request(request, { body: bytes });
         }
-        const demoSecondRedeem = request.headers.get("X-PulseGate-Demo-Second-Redeem") === "1";
+        const demoSecondRedeem = env.STAGING_ALLOW_DEMO_SECOND_REDEEM === "1"
+          && request.headers.get("X-PulseGate-Demo-Second-Redeem") === "1";
         return await serveMcp(request, agent.id, (route, body) =>
           agentOperation(env, ctx, agent, route, body, pagePath, { demoSecondRedeem }), !!env.SENTRY_DSN?.trim());
       }

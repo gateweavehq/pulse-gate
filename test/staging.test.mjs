@@ -1598,19 +1598,21 @@ test("traced MCP tool continues the incoming trace and excludes payment argument
   }
 });
 
-for (const [scenario, demoSecondRedeem, expected] of [
+for (const [scenario, demoSecondRedeem, expected, allowReplayMarker] of [
   ["default", false, ["redeemed"]],
-  ["staging proof", true, ["redeemed", "refused"]],
-  ["invalid replay signature", true, ["redeemed", "refused"]],
-  ["late replay", true, ["redeemed", "refused"]],
-  ["expired first receipt", true, ["expired"]],
-  ["unexpected refusal", false, ["refused"]],
+  ["replay header without Worker opt-in", true, ["redeemed", "refused"]],
+  ["staging proof", true, ["redeemed", "refused"], "1"],
+  ["invalid replay signature", true, ["redeemed", "refused"], "1"],
+  ["late replay", true, ["redeemed", "refused"], "1"],
+  ["expired first receipt", true, ["expired"], "1"],
+  ["unexpected refusal", false, ["refused"], "1"],
 ]) {
   test("one sampled approval trace with " + scenario, async t => {
     const { connectMcp, initTracing, modelClient, runAgent } = await import("../llm-agent.mjs");
     const sdk = await import("@sentry/node");
     const context = await setup(t);
     const { sql, env, background, request } = context;
+    if (allowReplayMarker) env.STAGING_ALLOW_DEMO_SECOND_REDEEM = allowReplayMarker;
     context.seedPasskey();
     const dsn = "https://fixture@telemetry.invalid/1";
     const url = new URL("/mcp", origin);
@@ -1639,7 +1641,10 @@ for (const [scenario, demoSecondRedeem, expected] of [
       const redeem = params?.name === "redeem_approved_action";
       if (redeem) {
         const receipt = params.arguments.receipt;
-        if (token) assert.ok(receipt === token);
+        if (token) {
+          assert.ok(receipt === token);
+          assert.equal(init.headers.get("X-PulseGate-Demo-Second-Redeem"), "1");
+        }
         token = receipt;
         if (expected[0] === "refused" || (scenario === "invalid replay signature" && statuses.length === 1)) {
           // Neither a marker nor a consumed proposal alone should silence an unexpected refusal.

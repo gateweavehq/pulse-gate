@@ -296,7 +296,9 @@ When tracing is enabled the runner samples every agent run. A random conversatio
 
 The default runner deletes a used receipt. A model asking to use it again gets `receipt_unavailable` locally. For the hosted staging demonstration only, set `PULSEGATE_DEMO_SECOND_REDEEM=1` for one invocation of `npm run agent:llm`. This asks for a human decision even if a rule matches. After the first confirmed simulated redemption the runner makes one additional call with the same receipt and expects `receipt_refused`. A second success, expiry or transport failure fails the demonstration. Leave the switch unset in normal configurations.
 
-Graph `redeem.outcome` on MCP tool calls for `redeemed`, `refused` and `expired`. A refusal is still an SDK error. Only the marked follow-up for an already redeemed proposal carries `pulsegate.demo_second_redeem=true` on the MCP span. The marker is telemetry only and cannot authorize a redemption.
+Graph `redeem.outcome` on MCP tool calls for `redeemed`, `refused` and `expired`. A refusal is still an SDK error.
+
+The monitor exception is independently disabled on the Worker by default. Only for the coordinated staging demonstration, set the Worker variable `STAGING_ALLOW_DEMO_SECOND_REDEEM` to `"1"` on the temporary staging deployment and remove it immediately afterwards. Leave it out of shared configs. This variable never starts a replay or authorizes a redemption. With it enabled, only a marked MCP follow-up with the same signed, unexpired receipt already consumed for that proposal carries `pulsegate.demo_second_redeem=true`. With it unset, even a correctly marked replay still alerts.
 
 To turn tracing off, unset `SENTRY_DSN` in the agent shell and remove the Worker secret with `wrangler secret delete SENTRY_DSN --config "$config"`.
 
