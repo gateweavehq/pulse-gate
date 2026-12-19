@@ -251,6 +251,9 @@ test("public assets, copy, form accessibility, privacy and deployment", () => {
   ]) assert.ok(html.includes(text), text);
   assert.match(html, /<input id="email"[^>]*type="email" autocomplete="email" required/);
   assert.match(html, /class="sr-only" name="pg_extra" tabindex="-1" autocomplete="off" aria-hidden="true"/);
+  assert.match(html, /<input id="email"[^>]*aria-describedby="email-hint"/);
+  assert.match(html, /<button [^>]*aria-describedby="email-hint verification error"/);
+  assert.match(html, /id="verification" role="status"/);
   assert.doesNotMatch(html + read("web/beta.js"), /[\u2013\u2014]|price lock|optional|medical|place in line/i);
   assert.match(read("web/sitemap.xml"), /<loc>https:\/\/pulse\.gateweave\.com\/beta<\/loc>/);
   const privacy = read("web/privacy.html").split('id="beta"')[1]?.split("</section>")[0];
@@ -329,14 +332,15 @@ test("page handles stats, reserves, leave, errors, editing and inline success", 
     if (full) assert.equal(node("button").textContent, "Join the reserve list");
     const submit = () => listeners.submit({ preventDefault() {} });
     await submit();
-    assert.ok(node("#error").textContent);
+    assert.ok(node("#email-hint").textContent);
     assert.equal(email["aria-invalid"], "true");
+    assert.equal(node("button").disabled, true);
     listeners.input();
     assert.equal(email["aria-invalid"], "false");
     fail = "mail";
     await submit();
     assert.equal(node("#error").textContent, "We could not send the confirmation email right now. Try again in a few minutes.");
-    assert.equal(email["aria-invalid"], "true");
+    assert.equal(email["aria-invalid"], "false");
     listeners.input();
     assert.equal(node("#error").textContent, "");
     fail = false;
@@ -519,7 +523,7 @@ test("confirmation notice takes focus and shows seat, reserve or invalid link wi
   ]) {
     const nodes = {};
     const node = selector => nodes[selector] ??= {
-      elements: { email: { addEventListener() {} } }, querySelector: node, addEventListener() {}, focus() { this.focused = true; },
+      elements: { email: { value: "", validity: { valid: false }, addEventListener() {}, setAttribute() {} } }, querySelector: node, addEventListener() {}, focus() { this.focused = true; },
     };
     runInNewContext(read("web/beta.js"), {
       document: { querySelector: node }, location: { search: "?confirmed=" + query }, URLSearchParams,
@@ -814,11 +818,14 @@ for (const [scenario, status] of [["success", 200], ["failure", 400], ["wrong ac
   });
 }
 
-test("beta renders explicit Turnstile and resets after a denied submission", async () => {
+async function betaChallenge() {
   let script, options, payload, reset;
   const nodes = {};
-  const node = id => nodes[id] ??= { querySelector: node, setAttribute() {}, addEventListener(name, fn) { this[name] = fn; } };
-  node("form").elements = { email: Object.assign(node("email"), { value: address, validity: { valid: true } }), pg_extra: { value: "" } };
+  const node = id => nodes[id] ??= {
+    querySelector: node, setAttribute(name, value) { this[name] = value; }, addEventListener(name, fn) { this[name] = fn; },
+  };
+  const email = Object.assign(node("email"), { value: "", validity: { valid: false } });
+  node("form").elements = { email, pg_extra: { value: "" } };
   runInNewContext(read("web/beta.js"), {
     location: { search: "" }, URLSearchParams,
     document: { querySelector: node, createElement: node, head: { append(s) { script = s; } } },
@@ -831,18 +838,90 @@ test("beta renders explicit Turnstile and resets after a denied submission", asy
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(script?.src, "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit");
-  script.onload();
+  const enter = (value, valid = true) => {
+    email.value = value;
+    email.validity.valid = valid;
+    email.input();
+  };
+  return {
+    script, enter, email, node, button: node("button"),
+    start() { script.onload(); return options; },
+    submit: () => node("form").submit({ preventDefault() {} }),
+    sent: () => payload, reset: () => reset,
+  };
+}
+
+test("beta shows independent reasons when the email and human check both need attention", async () => {
+  const { button, email, enter, node, start, submit, sent } = await betaChallenge();
+  const status = node("#verification");
+  const hint = node("#email-hint");
+  assert.match(status.textContent, /human check/i);
+  node("#challenge").clientWidth = 270;
+  const options = start();
+  assert.equal(options.size, "compact");
   assert.equal(options.sitekey, "public");
   assert.equal(options.action, "beta-signup");
-  assert.equal(node("button").disabled, true);
-  options.callback("expired");
-  options["expired-callback"]();
-  assert.equal(node("button").disabled, true);
+  assert.equal(button.disabled, true);
+  enter("not an email", false);
+  assert.equal(email["aria-invalid"], "true");
+  assert.equal(hint.textContent, "Enter a valid email address.");
+  assert.match(status.textContent, /human check/i);
   options.callback("token");
-  await node("form").submit({ preventDefault() {} });
-  assert.equal(payload.turnstileToken, "token");
-  assert.equal(reset, "widget");
-  assert.match(node("#error").textContent, /verification/i);
+  assert.equal(status.textContent, "");
+  assert.equal(button.disabled, true);
+  enter("local@host");
+  assert.equal(button.disabled, true);
+  assert.equal(email["aria-invalid"], "true");
+  await submit();
+  assert.equal(sent(), undefined);
+  enter(address);
+  assert.equal(email["aria-invalid"], "false");
+  assert.equal(hint.textContent, "");
+  assert.equal(button.disabled, false);
+  enter("", false);
+  email.blur();
+  assert.equal(button.disabled, true);
+  assert.match(hint.textContent, /email address/i);
+});
+
+test("beta waits for a new check on expiry, timeout, failure and a denied submission", async () => {
+  const { button, email, enter, node, start, submit, sent, reset } = await betaChallenge();
+  const status = node("#verification");
+  node("#challenge").clientWidth = 300;
+  const options = start();
+  assert.equal(options.size, "normal");
+  for (const [action, reason] of [["expired", /expired/i], ["timeout", /timed out/i], ["error", /failed/i]]) {
+    enter(address);
+    options.callback("old token");
+    assert.equal(button.disabled, false);
+    options[action + "-callback"]();
+    assert.equal(button.disabled, true);
+    enter("other@example.org");
+    assert.match(status.textContent, reason);
+    assert.equal(email["aria-invalid"], "false");
+    assert.equal(button.disabled, true);
+    await submit();
+    assert.equal(sent(), undefined);
+  }
+  options.callback("token");
+  await submit();
+  assert.equal(sent().turnstileToken, "token");
+  assert.equal(reset(), "widget");
+  assert.equal(button.disabled, true);
+  assert.match(status.textContent, /verification failed/i);
+  options.callback("new token");
+  assert.equal(button.disabled, false);
+  assert.equal(status.textContent, "");
+});
+
+test("blocked verification keeps explaining the disabled button after email edits", async () => {
+  const { script, enter, button, node, submit, sent } = await betaChallenge();
+  script.onerror();
+  enter(address);
+  assert.equal(button.disabled, true);
+  assert.match(node("#verification").textContent, /could not load.*refresh/i);
+  await submit();
+  assert.equal(sent(), undefined);
 });
 
 test("only beta allows Turnstile script and frame, and privacy and setup explain it", () => {

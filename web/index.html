@@ -94,7 +94,7 @@
               <button id="approve" type="button" aria-describedby="instructions">Hold to approve €4,900</button>
               <button id="reject" type="button">Reject</button>
             </div>
-            <span id="instructions" class="sr-only">Hold for 1.5 seconds with your finger, mouse, Space or Enter.</span>
+            <span id="instructions" class="sr-only">Hold for 1.5 seconds with your finger, mouse, Space or Enter. Release when prompted to approve.</span>
             <button id="type-instead" type="button" aria-controls="typed-confirm" aria-expanded="false">Can't hold? Type the amount instead</button>
             <div id="typed-confirm" hidden>
               <label for="approval-value">Type the amount to confirm</label>
@@ -104,7 +104,14 @@
             </div>
           </div>
           <div class="sr-only" id="hold-message" role="status" aria-live="polite"></div>
-          <p id="state" tabindex="-1" role="status" aria-live="polite"></p>
+          <div id="decision-row" hidden>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path class="accepted" d="m7 12 3 3 7-7"/><path class="declined" d="M7 12h10"/></svg>
+            <div>
+              <span id="state" tabindex="-1" role="status" aria-live="polite"></span>
+              <span id="receipt" role="timer" aria-live="off" hidden></span>
+              <span id="no-receipt" hidden>No receipt issued.</span>
+            </div>
+          </div>
           <button id="reset" type="button" hidden>Try again</button>
         </div>
       </section>

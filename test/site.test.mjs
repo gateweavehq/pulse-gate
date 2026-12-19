@@ -184,17 +184,26 @@ function example(reducedMotion = false) {
     });
   }
   const node = id => nodes.get(id);
-  const clock = {};
+  const clock = { now: 1000 };
   vm.runInNewContext(read("example.js"), {
+    Date: { now: () => clock.now },
     window: {
-      addEventListener() {},
+      addEventListener(name, fn) { clock[name] = fn; },
       matchMedia: () => ({ matches: reducedMotion }),
-      setTimeout(fn, ms) { assert.equal(ms, 1500); clock.complete = fn; return 1; },
-      clearTimeout() { clock.complete = undefined; },
-      setInterval(fn, ms) { assert.equal(ms, 500); clock.tick = fn; return 2; },
-      clearInterval() { clock.tick = undefined; },
+      setTimeout(fn, ms) {
+        assert.ok([1500, 3000].includes(ms));
+        clock[ms === 1500 ? "complete" : "expire"] = fn;
+        return ms;
+      },
+      clearTimeout(ms) { clock[ms === 1500 ? "complete" : "expire"] = undefined; },
+      setInterval(fn, ms) {
+        assert.ok([500, 1000].includes(ms));
+        clock[ms === 500 ? "tick" : "receipt"] = fn;
+        return ms;
+      },
+      clearInterval(ms) { clock[ms === 500 ? "tick" : "receipt"] = undefined; },
     },
-    document: { addEventListener() {}, getElementById: node },
+    document: { addEventListener(name, fn) { clock[name] = fn; }, getElementById: node },
   });
   return { node, clock };
 }
@@ -208,7 +217,7 @@ test("staging review labels the first-payment choice and explains disabled appro
 });
 
 for (const key of ["Enter", " ", undefined]) {
-  test(`homepage hold with ${key === " " ? "Space" : key ?? "pointer"} cancels early and locks on completion`, () => {
+  test(`homepage hold with ${key === " " ? "Space" : key ?? "pointer"} cancels early and needs a matching release`, () => {
     const { node, clock } = example();
     const button = node("approve");
     assert.equal(button.textContent, "Hold to approve €4,900");
@@ -222,9 +231,19 @@ for (const key of ["Enter", " ", undefined]) {
     press();
     stale();
     assert.equal(node("controls").hidden, false);
+    assert.match(button.textContent, /^Keep holding/);
     clock.complete();
+    assert.equal(button.textContent, "Release to approve");
+    assert.equal(node("controls").hidden, false);
+    if (key) button.keyup({ key: "x" });
+    else button.pointerup({ pointerId: 7 });
+    assert.equal(node("controls").hidden, false);
+    if (key) button.keyup({ key });
+    else button.pointerup({ pointerId: 1 });
     node("reject").click();
-    assert.equal(node("state").textContent, "Approved. Your agent got a receipt for this payment only. It works once and expires in 120 seconds.");
+    assert.equal(node("request-title").textContent, "Approved: €4,900");
+    assert.equal(node("state").textContent, "Simulated approval");
+    assert.equal(node("receipt").textContent, "Single-use receipt · 120 s left");
     assert.equal(node("controls").hidden, true);
     assert.equal(node("reset").hidden, false);
   });
@@ -233,9 +252,9 @@ for (const key of ["Enter", " ", undefined]) {
 test("reduced motion uses a countdown and Try again is the only reset after rejection", () => {
   const { node, clock } = example(true);
   node("approve").pointerdown({ button: 0 });
-  assert.equal(node("approve").textContent, "Hold 1.5 s");
+  assert.match(node("approve").textContent, /Keep holding.*1\.5 s/);
   clock.tick();
-  assert.equal(node("approve").textContent, "Hold 1.0 s");
+  assert.match(node("approve").textContent, /Keep holding.*1\.0 s/);
   const stale = clock.complete;
   node("reject").click();
   assert.equal(clock.tick, undefined);
@@ -243,16 +262,69 @@ test("reduced motion uses a countdown and Try again is the only reset after reje
   node("approve").pointerdown({ button: 0 });
   node("type-instead").click();
   assert.equal(clock.complete, undefined);
-  assert.equal(node("state").textContent, "Rejected. Your agent got nothing it can use.");
+  assert.equal(node("state").textContent, "Simulated rejection");
+  assert.equal(node("request-title").textContent, "Rejected: €4,900");
+  assert.equal(node("receipt").hidden, true);
+  assert.equal(node("no-receipt").hidden, false);
+  assert.equal(clock.receipt, undefined);
   assert.equal(node("controls").hidden, true);
   assert.equal(node("reset").textContent, "Try again");
   node("reset").click();
   assert.equal(node("reset").hidden, true);
   assert.equal(node("controls").hidden, false);
   assert.equal(node("state").textContent, "");
-  node("approve").pointerdown({ button: 0 });
+  assert.equal(node("request-title").textContent, "Your agent wants to pay €4,900");
+  node("approve").pointerdown({ button: 0, pointerId: 1 });
   clock.complete();
-  assert.match(node("state").textContent, /^Approved/);
+  node("approve").pointerup({ pointerId: 1 });
+  assert.equal(node("state").textContent, "Simulated approval");
+});
+
+test("cancel, blur, loss of capture and late release cannot approve an armed example", () => {
+  for (const reason of ["pointercancel", "lostpointercapture", "pointerleave", "blur", "pagehide", "expire", "late"]) {
+    const { node, clock } = example();
+    const button = node("approve");
+    button.pointerdown({ button: 0, pointerId: 8 });
+    clock.complete();
+    if (reason === "late") clock.now += 3001;
+    else if (reason === "pagehide" || reason === "expire") clock[reason]();
+    else button[reason]({ pointerId: 8 });
+    button.pointerup({ pointerId: 8 });
+    assert.equal(node("controls").hidden, false, reason);
+    assert.equal(node("decision-row").hidden, true, reason);
+    assert.equal(clock.receipt, undefined, reason);
+  }
+});
+
+test("the receipt follows elapsed time across suspended tabs and stops on reset or expiry", () => {
+  const { node, clock } = example();
+  const accept = () => {
+    node("approve").pointerdown({ button: 0, pointerId: 8 });
+    clock.complete();
+    node("approve").pointerup({ pointerId: 8 });
+  };
+  accept();
+  const staleTick = clock.receipt;
+  assert.equal(node("receipt").textContent, "Single-use receipt · 120 s left");
+  clock.now += 1000;
+  clock.receipt();
+  assert.equal(node("receipt").textContent, "Single-use receipt · 119 s left");
+  node("reset").click();
+  assert.equal(clock.receipt, undefined);
+  assert.equal(node("decision-row").hidden, true);
+  assert.equal(node("receipt").textContent, "");
+  accept();
+  clock.now += 119900;
+  staleTick();
+  assert.equal(node("receipt").textContent, "Single-use receipt · 120 s left");
+  clock.pageshow();
+  assert.equal(node("receipt").textContent, "Single-use receipt · 1 s left");
+  clock.now += 5000;
+  clock.visibilitychange();
+  assert.equal(node("receipt").textContent, "Receipt expired");
+  assert.equal(clock.receipt, undefined);
+  assert.equal(node("controls").hidden, true);
+  assert.match(read("index.html"), /id="receipt" role="timer" aria-live="off"/);
 });
 
 test("built approval page fits safe areas and keeps decision buttons within reach", () => {
@@ -358,13 +430,18 @@ test("typed approval accepts either exact amount and clears on reset", () => {
       node("approval-value").value = value;
       node("approval-value").input();
       assert.equal(node("typed-approve").disabled, value !== valid);
+      assert.equal(node("approval-value")["aria-invalid"], String(value !== valid));
+      assert.equal(node("approval-hint").textContent, value === valid
+        ? "Amount matches." : "Amount doesn’t match. Enter 4900 or 4,900.");
       node("typed-approve").click();
       assert.equal(node("controls").hidden, value === valid);
     }
     node("reject").click();
-    assert.match(node("state").textContent, /^Approved/);
+    assert.equal(node("state").textContent, "Simulated approval");
     node("reset").click();
     assert.equal(node("approval-value").value, "");
+    assert.equal(node("approval-value")["aria-invalid"], "false");
+    assert.equal(node("approval-hint").textContent, "Enter 4900 or 4,900");
   }
 });
 

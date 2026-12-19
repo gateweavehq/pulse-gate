@@ -30,11 +30,13 @@
           <p class="caption" id="seats" role="status">Founding seats</p>
           <form method="post" novalidate>
             <label for="email">Email</label>
-            <input id="email" name="email" type="email" autocomplete="email" required maxlength="254" aria-describedby="error">
+            <input id="email" name="email" type="email" autocomplete="email" required maxlength="254" aria-describedby="email-hint">
+            <div id="email-hint" role="status">Enter your email address.</div>
             <input class="sr-only" name="pg_extra" tabindex="-1" autocomplete="off" aria-hidden="true">
             <div id="challenge" hidden></div>
+            <div id="verification" role="status"></div>
             <div id="error" role="alert"></div>
-            <button class="primary" type="submit">Request a seat</button>
+            <button class="primary" aria-describedby="email-hint verification error" disabled type="submit">Request a seat</button>
           </form>
           <noscript>Signing up needs JavaScript. You can also email support@gateweave.com with the subject 'PulseGate beta'.</noscript>
           <p>Signup needs only an email address. No camera is needed here.</p>
