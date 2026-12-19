@@ -461,12 +461,14 @@ function closeLive() {
 
 function showLiveConsent() {
   byId("keep-clip").checked = false;
+  byId("live-privacy").open = false;
   byId("live-copy").hidden = false;
   byId("live-frame").hidden = true;
   byId("live-status").textContent = "";
   byId("live-start").hidden = false;
   byId("live-dismiss").textContent = "Not now";
   byId("live-dialog").showModal();
+  byId("live-dialog").scrollTop = 0;
   byId("live-heading").focus();
 }
 
@@ -966,6 +968,8 @@ async function startLive() {
     }
     signal.throwIfAborted();
     byId("live-frame").hidden = false;
+    byId("live-fit").setAttribute("aria-pressed", "false");
+    byId("live-dialog").scrollTop = 0;
     video.className = "";
     preview.hidden = false;
     video.srcObject = attempt.stream;
@@ -1062,6 +1066,10 @@ async function startLive() {
 }
 
 byId("live-option").onclick = showLiveConsent;
+byId("live-fit").onclick = () => {
+  const control = byId("live-fit");
+  control.setAttribute("aria-pressed", String(control.getAttribute("aria-pressed") !== "true"));
+};
 byId("live-start").onclick = startLive;
 byId("live-dismiss").onclick = closeLive;
 byId("live-dialog").oncancel = closeLive;
@@ -1092,7 +1100,7 @@ function syncPresence() {
         proposalId,
     );
   const text = liveAvailable && state !== "done"
-    ? "Check here or open PulseGate on your computer and choose Start check."
+    ? "Use your camera or choose Start check on your computer."
     : presenceText[state];
   if (byId("presence-steps").textContent !== text) byId("presence-steps").textContent = text;
 }
@@ -1237,6 +1245,7 @@ function handle(id, callback, eventName = "click", target = id) {
     if (passkeyControl) hideBrowserRecovery();
     byId("retry-action").hidden = true;
     busy = true;
+    if (id === "approve") byId(id).setAttribute("data-verifying", "true");
     updateControls();
     try {
       await callback(typed);
@@ -1268,6 +1277,7 @@ function handle(id, callback, eventName = "click", target = id) {
         await reconcile(error);
       } else announce(typeof error.code === "string" ? error.message : "We couldn’t finish. Try again.", true);
     } finally {
+      if (id === "approve") byId(id).removeAttribute("data-verifying");
       busy = false;
       updateControls();
     }
@@ -1399,6 +1409,10 @@ function agentLabel(row) {
   const name = row.agentName || "Unknown agent";
   return row.agentId ? `${name} · ${shortAgentId(row.agentId)}` : name;
 }
+// Keep the original label and identifier in request details and decision history.
+function agentName(row) {
+  return row.agentName === "executor" ? "AI agent" : row.agentName || "Unknown agent";
+}
 function tickCard(row, button, bar, time) {
   bar.value = Math.max(0, row.expiresAt - now());
   const seconds = Math.ceil(bar.value / 1000);
@@ -1427,7 +1441,8 @@ function renderInbox() {
       if (row.id === proposalId) button.setAttribute("aria-current", "true");
       const risk = element("span", riskLabel(row.risk));
       risk.className = "risk " + row.risk;
-      const agent = element("span", agentLabel(row));
+      const ambiguous = waiting.some(other => other.agentId !== row.agentId && agentName(other) === agentName(row));
+      const agent = element("span", ambiguous ? agentLabel(row) : agentName(row));
       agent.className = "agent";
       const bar = document.createElement("progress");
       bar.max = 300000;
@@ -1539,10 +1554,11 @@ function vibrate() {
   }
 }
 
-function finishDecision(approved) {
+function finishDecision(approved, reason) {
   if (leaving) return;
   clearInterval(countdown);
   reviewed.status = approved ? "approved" : "rejected";
+  if (!approved) reviewed.rejectReason = reason;
   updateControls();
   if (!signedIn) return review();
   const item = reviewed,
@@ -2846,7 +2862,23 @@ function reviewReason({ tool, args, requirePresence, maxPayment, automaticLimit 
   return requirePresence ? "This request needs a live check." : "No rule approved this request.";
 }
 
+// Collapse only the exact payment catalog copy. Keep custom warnings, account
+// instructions and mismatched summaries intact, including after a live refresh.
+function paymentHeading(item) {
+  const { amountMinor, currency, recipient } = item.args ?? {};
+  if (item.tool !== "payments.send" || currency !== "EUR" ||
+      !Number.isSafeInteger(amountMinor) || !recipient ||
+      !item.facts?.some(([key, value]) => key === "Recipient" && value === recipient)) return;
+  const amount = item.facts.find(([key]) => key === "Amount")?.[1];
+  if (typeof amount === "string" && localMoney(amount) === euros(amountMinor) &&
+      actionSummary(item) === `Send ${amount} to ${recipient}`) return amount;
+}
+
 function consequenceText(item) {
+  const payment = paymentHeading(item);
+  if (payment && isSimulated(item) && !item.waitingFor &&
+      item.consequence === `${payment} will be sent to ${item.args.recipient}. Test only. No money moves.`)
+    return "Test only. No money moves.";
   return (
     (irreversible.has(item.tool) ? "This cannot be undone. " : "") +
     (item.consequence || "").replace("This deletion cannot be undone. ", "") +
@@ -2875,16 +2907,23 @@ function setReviewSimulation(simulated) {
 function reviewAction(item) {
   const amount = item.args?.amountMinor;
   const deletion = item.tool === "data.delete";
-  byId("review-id").textContent = "Reviewing #" + proposalId.slice(-6) + " · " + agentLabel(item);
+  byId("review-id").textContent = "Request #" + proposalId.slice(-6) + " · " + agentLabel(item);
   setReviewSimulation(isSimulated(item));
-  readable(byId("title"), localMoney(actionSummary(item)));
+  const payment = paymentHeading(item);
+  byId("payment-kind").hidden = !payment;
+  byId("title").setAttribute("aria-describedby", payment ? "payment-kind review-simulated facts" : "review-simulated");
+  readable(byId("title"), payment ? euros(amount) : localMoney(actionSummary(item)));
+  byId("facts").replaceChildren(...factNodes(payment
+    ? item.facts.filter(([name, value]) => name !== "Amount" || value !== payment)
+    : item.facts));
   byId("amount-words").textContent = amount ? amountWords(amount) : "";
   const first = item.tool === "payments.send" && item.firstPayment === true && Boolean(item.args?.recipient?.trim());
   setFirstPayment(first);
-  byId("requester").textContent = "Agent: " + agentLabel(item);
+  byId("requester").textContent = item.agentName === "executor" ? "Requested by an AI agent" : "Requested by " + agentName(item);
   byId("reason").hidden = false;
   byId("reason").textContent = item.reason ? "Reason: " + item.reason : "The agent gave no reason.";
-  byId("why").textContent = reviewReason(item);
+  const why = reviewReason(item);
+  byId("why").textContent = why === "This request needs a live check." && presenceState(item) ? "" : why;
   byId("consequences").textContent = consequenceText(item);
   byId("delete-confirm").hidden = !deletion;
   byId("delete-target").value = "";
@@ -2912,9 +2951,9 @@ async function review() {
   reviewAction(reviewed);
   byId("risk").textContent = riskLabel(reviewed.risk);
   byId("risk").className = "risk " + reviewed.risk;
-  byId("facts").replaceChildren(...factNodes(reviewed.facts));
   byId("summary").textContent = reviewed.summary;
   byId("camera-consent").hidden = !reviewed.requirePresence;
+  byId("camera-consent").open = false;
   byId("camera-details").open = false;
   byId("consent-text").textContent = consentText;
   byId("details").textContent = reviewed.title + "\n" + JSON.stringify(reviewed.args, null, 2);
@@ -2986,7 +3025,10 @@ function showResult(item, id, title) {
       ? "The agent used this approval."
       : "The agent cannot run this request.";
   byId("result-simulated").hidden = !isSimulated(item);
-  byId("result-info").textContent = agentLabel(item) + " · " + localMoney(item.summary) + ". " + note;
+  const reason = item.status === "rejected" && Object.hasOwn(rejectReasons, item.rejectReason)
+    ? rejectReasons[item.rejectReason] : "";
+  readable(byId("result-info"), agentName(item) + " · " + localMoney(actionSummary(item)));
+  byId("result-note").textContent = reason ? reason + ". " + note : note;
   byId("result-detail").href = "#" + detailLink(id);
   byId("result").className = "panel " + item.status;
   navigator.serviceWorker
@@ -3064,6 +3106,8 @@ async function begin() {
   if (signedIn && location.hash !== "#practice") history.pushState(null, "", "#practice");
   setReviewSimulation(true);
   byId("review-id").textContent = "Practice";
+  byId("payment-kind").hidden = true;
+  byId("title").setAttribute("aria-describedby", "review-simulated");
   setFirstPayment(false);
   approval.configure(true, 490000);
   byId("typed-approve").className = byId("approve").className = "approve";
@@ -3181,6 +3225,7 @@ byId("wrong-recipient").addEventListener("click", () => openReject("wrong_recipi
 byId("reject").addEventListener("click", () => openReject());
 function openReject(reason) {
   if (byId("reject").hidden || byId("reject").disabled) return;
+  readable(byId("reject-summary"), proposalId && reviewed ? localMoney(actionSummary(reviewed)) : byId("title").textContent);
   rejectOpener = byId(reason === "wrong_recipient" ? "wrong-recipient" : "reject");
   for (const radio of reasonInputs) radio.checked = radio.value === reason;
   rejectNote.value = "";
@@ -3213,7 +3258,7 @@ handle("reject", async () => {
   linkedChallengePending = false;
   proposal = token = undefined;
   vibrate();
-  if (proposalId) return finishDecision(false);
+  if (proposalId) return finishDecision(false, reason);
   announce("Rejected. The practice request did not run.");
 }, "submit", "reject-form");
 

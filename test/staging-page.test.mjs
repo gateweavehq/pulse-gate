@@ -52,7 +52,7 @@ function runPage(context) {
   document.addEventListener ??= domElement().addEventListener;
   document.createElement ??= domElement;
   window.clearInterval = () => {};
-  for (const id of ["approve", "type-instead", "status", "invite-visibility", "sheet-status"]) {
+  for (const id of ["approve", "title", "live-fit", "type-instead", "status", "invite-visibility", "sheet-status"]) {
     node(id).setAttribute ??= domElement().setAttribute;
   }
   node("recipient-check").hidden = true;
@@ -80,6 +80,7 @@ function domElement() {
   return {
     style: {}, scrollIntoView() {}, focus() { this.focused = true; },
     setAttribute(name, value) { this[name] = value; },
+    getAttribute(name) { return this[name] ?? null; },
     removeAttribute(name) { delete this[name]; },
     children: [], append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
     set innerHTML(_) { throw new Error("Server data must use textContent"); },
@@ -171,7 +172,8 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
     assert.equal(node("result-simulated").hidden, false);
     assert.equal(node("outcome").textContent, decision === "approve" ? "Approved" : "Rejected");
     assert.match(node("result-info").textContent,/Finance.*Send €12.34/);
-    assert.match(node("result-info").textContent, /\(test only\)/);
+    assert.doesNotMatch(node("result-info").textContent, /\(test only\)/);
+    assert.equal(node("result-simulated").hidden, false);
     assert.equal(node("result").hidden,false);
     assert.equal(node("result-detail").href,"#history/"+id);
   });
@@ -902,7 +904,7 @@ async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {},
         case "/api/session": return Response.json({ signedIn: true });
         case "/api/pending": return Response.json(rows.map(({ tool, ...row }) => row));
         case "/api/history": return Response.json(decisions);
-        case "/api/proposal": return Response.json({ ...rows.find(row => row.id === body.id), maxPayment: guide?.maxPayment, ...extra, facts: [], status: "pending" });
+        case "/api/proposal": return Response.json({ ...rows.find(row => row.id === body.id), maxPayment: guide?.maxPayment, facts: [], ...extra, status: "pending" });
         case "/api/session/start": return Response.json({ id: "step", options: {} });
         case "/api/session/finish": return Response.json({ credentialId: "registered" });
         case "/api/policy?overview=1":
@@ -1033,11 +1035,45 @@ test("an expired card remains focusable and ignores clicks", async () => {
   assert.equal(context.location.hash, "#requests");
 });
 
-test("review keeps short agent ids and shows the last six characters of long ids", async () => {
+test("review keeps the short agent reference in request details, separate from the display name", async () => {
   for (const [agentId, shown] of [["agent-0", "agent-0"], ["billing-agent-123456", "123456"]]) {
     const { node } = await mobilePage("#approve=request_0", policyGuide(), { agentId });
-    assert.equal(node("requester").textContent, `Agent: <img> · ${shown}`);
+    assert.equal(node("requester").textContent, "Requested by <img>");
+    assert.ok(node("review-id").textContent.endsWith(`<img> · ${shown}`));
+    assert.equal(node("arguments").open, false);
   }
+});
+
+test("the payment heading folds exact repeats but preserves the recipient, source and warning", async () => {
+  const payment = {
+    args: { amountMinor: 6000, currency: "EUR", recipient: "a@example.org" },
+    agentName: "executor", agentId: "billing-agent-123456", firstPayment: true,
+    facts: [["Amount", "€60.00"], ["Recipient", "a@example.org"]],
+    consequence: "€60.00 will be sent to a@example.org. Test only. No money moves.",
+  };
+  const page = await mobilePage("#approve=request_0", policyGuide(), payment);
+  const { node } = page;
+  assert.equal(node("payment-kind").hidden, false);
+  assert.equal(node("title").textContent, "€60.00");
+  assert.equal(node("title")["aria-describedby"], "payment-kind review-simulated facts");
+  assert.deepEqual(node("facts").children.map(child => child.textContent), ["Recipient", "a@example.org"]);
+  assert.equal(node("consequences").textContent, "Test only. No money moves.");
+  assert.equal(node("requester").textContent, "Requested by an AI agent");
+  assert.match(node("review-id").textContent, /executor · 123456$/);
+  assert.equal(node("first-payment").hidden, false);
+  assert.equal(node("approve").disabled, true);
+  node("wrong-recipient").click();
+  assert.equal(node("reject-summary").textContent, "Send €60.00 to a@example.org");
+  const warning = "The order cannot be cancelled.";
+  const custom = await mobilePage("#approve=request_0", policyGuide(), { ...payment, consequence: warning });
+  assert.equal(custom.node("consequences").textContent, warning);
+  const other = await mobilePage("#approve=request_0", policyGuide(), {
+    ...payment, facts: [["Amount", "€60.00"], ["Recipient", "b@example.org"]],
+  });
+  assert.equal(other.node("payment-kind").hidden, true);
+  assert.equal(other.node("title").textContent, "Send €60.00 to a@example.org");
+  assert.equal(other.node("facts").children[3].textContent, "b@example.org");
+  assert.equal(other.node("consequences").textContent, payment.consequence);
 });
 
 test("a presence request can be rejected without a reason, note or passkey challenge", async () => {
@@ -1292,7 +1328,7 @@ test("one review orders payment, words, recipient, agent, reason, rule and conse
   assert.equal(node("title").textContent, "Send €4,900.00 to bookings@cathotel.example");
   assert.equal(node("amount-words").textContent, "four thousand nine hundred euros");
   assert.equal(node("first-payment").hidden, false);
-  assert.equal(node("requester").textContent, "Agent: <img>");
+  assert.equal(node("requester").textContent, "Requested by <img>");
   assert.equal(node("reason").textContent, "Reason: Boarding fee");
   assert.equal(node("why").textContent, "Over €100.00: PulseGate asks for a live check");
   const repeat = await mobilePage("#approve=request_0", policyGuide(), { firstPayment: false, args: { amountMinor: 101 } });
@@ -1689,8 +1725,49 @@ for (const source of ["pointerdown", "touchstart"]) {
     page.release();
     assert.equal(page.prompts(), 0);
     assert.equal(page.button.textContent, "Hold to approve");
+    assert.equal(page.button["data-hold-reset"], "true");
+    await page.press();
+    assert.equal(page.button["data-hold-reset"], undefined);
+    assert.equal(page.button["data-holding"], "true");
+    assert.equal(page.button["data-ready"], "false");
+    page.release();
+    assert.equal(page.prompts(), 0);
   });
 }
+
+test("the panel distinguishes waiting, ready and verification without implying a decision", async () => {
+  const page = await guardedPage();
+  let accept;
+  page.context.fetch = () => new Promise(resolve => { accept = resolve; });
+  const { button, node, context } = page;
+  await page.press();
+  context.window.timer.callback();
+  assert.equal(button["data-hold-wait"], "true");
+  assert.notEqual(button["data-ready"], "true");
+  assert.equal(page.prompts(), 0);
+  accept(Response.json({ id: "challenge", options: {}, expiresAt: Date.now() + 60000 }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(button["data-hold-wait"], undefined);
+  assert.equal(button["data-ready"], "true");
+  assert.equal(page.prompts(), 0);
+  page.release();
+  assert.equal(page.prompts(), 1);
+  assert.equal(button["data-verifying"], "true");
+  assert.equal(button["data-holding"], "false");
+  assert.notEqual(node("outcome").textContent, "Approved");
+});
+
+test("the camera display control cannot start a camera or submit a decision", async () => {
+  const page = await mobilePage("#approve=request_0", policyGuide(), { requirePresence: true });
+  const fit = page.node("live-fit");
+  const count = page.calls.length;
+  fit.onclick();
+  assert.equal(fit["aria-pressed"], "true");
+  fit.onclick();
+  assert.equal(fit["aria-pressed"], "false");
+  assert.equal(page.calls.length, count);
+  assert.equal(page.node("approve").disabled, true);
+});
 
 for (const [type, reason] of [
   ["pointerleave", /left the button/], ["pointercancel", /interrupted/], ["scroll", /scroll/],

@@ -71,12 +71,19 @@
         <div class="row"><h1>Requests</h1><button class="quiet" id="refresh" type="button">Refresh</button></div>
         <small id="updated"></small>
         <div id="result" class="panel" hidden>
-          <div aria-live="polite" aria-atomic="true">
-            <span id="result-simulated" class="chip" hidden>Simulated</span>
+          <div class="decision-heading" aria-live="polite" aria-atomic="true">
+            <svg class="decision-mark" aria-hidden="true" viewBox="0 0 32 32">
+              <circle cx="16" cy="16" r="13" pathLength="1"/>
+              <path class="decision-yes" d="m10 16 4 4 8-9" pathLength="1"/>
+              <path class="decision-no" d="m11.5 11.5 9 9m0-9-9 9" pathLength="1"/>
+              <path class="decision-time" d="M16 9v7l4 2" pathLength="1"/>
+            </svg>
             <strong id="outcome"></strong>
+            <span id="result-simulated" class="chip" hidden>Simulated</span>
           </div>
           <small id="result-time"></small>
           <p id="result-info"></p>
+          <p id="result-note"></p>
           <a id="result-detail" href="#history">View decision</a>
         </div>
         <div id="opt-in" class="panel" hidden><strong>Get an alert when an agent asks</strong><p id="opt-help"></p><button id="enable-alerts" type="button">Enable alerts</button><button id="skip-alerts" type="button" class="quiet">Dismiss</button></div>
@@ -97,19 +104,24 @@
       </section>
       <p id="loading-review" role="status" hidden>Loading request…</p>
       <section id="review" aria-labelledby="title" hidden>
-        <button id="back" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></svg>Requests</button>
+        <div class="review-nav">
+          <button id="back" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></svg>Requests</button>
+          <p id="expiry" role="timer" aria-label="Time remaining"></p>
+        </div>
         <div class="panel">
-          <span id="review-simulated" class="chip" hidden></span>
-          <small id="review-id"></small>
+          <div class="review-tags">
+            <span id="payment-kind" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M3 10h18M7 15h3"/></svg>Payment</span>
+            <span id="review-simulated" class="chip" hidden></span>
+            <span id="risk" class="risk"></span>
+          </div>
           <h1 id="title" tabindex="-1" aria-describedby="review-simulated">Review request</h1>
           <div id="reauth" hidden><p>This browser does not remember your passkey. Sign in again to approve.</p><button class="approve" id="reauthenticate" type="button">Sign in again</button></div>
-          <span id="risk" class="risk"></span>
           <p id="amount-words"></p>
           <dl id="facts"></dl>
           <strong id="first-payment" hidden>First time paying this recipient</strong>
           <div id="recipient-check" hidden>
             <label for="recognise-recipient"><input id="recognise-recipient" type="checkbox" autocomplete="off">I recognise this recipient and expected this payment</label>
-            <button id="wrong-recipient" class="quiet" type="button">I don't recognise them</button>
+            <button id="wrong-recipient" class="quiet" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3.5"/><path d="M2.5 20v-1a6.5 6.5 0 0 1 13 0v1M17 9l5 5m0-5-5 5"/></svg>I don't recognise them</button>
           </div>
           <p id="requester"></p>
           <p id="reason"></p>
@@ -117,20 +129,19 @@
           <p id="consequences"></p>
           <div id="presence-panel" hidden><strong id="presence-state" role="status"></strong>
             <p id="presence-steps"></p>
-            <button hidden type="button" id="live-option">Check with this device's camera</button>
+            <button hidden type="button" id="live-option"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg>Check with camera</button>
             <a id="send-link" href="mailto:?subject=PulseGate">Email this link to your computer</a>
           </div>
-          <div id="camera-consent" hidden>
-            <strong>Desktop companion</strong>
+          <details id="camera-consent" hidden>
+            <summary>Using a computer instead?</summary>
             <ul id="camera-summary"><!-- consent summary --></ul>
             <details id="camera-details"><summary>Camera and privacy terms</summary><p id="consent-text"></p></details>
-          </div>
+          </details>
           <div id="delete-confirm" hidden>
             <label id="delete-label" for="delete-target">Resource name</label>
             <input id="delete-target" aria-describedby="approval-hint" autocorrect="off" autocapitalize="off" autocomplete="off" spellcheck="false">
           </div>
-          <p id="expiry" role="timer" aria-label="Time remaining"></p>
-          <details id="arguments"><summary>View the full request</summary><p id="summary" tabindex="-1"></p><pre id="details"></pre></details>
+          <details id="arguments"><summary>Request details</summary><small id="review-id"></small><p id="summary" tabindex="-1"></p><pre id="details"></pre></details>
           <div id="hold-message" role="status" aria-live="polite"></div>
           <button id="type-instead" type="button" aria-controls="typed-confirm" aria-expanded="false" hidden>Can't hold? Type the amount instead</button>
           <div id="typed-confirm" hidden>
@@ -142,8 +153,21 @@
           <div id="recipient-help" hidden>Confirm you recognise the recipient to approve.</div>
         </div>
         <div class="action-bar">
-          <button id="reject" type="button">Reject</button>
-          <button id="approve" class="approve" type="button">Approve</button>
+          <button id="reject" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>Reject</button>
+          <span class="hold-dock">
+            <button id="approve" class="approve" type="button">Approve</button>
+            <span id="hold-panel" aria-hidden="true">
+              <svg class="hold-hand" viewBox="0 0 32 32">
+                <path class="hold-lift" d="M12 9V2m-4 4 4-4 4 4"/>
+                <path class="hold-finger" d="M10 19V11a2 2 0 0 1 4 0v7-3a2 2 0 0 1 4 0v3-1.6a2 2 0 0 1 4 0V19a2 2 0 0 1 4 0v3c0 3-2 5-3 7H12l-6-8c-1.7-2.5 1-4.3 2.5-2.9L10 19Z"/>
+                <path class="hold-contact" d="M5 11a7 7 0 0 1 14 0"/>
+              </svg>
+              <span class="hold-track"><span></span></span>
+              <svg class="hold-wait" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9"/></svg>
+              <svg class="hold-reset" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></svg>
+              <span class="hold-release">Release</span>
+            </span>
+          </span>
           <button id="typed-approve" class="approve" type="button" disabled>Approve</button>
           <button id="redeem" class="approve" hidden type="button">Run simulated action</button>
           <button id="again" class="approve" hidden type="button">Try another practice request</button>
@@ -152,30 +176,55 @@
     </div>
     <dialog id="live-dialog" aria-labelledby="live-heading">
       <h2 id="live-heading" tabindex="-1">Camera check</h2>
+      <div class="camera-cue" aria-hidden="true">
+        <svg class="camera-lens" viewBox="0 0 32 32"><path d="M4 11V7q0-3 3-3h4m10 0h4q3 0 3 3v4M4 21v4q0 3 3 3h4m10 0h4q3 0 3-3v-4"/><circle cx="16" cy="16" r="6"/></svg>
+        <div hidden id="live-arrow">
+          <svg viewBox="0 0 100 48"><path d="M8 24h82M29 4 8 24l21 20"/></svg>
+        </div>
+        <div hidden id="live-hold"></div>
+      </div>
       <p id="live-status" tabindex="-1" role="status" aria-live="polite"></p>
       <div hidden id="live-frame">
         <video autoplay muted playsinline id="live-camera"></video>
         <canvas id="live-preview" aria-label="Camera preview"></canvas>
         <div hidden id="live-warning">Keep your face in view</div>
-        <div hidden id="live-arrow" aria-hidden="true">
-          <svg viewBox="0 0 100 64"><path d="M4 32 39 4v17h56v22H39v17Z"/></svg>
-        </div>
-        <div hidden id="live-hold" aria-hidden="true"></div>
+        <button id="live-fit" type="button" aria-pressed="false" aria-label="Show full camera frame">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path class="fit-all" d="M8 3v5H3m13-5v5h5M8 21v-5H3m13 5v-5h5"/>
+            <path class="fill-screen" d="M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5"/>
+          </svg>
+        </button>
       </div>
       <div id="live-copy">
-        <p>Your device frames your face automatically. Zooming out can include more of the camera view, with gray padding. If your browser cannot record that view, it sends the full camera view. Recording starts automatically after 1.5 seconds of good framing or when you tap Start. We record about 16 seconds of video of your face without sound. The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. <span id="clip-consent"></span></p>
-        <p>If the server is busy or times out, we may resend the same clip once.</p>
-        <p>Only measurements without video may reach Presage. We still need to verify this traffic independently. The optional face guide runs on your device. It sends two rounded values with the video, the share of checks with a face and the median face width as a share of the camera view. It sends no separate images or face boxes. We log both shares, whether we adjusted exposure, which pass we used, the outcome, face coverage, covered and total intervals, counts of frames showing a face each second, clip length in frames, device type, video size, rotation and whether framing was used, without readings. We also log average preview brightness during framed recording, average video brightness each second, the recording format and a short error category if we cannot read the video details. Our hosting provider keeps logs for a short time. When enabled, Sentry in the EU receives the same log fields. Your approval receipt includes the step names and check time.</p>
-        <p>Turn up the volume. Face the camera in good light. Turn toward the arrow when you hear “turn now”. Hold until you hear “look back”, then face the camera and hold still. Without speech, turn when the arrow brightens and look back when it disappears.</p>
+        <ol class="camera-steps">
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="9" r="5"/><path d="M4 21a8 6 0 0 1 16 0M3 7V3h4m10 0h4v4"/></svg>Face the camera in good light.</li>
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h18m-6-6 6 6-6 6"/></svg>Turn when the arrow lights up. Hold still.</li>
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>Look back when it disappears.</li>
+        </ol>
+        <p><strong>About 16 seconds of face video, no sound.</strong> Recording starts when you tap Start or after 1.5 seconds of good framing. Turn up the volume for spoken cues.</p>
+        <p>Your device frames your face. The recording can be wider than the preview. Use the corner arrows to see the full frame. If framing fails, we send the full camera view.</p>
+        <p>The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. <span id="clip-consent"></span> If the server is busy or times out, we may resend the same clip once.</p>
+        <p>Only measurements without video may reach Presage. We still need to verify this traffic independently.</p>
+        <details id="live-privacy">
+          <summary>Camera framing, logs and Sentry</summary>
+          <p>Zooming out can include more of the camera view, with gray padding.</p>
+          <p>The optional face guide runs on your device. It sends two rounded values with the video, the share of checks with a face and the median face width as a share of the camera view. It sends no separate images or face boxes.</p>
+          <p>We log both shares, whether we adjusted exposure, which pass we used, the outcome, face coverage, covered and total intervals, counts of frames showing a face each second, clip length in frames, device type, video size, rotation and whether framing was used, without readings.</p>
+          <p>We also log average preview brightness during framed recording, average video brightness each second, the recording format and a short error category if we cannot read the video details.</p>
+          <p>Our hosting provider keeps logs for a short time. When enabled, Sentry in the EU receives the same log fields. Your approval receipt includes the step names and check time.</p>
+        </details>
         <label hidden id="clip-option"><input type="checkbox" id="keep-clip"> <span id="clip-label"></span></label>
       </div>
-      <button type="button" id="live-start">Start the camera</button>
-      <button hidden type="button" id="live-record">Start</button>
-      <button type="button" id="live-dismiss">Not now</button>
+      <div class="camera-actions">
+        <button type="button" id="live-start">Start the camera</button>
+        <button hidden type="button" id="live-record">Start</button>
+        <button type="button" id="live-dismiss">Not now</button>
+      </div>
     </dialog>
     <dialog id="reject-sheet" aria-labelledby="reject-title" aria-describedby="reject-simulated">
       <span id="reject-simulated" class="chip" hidden></span>
       <h2 id="reject-title">Reject this request?</h2>
+      <p id="reject-summary"></p>
       <form id="reject-form">
         <fieldset id="reject-reasons">
           <legend>Reason (optional)</legend>
