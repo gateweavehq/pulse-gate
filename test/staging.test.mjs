@@ -2069,6 +2069,32 @@ test("concurrent policy proposals cannot exceed the rolling daily limit", async 
   assert.equal((await ok(await policy()))[0].usedMinor, 1234);
 });
 
+// The owner is read before the policy batch; the link can change in between. Both approvers hold a matching rule.
+for (const [name, change] of [
+  ["unlinked", "DELETE FROM staging_companions"],
+  ["relinked", "UPDATE staging_companions SET approver_id = 'other'"],
+]) {
+  test("policy auto-approval rechecks the agent link inside the write: " + name, async t => {
+    const { policy, agent, sql, env } = await policyAccount(t);
+    await ok(await policy(limits));
+    sql.prepare("INSERT INTO staging_approvers (id, name, created_at) VALUES ('other', 'Other', 1)").run();
+    sql.prepare(`INSERT INTO staging_policy_rules (id, approver_id, action, max_amount_minor, daily_limit_minor, created_at)
+      VALUES ('rule-other', 'other', ?, ?, ?, 1)`).run(limits.action, limits.maxAmountMinor, limits.dailyLimitMinor);
+    const batch = env.DB.batch;
+    env.DB.batch = statements => {
+      env.DB.batch = batch;
+      sql.exec(change);
+      return batch(statements);
+    };
+    const response = await agent("propose", payment);
+    assert.notEqual(response.status, 200);
+    assert.equal(env.DB.batch, batch, "the policy batch ran");
+    for (const table of ["staging_proposals", "approval_receipts", "challenges"]) {
+      assert.equal(sql.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table);
+    }
+  });
+}
+
 test("saving replaces one scope atomically and retains past decisions", async t => {
   const { policy, propose, sql } = await policyAccount(t);
   const first = await ok(await policy(limits));
@@ -4361,6 +4387,50 @@ test("migration 0022 backfills owners, expires ownerless pending rows and refuse
     assert.throws(() => add.run("new", "pending", "linked", null, null), /proposal owner required/);
     sql.prepare(`INSERT INTO staging_proposals (id, tool, args_json, action_hash, summary, status, created_at, expires_at, owner_approver_id)
       VALUES ('owned', 'payments.send', '{}', 'h', 's', 'pending', 1, 2, 'a')`).run();
+  } finally {
+    sql.close();
+  }
+});
+
+test("migration 0022 keeps each decided proposal with the approver who decided it, not the agent's present link", () => {
+  const sql = new DatabaseSync(":memory:");
+  try {
+    for (const name of migrations.slice(0, -1)) sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
+    // "relinked" was B's agent and is now linked to A; "unlinked" was B's agent and has no link now.
+    sql.exec(`INSERT INTO staging_approvers (id, name, created_at) VALUES ('a', 'A', 1), ('b', 'B', 1);
+      INSERT INTO staging_agents (id, name, key_hash, created_at) VALUES ('relinked', 'companion', 'h1', 1), ('unlinked', 'executor', 'h2', 1);
+      INSERT INTO staging_companions VALUES ('relinked', 'a');
+      INSERT INTO staging_policy_rules (id, approver_id, action, max_amount_minor, daily_limit_minor, created_at)
+        VALUES ('rule-b', 'b', 'payments.send', 100, 100, 1)`);
+    const hash = "a".repeat(64);
+    const add = sql.prepare(`INSERT INTO staging_proposals (id, tool, args_json, action_hash, summary, status, created_at, expires_at,
+      agent_id, target_approver_id, decided_by, challenge_id) VALUES (?, 'payments.send', '{}', ?, 's', ?, 1, 9e15, ?, ?, ?, ?)`);
+    // A passkey approval records its decider only on the receipt; decided_by is just 'passkey'.
+    const receipt = (challenge, approver) => {
+      sql.prepare(`INSERT INTO challenges (id, action_hash, summary, nonce, prompt, status, created_at, expires_at, approval_audience)
+        VALUES (?, ?, 's', ?, 'p', 'approved', 1, 9e15, 'aud')`).run(challenge, hash, challenge);
+      sql.prepare(`INSERT INTO approval_receipts (jti, challenge_id, audience, action_hash, issued_at, expires_at, approver_id)
+        VALUES (?, ?, 'aud', ?, 1, 9e15, ?)`).run("jti-" + challenge, challenge, hash, approver);
+    };
+    for (const agent of ["relinked", "unlinked"]) {
+      add.run(`${agent}-rejected`, hash, "rejected", agent, null, "b", null);
+      add.run(`${agent}-policy`, hash, "approved", agent, null, "policy:rule-b", null);
+      receipt(`${agent}-challenge`, "b");
+      add.run(`${agent}-passkey`, hash, "redeemed", agent, null, "passkey", `${agent}-challenge`);
+      add.run(`${agent}-expired`, hash, "expired", agent, null, null, null);
+    }
+    // An explicit target still wins over the decider.
+    add.run("targeted-a", hash, "rejected", "relinked", "a", "b", null);
+    sql.exec(readFileSync(new URL("../migrations/0022_proposal_owner.sql", import.meta.url), "utf8"));
+    const rows = Object.fromEntries(sql.prepare("SELECT id, owner_approver_id AS owner, status FROM staging_proposals").all()
+      .map(row => [row.id, [row.owner, row.status]]));
+    assert.deepEqual(rows, {
+      "relinked-rejected": ["b", "rejected"], "relinked-policy": ["b", "approved"],
+      "relinked-passkey": ["b", "redeemed"], "relinked-expired": ["a", "expired"],
+      "unlinked-rejected": ["b", "rejected"], "unlinked-policy": ["b", "approved"],
+      "unlinked-passkey": ["b", "redeemed"], "unlinked-expired": [null, "expired"],
+      "targeted-a": ["a", "rejected"],
+    });
   } finally {
     sql.close();
   }

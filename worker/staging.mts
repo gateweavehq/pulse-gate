@@ -719,15 +719,17 @@ async function applyPolicy(env: Env, agent: string, owner: string, tool: string,
   p: { id: string; digest: string; summary: string; expiresAt: number }, now: number) {
   const amount = tool === "email.send" ? 1 : (args as { amountMinor: number }).amountMinor;
   // Re-evaluate the entire predicate inside the write, including any concurrent spend.
-  // Only the owner's own rules apply: another approver's rule never decides this proposal.
+  // Only the owner's own rules apply: another approver's rule never decides this proposal. The agent must
+  // still be linked to that owner at the write, as on the pending path, so an unlink or relink decides nothing.
   const eligible = `FROM staging_policy_rules r JOIN staging_approvers a ON a.id = r.approver_id
+    JOIN staging_companions c ON c.approver_id = r.approver_id AND c.agent_id = ?
     WHERE r.approver_id = ? AND a.revoked_at IS NULL AND r.revoked_at IS NULL AND r.action = ? AND (r.agent_id IS NULL OR r.agent_id = ?)
     AND ${newest}
     AND ((r.action = 'email.send' AND r.max_amount_minor IS NULL AND r.daily_limit_minor BETWEEN 1 AND ${maxEmails})
       OR (r.action <> 'email.send' AND r.max_amount_minor BETWEEN ? AND ${maxPayment}
         AND r.daily_limit_minor BETWEEN r.max_amount_minor AND ${maxDaily}))
     AND ${usage} + ? <= r.daily_limit_minor`;
-  const params = [owner, tool, agent, amount, now - day, amount];
+  const params = [agent, owner, tool, agent, amount, now - day, amount];
   const db = env.DB;
   const rule = await db.prepare(`SELECT r.id, r.approver_id, r.max_amount_minor AS maxAmountMinor ${eligible}
     ORDER BY r.agent_id IS NULL, r.created_at, r.id LIMIT 1`).bind(...params)
