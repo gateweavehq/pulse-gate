@@ -5,6 +5,8 @@ const form = document.querySelector("form");
 const email = form.elements.email;
 const button = form.querySelector("button");
 const error = document.querySelector("#error");
+const emailHint = document.querySelector("#email-hint");
+const verification = document.querySelector("#verification");
 const counter = document.querySelector("#seats");
 const notice = document.querySelector("#notice");
 
@@ -34,39 +36,57 @@ if (params.has("confirmed")) {
 
 let widget;
 let turnstileToken;
+let checking = true;
+let rejectedEmail = false;
+const pendingCheck = "Complete the human check to continue.";
+const checkUnavailable = "Verification could not load. Refresh the page to try again.";
+
+function updateForm() {
+  // Native email validity also allows local@host. The signup endpoint needs a dotted domain.
+  const valid = !rejectedEmail && email.validity.valid && /^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$/.test(email.value);
+  const invalid = !valid && Boolean(email.value);
+  email.setAttribute("aria-invalid", String(invalid));
+  emailHint.textContent = valid ? "" : invalid ? "Enter a valid email address." : "Enter your email address.";
+  button.disabled = email.readOnly || checking || !valid;
+}
+
+function checkStatus(message, token) {
+  turnstileToken = token;
+  checking = Boolean(message);
+  verification.textContent = message;
+  updateForm();
+}
 
 function renderChallenge(sitekey) {
+  checkStatus(pendingCheck);
   const container = document.querySelector("#challenge");
   const script = document.createElement("script");
   script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-  script.onerror = () => {
-    error.textContent = "Verification could not load. Refresh the page to try again.";
-  };
+  script.onerror = () => checkStatus(checkUnavailable);
   script.onload = () => {
     container.hidden = false;
-    widget = turnstile.render(container, {
-      sitekey,
-      action: "beta-signup",
-      callback(token) {
-        turnstileToken = token;
-        button.disabled = false;
-      },
-      "expired-callback"() {
-        turnstileToken = undefined;
-        button.disabled = true;
-      },
-      "error-callback"() {
-        turnstileToken = undefined;
-        button.disabled = true;
-        error.textContent = "Verification failed. Please try again.";
-      },
-    });
+    try {
+      widget = turnstile.render(container, {
+        sitekey,
+        action: "beta-signup",
+        size: container.clientWidth < 300 ? "compact" : "normal",
+        callback(token) {
+          if (token) checkStatus("", token);
+          else checkStatus(pendingCheck);
+        },
+        "expired-callback"() { checkStatus("Verification expired. Complete the human check again."); },
+        "timeout-callback"() { checkStatus("Verification timed out. Complete the human check again."); },
+        "error-callback"() { checkStatus("Verification failed. Please try again."); },
+      });
+    } catch {
+      checkStatus(checkUnavailable);
+    }
   };
   document.head.append(script);
 }
 
 async function showSeats() {
-  button.disabled = true;
+  checkStatus("Checking availability…");
   try {
     const response = await fetch("/api/beta/stats");
     if (!response.ok) throw new Error();
@@ -91,28 +111,21 @@ async function showSeats() {
   } catch {
     counter.textContent = "Seat count unavailable.";
   }
-  button.disabled = false;
+  checkStatus("");
 }
 showSeats();
 
-function showError(message) {
-  error.textContent = message;
-  email.setAttribute("aria-invalid", String(Boolean(message)));
-}
-
 email.addEventListener("input", () => {
-  showError("");
+  rejectedEmail = false;
+  error.textContent = "";
+  updateForm();
 });
+email.addEventListener("blur", updateForm);
 form.addEventListener("submit", async event => {
   event.preventDefault();
+  updateForm();
   if (button.disabled) return;
-  showError("");
-  const invalid = "Enter a valid email address.";
-  if (!email.validity.valid) {
-    showError(invalid);
-    email.focus();
-    return;
-  }
+  error.textContent = "";
   button.disabled = true;
   email.readOnly = true;
   try {
@@ -123,18 +136,18 @@ form.addEventListener("submit", async event => {
     });
     const result = await response.json();
     if (result.error === "invalid_email") {
-      showError(invalid);
+      rejectedEmail = true;
     } else if (result.error === "challenge_failed") {
-      error.textContent = widget === undefined
+      checkStatus(widget === undefined
         ? "Verification is required. Refresh the page to try again."
-        : "Verification failed. Please try again.";
+        : "Verification failed. Please try again.");
     } else if (result.error === "rate_limited") {
-      showError("Too many signups. Try again in an hour.");
+      error.textContent = "Too many signups. Try again in an hour.";
     } else if (response.ok && result.ok && result.interest) {
       document.querySelector("#signup").hidden = true;
       showNotice("Interest list", "Seats and reserves are full. We saved your email. If we add seats, we will write to you first, in signup order. If not, we delete it after 90 days.");
     } else if (result.mailed === false) {
-      showError("We could not send the confirmation email right now. Try again in a few minutes.");
+      error.textContent = "We could not send the confirmation email right now. Try again in a few minutes.";
     } else if (response.ok && result.ok) {
       document.querySelector("#signup").hidden = true;
       notice.hidden = true;
@@ -145,14 +158,18 @@ form.addEventListener("submit", async event => {
       throw new Error();
     }
   } catch {
-    showError("We couldn't save your signup. Please try again.");
+    error.textContent = "We couldn't save your signup. Please try again.";
   } finally {
     email.readOnly = false;
     if (widget !== undefined && !document.querySelector("#signup").hidden) {
-      turnstileToken = undefined;
-      turnstile.reset(widget);
+      checkStatus(verification.textContent || pendingCheck);
+      try {
+        turnstile.reset(widget);
+      } catch {
+        checkStatus(checkUnavailable);
+      }
     } else {
-      button.disabled = false;
+      updateForm();
     }
   }
 });
