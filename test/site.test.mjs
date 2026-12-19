@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { consentSummary, consentText } from "../shared/consent.cjs";
 import vm from "node:vm";
@@ -44,16 +46,25 @@ for (const [host, output, required] of [
 
 test("each matching path serves a single copy of each expected header", () => {
   const base = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-  const paths = [[site, "/"], [site, "/privacy"], [staging, "/"], [staging, "/vision/vision_bundle.mjs"],
-    [staging, "/vision/vision_wasm_internal.wasm"], [staging, "/vision/vision_wasm_nosimd_internal.wasm"], [staging, "/styles.css"], [staging, "/app.js"],
-    [staging, "/sw.js"], [staging, "/staging/sw.js"]];
+  const paths = [[site, "/"], [site, "/privacy"], [staging, "/"]];
+  for (const entry of readdirSync(staging, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile() && entry.name !== "_headers") {
+      paths.push([staging, "/" + relative(fileURLToPath(staging), join(entry.parentPath, entry.name)).replaceAll("\\", "/")]);
+    }
+  }
   for (const [output, path] of paths) {
     const headers = {};
     let matches = false;
-    for (const line of read("_headers", output).split(/\r?\n/)) {
+    // Workers Static Assets evaluates these ASCII path patterns in byte order.
+    // In particular, "/" runs before "/*" even if written last.
+    const rules = read("_headers", output).split(/\r?\n(?=\/)/).sort((a, b) =>
+      Buffer.compare(Buffer.from(a.split("\n")[0].trim()), Buffer.from(b.split("\n")[0].trim())));
+    for (const line of rules.flatMap(rule => rule.split(/\r?\n/))) {
       if (!line.trim() || line.trimStart().startsWith("#")) continue;
       if (line.startsWith("/")) {
-        matches = line.endsWith("*") ? path.startsWith(line.slice(0, -1)) : path === line;
+        if (line === "/:file") matches = /^\/[^/]+$/.test(path);
+        else if (line === "/:dir/*") matches = /^\/[^/]+\//.test(path);
+        else matches = line.endsWith("*") ? path.startsWith(line.slice(0, -1)) : path === line;
       } else if (matches) {
         const directive = line.trim();
         if (directive.startsWith("! ")) {
