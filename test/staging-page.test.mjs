@@ -2891,6 +2891,13 @@ async function guidedPage({ consent, userAgent = "desktop", height = 100, noWasm
   } };
 }
 
+test("camera consent names face video and only the estimate announces wait changes", () => {
+  const html = readFileSync("staging/assets/index.html", "utf8");
+  assert.match(html, /id="live-copy"[\s\S]*?About 16 seconds of face video, no sound\./);
+  assert.match(html, /<p\b(?=[^>]*id="live-estimate")(?=[^>]*role="status")(?=[^>]*aria-live="polite")[^>]*>/);
+  assert.match(html, /role="timer"[^>]*><span id="live-elapsed"/);
+});
+
 test("the camera counts down from the schedule and pending checks count up without implying success", async () => {
   const { node, done, setTime, deferUpload, button, timers, flush, tick } = await guidedPage({ unavailable: true });
   assert.equal(node("live-phase-name").textContent, "Preview");
@@ -2917,10 +2924,19 @@ test("the camera counts down from the schedule and pending checks count up witho
   late();
   assert.equal(node("live-elapsed").textContent, "74s");
   assert.equal(node("live-estimate").textContent, node("live-budget").textContent);
+  // Rewriting the same text also triggers a live-region announcement.
+  const announcements = [];
+  Object.defineProperty(node("live-estimate"), "textContent", {
+    set(text) { announcements.push(text); },
+  });
   setTime(91000);
   late();
   assert.equal(node("live-elapsed").textContent, "75s");
-  assert.match(node("live-estimate").textContent, /Still waiting/);
+  assert.match(announcements[0], /Still waiting/);
+  setTime(92000);
+  timers.get(1000)();
+  assert.equal(node("live-elapsed").textContent, "76s");
+  assert.equal(announcements.length, 1);
   assert.match(node("live-status").textContent, /checking video/);
   node("live-dialog").close = () => {};
   node("live-dismiss").onclick();
@@ -2930,7 +2946,8 @@ test("the camera counts down from the schedule and pending checks count up witho
   late();
   upload.resolve(Response.json({ pass: true }));
   await done;
-  assert.equal(node("live-elapsed").textContent, "75s");
+  assert.equal(node("live-elapsed").textContent, "76s");
+  assert.equal(announcements.length, 1);
   assert.doesNotMatch(node("live-status").textContent, /passed/);
 });
 
