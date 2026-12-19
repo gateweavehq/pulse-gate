@@ -113,7 +113,7 @@ After verifying account sign-in, remove `STAGING_ACCESS_KEY` from local configur
 
 ## Agent handoff
 
-Apply all migrations through `0017_session_passkey.sql` before publishing
+Apply all migrations through `0019_targeted_test_proposal.sql` before publishing
 the staging Worker and assets. Requests pending when 0012 is applied stay
 passkey-only until they expire (at most 5 minutes). Wait 5 minutes before
 demonstrating enforcement, then create a fresh request.
@@ -243,7 +243,7 @@ wrangler deploy --config "$config"
 
 To revoke a D1-backed agent, run `node scripts/agent-key.mjs --revoke <agent-id>` and apply its output to the staging database with the same operator credentials. New requests are refused after the update. Each live object checks its connected recipients before broadcasting and closes revoked or untagged sockets at that point.
 
-The migration command must apply through `0017_session_passkey.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
+The migration command must apply through `0019_targeted_test_proposal.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
 
 ```sh
 export PULSEGATE_STAGING_URL='https://<staging-host>'
@@ -273,6 +273,14 @@ Start Claude Code with the variable set from the executor key file and shell tra
 The MCP Inspector CLI can also smoke-test the server without an agent. Use the same URL, `--transport http` and `--method tools/list`. Its `--header` takes the real `Authorization: Bearer <key>` value, which shows in the process list. Run it only on your own machine, and pass the key from the file in a command substitution, never typed out.
 
 For optional push, set `STAGING_VAPID_PRIVATE_JWK` with `wrangler secret put STAGING_VAPID_PRIVATE_JWK --config "$config"`. Supply a JSON EC private JWK with `kty` equal to `EC`, `crv` equal to `P-256`, and base64url-encoded 32-byte `x`, `y` and `d` values. Keep this key stable across deploys. Omitting the secret disables push. iOS requires a Home Screen web app on 16.4 or later.
+
+### Targeted test push (staging only)
+
+A test proposal can go to one approver instead of everyone. It is off unless the staging deployment sets the variable `STAGING_TARGETED_TEST_PUSH` to `"1"` next to `STAGING_ENABLED="true"`. It is also refused when `STAGING_ORIGIN` is a production host, and MCP can't request it. Apply migration `0019_targeted_test_proposal.sql` first. Leave the variable out of shared configs and deploy again without it after the test.
+
+An authenticated agent sends the usual `POST /api/agent/propose` body with `"approverId"` added. The Worker sends the push only if that active approver has exactly one push subscription and it is a `web.push.apple.com` endpoint. Anything else is refused, with nothing stored and nothing sent: `unknown_approver` (404), `no_push_destination`, `ambiguous_push_destination` or `non_apple_push_destination` (409). It never falls back to a broadcast. The push is attempted once, without retries, and the response includes `pushStatus`, the push service's HTTP status (or `null` if the request failed).
+
+The proposal stays out of the shared queue, the approver listing and the latest-pending lookup. Its card, approval, rejection, expiry and history are available only to the target approver's session. Other accounts get 404. Approver-role agents can observe it only when they created it or are linked to the target approver.
 
 ## Tracing with Sentry
 

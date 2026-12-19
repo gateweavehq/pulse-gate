@@ -37,7 +37,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence", "0019_targeted_test_proposal"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -3438,4 +3438,240 @@ test("scheduled clip cleanup deletes expired objects only across pages even in o
   };
   await staging.scheduled({}, env);
   assert.deepEqual(removed, ["old"]);
+});
+
+// Staging-only targeted test push: one proposal, one approver, one Apple device.
+const appleEndpoint = "https://web.push.apple.com/owner-iphone";
+const fcmEndpoint = "https://fcm.googleapis.com/fcm/send/other-profile";
+
+async function targetedAccount(t, { flag = "1" } = {}) {
+  const ctx = await account(t);
+  const { sql, env, request, signin } = ctx;
+  const { response } = await signin();
+  await ok(response);
+  const cookie = response.headers.get("set-cookie").split(";")[0];
+  // Restore the fixture counter so its signed assertion can approve an action.
+  sql.prepare("UPDATE approval_passkeys SET counter = ?").run(credential.counter);
+  const target = sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id;
+  const now = Date.now();
+  sql.prepare("INSERT INTO staging_approvers (id, name, created_at) VALUES ('other', 'Other profile', ?)").run(now);
+  const otherToken = "o".repeat(43);
+  sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at) VALUES (?, 'other', ?, ?)")
+    .run(hash(otherToken), now, now + 600_000);
+  const otherCookie = "__Host-pg_session=" + otherToken;
+  const subscribe = sql.prepare("INSERT INTO staging_push_subscriptions (endpoint, created_at, approver_id) VALUES (?, 1, ?)");
+  subscribe.run(fcmEndpoint, "other");
+  if (flag !== null) env.STAGING_TARGETED_TEST_PUSH = flag;
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  const executor = newAgent(sql, "executor");
+  const otherCompanion = newAgent(sql, "companion");
+  sql.prepare("INSERT INTO staging_companions (agent_id, approver_id) VALUES (?, 'other')").run(otherCompanion.id);
+  const calls = [];
+  let reply = () => new Response(null, { status: 201 });
+  t.mock.method(globalThis, "fetch", async (endpoint, options) => {
+    calls.push({ endpoint, options });
+    return reply(endpoint);
+  });
+  const as = key => (route, body = {}) => request("agent/" + route, { body, key, headerOrigin: null });
+  const proposeTo = (approverId, extra = {}) => as(executor.key)("propose", { ...payment, approverId, ...extra });
+  const proposals = () => sql.prepare("SELECT count(*) AS n FROM staging_proposals").get().n;
+  return { ...ctx, cookie, target, otherCookie, subscribe, executor, otherCompanion, calls, as, proposeTo, proposals,
+    setReply(fn) { reply = fn; } };
+}
+
+test("targeted test proposal reaches only the approver's single Apple subscription and stays off shared listings", async t => {
+  const ctx = await targetedAccount(t);
+  const { target, subscribe, proposeTo, calls, background, queueCalls, publications, request, cookie, otherCookie, as, executor,
+    otherCompanion, env } = ctx;
+  subscribe.run(appleEndpoint, target);
+  const proposal = await ok(await proposeTo(target));
+  assert.equal(proposal.targeted, true);
+  assert.equal(proposal.pushStatus, 201);
+  assert.deepEqual(calls.map(c => c.endpoint), [appleEndpoint]);
+  assert.equal(calls[0].options.redirect, "manual");
+  assert.equal(background.length, 0, "no broadcast is scheduled");
+  assert.deepEqual(queueCalls, [], "the shared queue never sees the proposal");
+  assert.deepEqual(publications.map(p => [p.id, p.state.status]), [[proposal.id, "pending"]]);
+  const { id } = proposal;
+
+  // The shared queue object restores pending proposals from D1 without it.
+  const queue = new Approver();
+  queue.env = env;
+  await queue.onStart();
+  assert.deepEqual(queue.state.pending, []);
+
+  // Other accounts: listing, latest, direct read and expiry are all refused.
+  assert.deepEqual(await ok(await request("pending", { cookie: otherCookie, key: null })), []);
+  assert.deepEqual(await ok(await request("pending/latest", { cookie: otherCookie, key: null })), { id: null });
+  assert.deepEqual(await ok(await request("pending/latest")), { id: null });
+  await refused(await request("proposal", { cookie: otherCookie, key: null, body: { id } }), 404, "unavailable");
+  await refused(await request("proposal", { body: { id } }), 404, "unavailable");
+
+  // Approver-role agents that are not linked to the target see nothing, over HTTP or the live socket.
+  const connect = key => staging.fetch(new Request(origin + "/agents/approval-live/" + id,
+    { headers: { Upgrade: "websocket", Authorization: "Bearer " + key } }), env);
+  for (const key of [otherCompanion.key, env.STAGING_AGENT_KEY]) {
+    assert.deepEqual(await ok(await as(key)("pending")), []);
+    await refused(await as(key)("status", { id, observeOnly: true }), 404, "unavailable");
+    await refused(await connect(key), 404, "unavailable");
+  }
+
+  // The proposing agent and the target approver can see it.
+  assert.deepEqual((await ok(await as(executor.key)("pending"))).map(p => p.id), [id]);
+  assert.equal(await (await connect(executor.key)).text(), "connected");
+  assert.deepEqual((await ok(await request("pending", { cookie, key: null }))).map(p => p.id), [id]);
+  assert.deepEqual(await ok(await request("pending/latest", { cookie, key: null })), { id });
+  assert.equal((await ok(await request("proposal", { cookie, key: null, body: { id } }))).status, "pending");
+  assert.equal(calls.length, 1);
+});
+
+test("targeted test proposal can be decided only by its approver", async t => {
+  const ctx = await targetedAccount(t);
+  const { target, subscribe, proposeTo, request, cookie, otherCookie, sql, as, executor } = ctx;
+  subscribe.run(appleEndpoint, target);
+  const { id } = await ok(await proposeTo(target));
+  const start = (c, extra = {}) => request("approval/start", { cookie: c, key: null, body: { proposalId: id, credentialId: credential.id, ...extra } });
+  await refused(await start(otherCookie), 404, "unavailable");
+  await refused(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } }), 404, "unavailable");
+  await refused(await request("approval/reject", { cookie: otherCookie, key: null, body: { proposalId: id } }), 404, "unavailable");
+
+  const challenge = await ok(await start(cookie));
+  sql.prepare("UPDATE challenges SET nonce = ? WHERE id = ?").run(fixture.withVerification.challenge, challenge.id);
+  const finish = c => request("approval/finish", { cookie: c, key: null, body: { id: challenge.id, response: fixture.withVerification.response } });
+  await refused(await finish(otherCookie), 404, "unavailable");
+  await refused(await request("approval/reject", { cookie: otherCookie, key: null, body: { id: challenge.id, proposalId: id } }), 404, "unavailable");
+  await refused(await request("approval/reject", { cookie: otherCookie, key: null, body: { id: challenge.id } }), 409, "approval_unavailable");
+  await refused(await request("approval/reject", { body: { id: challenge.id } }), 409, "approval_unavailable");
+  assert.equal(sql.prepare("SELECT status FROM staging_proposals WHERE id = ?").get(id).status, "pending");
+
+  assert.deepEqual(await ok(await finish(cookie)), { approved: true });
+  assert.equal(typeof (await ok(await as(executor.key)("status", { id }))).token, "string");
+  // Only the target sees the decision in history.
+  assert.deepEqual(await ok(await request("/api/history", { method: "GET", cookie: otherCookie, key: null })), []);
+  await refused(await request("/api/history/" + id, { method: "GET", cookie: otherCookie, key: null }), 404, "not_found");
+  assert.deepEqual((await ok(await request("/api/history", { method: "GET", cookie, key: null }))).map(row => row.id), [id]);
+});
+
+test("targeted test proposal expires only through its approver and can be rejected by them", async t => {
+  const ctx = await targetedAccount(t);
+  const { target, subscribe, proposeTo, request, cookie, otherCookie, sql, as } = ctx;
+  subscribe.run(appleEndpoint, target);
+  const first = await ok(await proposeTo(target));
+  sql.prepare("UPDATE staging_proposals SET expires_at = 1 WHERE id = ?").run(first.id);
+  const status = () => sql.prepare("SELECT status FROM staging_proposals WHERE id = ?").get(first.id).status;
+  await refused(await request("proposal", { cookie: otherCookie, key: null, body: { id: first.id } }), 404, "unavailable");
+  await refused(await as(ctx.otherCompanion.key)("status", { id: first.id, observeOnly: true }), 404, "unavailable");
+  assert.equal(status(), "pending");
+  assert.equal((await ok(await request("proposal", { cookie, key: null, body: { id: first.id } }))).status, "expired");
+  assert.equal(status(), "expired");
+
+  const second = await ok(await proposeTo(target, { requirePresence: true }));
+  const reject = c => request("approval/reject", { cookie: c, key: null, body: { proposalId: second.id } });
+  await refused(await reject(otherCookie), 404, "unavailable");
+  assert.deepEqual(await ok(await reject(cookie)), { rejected: true });
+  assert.equal(sql.prepare("SELECT status FROM staging_proposals WHERE id = ?").get(second.id).status, "rejected");
+});
+
+for (const [name, endpoints, error, status] of [
+  ["no subscription", [], "no_push_destination", 409],
+  ["an FCM subscription", [fcmEndpoint.replace("other-profile", "owner")], "non_apple_push_destination", 409],
+  ["a Mozilla subscription", ["https://updates.push.services.mozilla.com/wpush/v2/owner"], "non_apple_push_destination", 409],
+  ["two Apple subscriptions", [appleEndpoint, appleEndpoint + "-2"], "ambiguous_push_destination", 409],
+  ["an Apple and an FCM subscription", [appleEndpoint, fcmEndpoint.replace("other-profile", "owner")], "ambiguous_push_destination", 409],
+]) {
+  test(`targeted test proposal fails closed for an approver with ${name}`, async t => {
+    const { target, subscribe, proposeTo, calls, background, queueCalls, proposals } = await targetedAccount(t);
+    for (const endpoint of endpoints) subscribe.run(endpoint, target);
+    await refused(await proposeTo(target), status, error);
+    assert.deepEqual(calls, [], "nothing is sent");
+    assert.equal(background.length, 0, "no fallback broadcast");
+    assert.deepEqual(queueCalls, []);
+    assert.equal(proposals(), 0, "no proposal is stored");
+  });
+}
+
+test("targeted test proposal refuses unknown, revoked and malformed approvers without sending", async t => {
+  const { sql, subscribe, proposeTo, calls, background, proposals } = await targetedAccount(t);
+  sql.exec("INSERT INTO staging_approvers (id, name, created_at, revoked_at) VALUES ('gone', 'Gone', 1, 2)");
+  subscribe.run(appleEndpoint, "gone");
+  await refused(await proposeTo("missing"), 404, "unknown_approver");
+  await refused(await proposeTo("gone"), 404, "unknown_approver");
+  for (const approverId of ["", 7, null, ["other"]]) await refused(await proposeTo(approverId), 400, "action_not_allowed");
+  assert.deepEqual(calls, []);
+  assert.equal(background.length, 0);
+  assert.equal(proposals(), 0);
+});
+
+test("targeted test path is unreachable without the staging flag and in production", async t => {
+  const { target, subscribe, proposeTo, calls, background, proposals, env } = await targetedAccount(t, { flag: null });
+  subscribe.run(appleEndpoint, target);
+  await refused(await proposeTo(target), 404, "not_found");
+  for (const value of ["true", "0", "yes"]) {
+    env.STAGING_TARGETED_TEST_PUSH = value;
+    await refused(await proposeTo(target), 404, "not_found");
+  }
+  env.STAGING_TARGETED_TEST_PUSH = "1";
+  const { targetedTestEnabled } = await import("../dist/worker/targeted.mjs");
+  assert.equal(targetedTestEnabled({ ...env }), true);
+  for (const host of ["https://pulse.gateweave.com", "https://gateweave.com", "not a url"]) {
+    assert.equal(targetedTestEnabled({ ...env, STAGING_ORIGIN: host }), false, host);
+  }
+  assert.equal(targetedTestEnabled({ ...env, STAGING_ENABLED: "false" }), false);
+  env.STAGING_ENABLED = "false";
+  await refused(await proposeTo(target), 404, "not_found");
+  assert.deepEqual(calls, []);
+  assert.equal(background.length, 0);
+  assert.equal(proposals(), 0);
+
+  // The production Worker has no agent API, and neither production entry can import the staging path.
+  const production = (await import("../dist/worker/index.js")).default.default;
+  const response = production.fetch(new Request("https://pulse.gateweave.com/api/agent/propose", { method: "POST",
+    body: JSON.stringify({ ...payment, approverId: target }) }));
+  assert.equal(response.status, 404);
+  for (const name of ["index.ts", "public.mts"]) {
+    const source = readFileSync(new URL("../worker/" + name, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /staging|targeted|push\.m/, name);
+  }
+});
+
+test("targeted test push is sent once: no retry on failure and nothing re-sends it later", async t => {
+  const ctx = await targetedAccount(t);
+  const { target, subscribe, proposeTo, calls, setReply, request, cookie, as, executor, env, background } = ctx;
+  subscribe.run(appleEndpoint, target);
+  setReply(() => new Response(null, { status: 500 }));
+  const failed = await ok(await proposeTo(target));
+  assert.equal(failed.pushStatus, 500);
+  assert.equal(calls.length, 1);
+  setReply(() => { throw Error("push service unavailable"); });
+  const thrown = await ok(await proposeTo(target));
+  assert.equal(thrown.pushStatus, null);
+  assert.equal(calls.length, 2);
+  // Reads, the cron and expiry never send again, and the subscription is left as it was.
+  for (const { id } of [failed, thrown]) {
+    await ok(await request("proposal", { cookie, key: null, body: { id } }));
+    await ok(await as(executor.key)("status", { id }));
+  }
+  await staging.scheduled({}, env);
+  ctx.sql.exec("UPDATE staging_proposals SET expires_at = 1");
+  await ok(await request("proposal", { cookie, key: null, body: { id: failed.id } }));
+  await staging.scheduled({}, env);
+  await Promise.all(background);
+  assert.equal(background.length, 0);
+  assert.deepEqual(calls.map(c => c.endpoint), [appleEndpoint, appleEndpoint]);
+  assert.equal(ctx.sql.prepare("SELECT count(*) AS n FROM staging_push_subscriptions WHERE endpoint = ?").get(appleEndpoint).n, 1);
+});
+
+test("normal proposals still broadcast to every active subscription when the targeted flag is on", async t => {
+  const { target, subscribe, calls, background, queueCalls, agent } = await targetedAccount(t);
+  subscribe.run(appleEndpoint, target);
+  const { id } = await ok(await agent("propose", payment));
+  await Promise.all(background);
+  assert.equal(background.length, 1);
+  assert.deepEqual(calls.map(c => c.endpoint).sort(), [appleEndpoint, fcmEndpoint].sort());
+  assert.deepEqual(queueCalls.map(([kind, item]) => [kind, item.id]), [["upsert", id]]);
+});
+
+test("MCP proposals cannot carry an approver target", async () => {
+  const source = readFileSync(new URL("../worker/staging-mcp.mts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /approverId/);
 });

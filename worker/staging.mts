@@ -23,6 +23,7 @@ import { isTopLevelPasskeyResponse, verifyApprovalPasskey } from "./passkeys.js"
 import { actionHash, canonicalJSON } from "../shared/action.mjs";
 import { Approver, entryFromRow, type QueueRow } from "./approver.mjs";
 import { publicKey, readPushKeys, sendApprovalPush, validEndpoint } from "./push.mjs";
+import { singleAppleDestination, targetedTestEnabled, type Destination } from "./targeted.mjs";
 
 export { ApprovalLive, Approver };
 
@@ -41,6 +42,8 @@ interface Env extends ClipEnv {
   STAGING_ACCESS_KEY?: string;
   STAGING_SIGNING_JWK: string;
   STAGING_VAPID_PRIVATE_JWK?: string;
+  // Staging only, set on a temporary deployment for one targeted test push.
+  STAGING_TARGETED_TEST_PUSH?: string;
 }
 
 const userID = new TextEncoder().encode("pulsegate-staging-tester");
@@ -59,9 +62,10 @@ interface Proposal {
   require_presence: number;
   id: string; tool: string; args_json: string; action_hash: string; summary: string;
   status: string; expires_at: number; reason: string | null; agentName: string | null; agentId: string | null; receiptExpiresAt?: number;
+  targetApproverId: string | null;
 }
 
-const proposalColumns = `require_presence, reject_reason, reject_note, id, tool, args_json, action_hash, summary, expires_at, reason, agent_id AS agentId,
+const proposalColumns = `require_presence, reject_reason, reject_note, id, tool, args_json, action_hash, summary, expires_at, reason, agent_id AS agentId, target_approver_id AS targetApproverId,
   (SELECT a.name FROM staging_agents a WHERE a.id = staging_proposals.agent_id) AS agentName`;
 
 function rejection(p: Proposal) {
@@ -384,15 +388,17 @@ async function readBody(request: Request): Promise<Record<string, unknown> | Res
 async function publish(env: Env, status: LiveState["status"], id: string, byChallenge = false) {
   try {
     const column = byChallenge ? "challenge_id" : "id";
-    const row = await env.DB.prepare(`SELECT id, tool, args_json, summary, require_presence AS requirePresence, expires_at AS expiresAt FROM staging_proposals WHERE ${column} = ?`)
-      .bind(id).first<QueueRow>();
+    const row = await env.DB.prepare(`SELECT id, tool, args_json, summary, require_presence AS requirePresence, expires_at AS expiresAt,
+      target_approver_id AS targetApproverId FROM staging_proposals WHERE ${column} = ?`)
+      .bind(id).first<QueueRow & { targetApproverId: string | null }>();
     if (!row) return;
     const results = await Promise.allSettled([
       getAgentByName(env.ApprovalLive, row.id).then(async live => {
         await live.publish({ status, summary: row.summary, expiresAt: row.expiresAt, updatedAt: Date.now() });
         if (status === "pending") await live.expireAt(row.expiresAt);
       }),
-      getAgentByName(env.Approver, "staging").then(queue => {
+      // A targeted test proposal never enters the shared queue.
+      row.targetApproverId ? undefined : getAgentByName(env.Approver, "staging").then(queue => {
         const entry = status === "pending" && entryFromRow(row);
         return entry ? queue.upsert(entry) : queue.remove(row.id);
       }),
@@ -418,7 +424,10 @@ async function routeLive(request: Request, env: Env, url: URL, prefix: string) {
       const agent = url.origin === env.STAGING_ORIGIN && await agentFrom(request, env);
       if (!agent) return json({ error: "unauthorized" }, 401);
       if (queue && !agent.isApprover) return missing();
-      if (proposal && !await lookup(env.DB, route.name, agent.isApprover ? undefined : agent.id)) return missingProposal();
+      if (proposal) {
+        const p = await lookup(env.DB, route.name, agent.isApprover ? undefined : agent.id);
+        if (!p || !await agentMaySee(env.DB, agent, p)) return missingProposal();
+      }
       forwarded.headers.set(socketAgentHeader, agent.id);
       forwarded.headers.delete("authorization");
       return forwarded;
@@ -439,6 +448,42 @@ async function notifySubscribers(db: Env["DB"], secret: string, proposalId: stri
       await db.prepare("DELETE FROM staging_push_subscriptions WHERE endpoint = ?").bind(endpoint).run();
     }
   }));
+}
+
+// Approver-role agents may observe any shared proposal, but a targeted one only
+// when they created it or are a companion linked to its approver.
+async function agentMaySee(db: Env["DB"], agent: AgentIdentity, p: Proposal) {
+  if (!p.targetApproverId || (p.agentId ?? "legacy") === agent.id) return true;
+  return !!await db.prepare("SELECT 1 FROM staging_companions WHERE agent_id = ? AND approver_id = ?")
+    .bind(agent.id, p.targetApproverId).first();
+}
+
+// A targeted proposal belongs to one approver's session. Everyone else gets 404.
+function hiddenFrom(p: Proposal, session: Session | null) {
+  return !!p.targetApproverId && p.targetApproverId !== session?.id;
+}
+
+async function proposeTargeted(env: Env, db: Env["DB"], approverId: string, insert: (target: string) => Promise<boolean>, id: string) {
+  if (!env.STAGING_VAPID_PRIVATE_JWK) return json({ error: "push_unavailable" }, 503);
+  const jwk = JSON.parse(env.STAGING_VAPID_PRIVATE_JWK);
+  const approver = await db.prepare("SELECT id FROM staging_approvers WHERE id = ? AND revoked_at IS NULL")
+    .bind(approverId).first<{ id: string }>();
+  if (!approver) return json({ error: "unknown_approver" }, 404);
+  const { results } = await db.prepare(`SELECT endpoint, keys_json FROM staging_push_subscriptions
+    WHERE approver_id = ? ORDER BY endpoint`).bind(approver.id).all<Destination>();
+  const check = singleAppleDestination(results);
+  if (!check.ok) return json({ error: check.error }, 409);
+  if (!await insert(approver.id)) return json({ error: "too_many_pending" }, 409);
+  // One attempt to the one checked endpoint. No retry, queue or cron sends this again.
+  const { endpoint, keys_json } = check.destination;
+  let status: number | null = null;
+  try {
+    status = (await sendApprovalPush(endpoint, jwk, id, keys_json ? JSON.parse(keys_json) : undefined)).status;
+  } catch {
+    console.count("staging targeted push failure");
+  }
+  await publish(env, "pending", id);
+  return { pushStatus: status };
 }
 
 function lookup(db: Env["DB"], id: unknown, owner?: string) {
@@ -666,6 +711,7 @@ async function history(db: Env["DB"], session: Session, url: URL) {
       CASE WHEN status = 'pending' THEN 'expired' ELSE status END AS status,
       coalesce(decided_at, CASE WHEN status IN ('expired','pending') THEN expires_at ELSE created_at END) AS decidedAt
     FROM staging_proposals WHERE (status <> 'pending' OR expires_at <= ?)
+      AND (target_approver_id IS NULL OR target_approver_id = ?)
       AND ${id ? "id = ?" : "(decidedAt, id) < (?, ?)"}
     ORDER BY decidedAt DESC, id DESC LIMIT 31)
     SELECT p.*, r.approver_id AS owner, a.name AS approver,
@@ -676,7 +722,7 @@ async function history(db: Env["DB"], session: Session, url: URL) {
     LEFT JOIN staging_approvers a ON a.id=r.approver_id
     LEFT JOIN staging_policy_rules s ON s.id=substr(p.decided_by,8) AND s.action=p.tool
     ORDER BY p.decidedAt DESC,p.id DESC`)
-    .bind(Date.now(), ...(id ? [id] : [before, tie ?? ""]))
+    .bind(Date.now(), session.id, ...(id ? [id] : [before, tie ?? ""]))
     .all<Decision>();
   if (id && !results.length) return json({ error: "not_found" }, 404);
   const rows = results.slice(0, 30).map((p) => {
@@ -807,6 +853,10 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       if (!view || typeof tool !== "string") return refuse(detail ?? "unknown action");
       if (body.requireHuman !== undefined && typeof body.requireHuman !== "boolean") return refuse("requireHuman must be a boolean");
       if (body.requirePresence !== undefined && typeof body.requirePresence !== "boolean") return refuse("requirePresence must be a boolean");
+      // Staging-only targeted test path: off unless the deployment sets the flag, never over MCP.
+      const targeted = body.approverId !== undefined;
+      if (targeted && (mcp || !targetedTestEnabled(env))) return json({ error: "not_found" }, 404);
+      if (targeted && (typeof body.approverId !== "string" || !field(body.approverId))) return refuse("approverId must be an approver ID");
       const requirePresence = needsLiveCheck(tool, args, view.risk, body.requirePresence === true);
       const reason = typeof body.reason === "string" ? body.reason.trim() : null;
       if (body.reason !== undefined &&
@@ -818,18 +868,23 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       const { summary, title, risk } = view;
       const now = Date.now();
       const fields = { ...(requirePresence && { requirePresence }), id, digest, summary, title, risk, approvalUrl: approvalUrl(id), expiresAt: now + 300_000 };
-      if (!requirePresence && !body.requireHuman && autoApprovable(tool, args)) {
+      if (!targeted && !requirePresence && !body.requireHuman && autoApprovable(tool, args)) {
         const rule = await applyPolicy(env, agent.id, tool, args, reason, fields, now);
         if (rule) return json({ ...fields, status: "approved", autoApproved: true, rule });
       }
-      const result = await db.prepare(`INSERT INTO staging_proposals
-        (id, tool, args_json, action_hash, summary, status, created_at, expires_at, agent_id, reason, require_presence)
-        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ? WHERE
+      const insert = async (target: string | null) => changed(await db.prepare(`INSERT INTO staging_proposals
+        (id, tool, args_json, action_hash, summary, status, created_at, expires_at, agent_id, reason, require_presence, target_approver_id)
+        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ? WHERE
         (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 50
         AND (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
           AND coalesce(agent_id, 'legacy') = ?) < 10`)
-        .bind(id, tool, canonicalJSON(args), digest, summary, now, now + 300_000, agent.id, reason, Number(requirePresence), now, now, agent.id).run();
-      if (!changed(result)) return json({ error: "too_many_pending" }, 409);
+        .bind(id, tool, canonicalJSON(args), digest, summary, now, now + 300_000, agent.id, reason, Number(requirePresence), target,
+          now, now, agent.id).run());
+      if (targeted) {
+        const sent = await proposeTargeted(env, db, body.approverId as string, insert, id);
+        return sent instanceof Response ? sent : json({ ...fields, targeted: true, ...sent });
+      }
+      if (!await insert(null)) return json({ error: "too_many_pending" }, 409);
       if (env.STAGING_VAPID_PRIVATE_JWK) {
         ctx.waitUntil(notifySubscribers(db, env.STAGING_VAPID_PRIVATE_JWK, id).catch(() => console.count("staging push failure")));
       }
@@ -841,7 +896,9 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       const { results } = await db.prepare(`SELECT ${proposalColumns}
         FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
         AND (? = 1 OR coalesce(agent_id, 'legacy') = ?)
-        ORDER BY created_at DESC, rowid DESC LIMIT 50`).bind(Date.now(), Number(agent.isApprover), agent.id).all<Proposal>();
+        AND (target_approver_id IS NULL OR coalesce(agent_id, 'legacy') = ?
+          OR target_approver_id IN (SELECT approver_id FROM staging_companions WHERE agent_id = ?))
+        ORDER BY created_at DESC, rowid DESC LIMIT 50`).bind(Date.now(), Number(agent.isApprover), agent.id, agent.id, agent.id).all<Proposal>();
       return json(results.flatMap(p => {
         const view = presentation(p);
         return view ? [{ id: p.id, tool: p.tool, args: JSON.parse(p.args_json),
@@ -852,7 +909,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
     case "redeem": {
       const observeOnly = route === "status" && body.observeOnly === true;
       const p = await lookup(db, body.id, agent.isApprover && observeOnly ? undefined : agent.id);
-      if (!p) return missingProposal();
+      if (!p || !await agentMaySee(db, agent, p)) return missingProposal();
       if (route === "status") {
         await expireProposal(env, p);
         if (p.status === "approved" && !observeOnly) {
@@ -1038,6 +1095,7 @@ const handler = {
         case "/api/proposal": {
           const p = await lookup(db, body.id);
           if (!p) return unavailable();
+          if (hiddenFrom(p, session)) return missingProposal();
           await expireProposal(env, p);
           const view = presentation(p);
           if (!view) return unavailable();
@@ -1050,7 +1108,8 @@ const handler = {
         case "/api/pending": {
           if (!session) return json({ error: "unauthorized" }, 401);
           const { results } = await db.prepare(`SELECT ${proposalColumns} FROM staging_proposals
-            WHERE status = 'pending' AND expires_at > ? ORDER BY created_at DESC, rowid DESC LIMIT 20`).bind(Date.now()).all<Proposal>();
+            WHERE status = 'pending' AND expires_at > ? AND (target_approver_id IS NULL OR target_approver_id = ?)
+            ORDER BY created_at DESC, rowid DESC LIMIT 20`).bind(Date.now(), session.id).all<Proposal>();
           return json(results.flatMap(p => {
             const view = presentation(p);
             return view ? [{ id: p.id, title: view.title, summary: p.summary, risk: view.risk, agentName: p.agentName, agentId: p.agentId, expiresAt: p.expires_at }] : [];
@@ -1058,7 +1117,8 @@ const handler = {
         }
         case "/api/pending/latest": {
           const row = await db.prepare(`SELECT id FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
-            ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(Date.now()).first<{ id: string }>();
+            AND (target_approver_id IS NULL OR target_approver_id = ?)
+            ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(Date.now(), session?.id ?? null).first<{ id: string }>();
           return json({ id: row?.id ?? null });
         }
         case "/api/enroll/start": {
@@ -1163,6 +1223,10 @@ const handler = {
           return sessionResponse({ signedIn: false }, "");
         }
         case "/api/approval/start": {
+          if (body.proposalId !== undefined) {
+            const target = await lookup(db, body.proposalId);
+            if (target && hiddenFrom(target, session)) return missingProposal();
+          }
           const credential = await db.prepare(`SELECT p.id FROM approval_passkeys p LEFT JOIN staging_approvers a ON a.id = p.approver_id
             WHERE p.id = ? AND p.revoked_at IS NULL AND a.revoked_at IS NULL
             AND (p.approver_id = ? OR (? IS NULL AND p.user_handle = ?))`)
@@ -1226,6 +1290,9 @@ const handler = {
         }
         case "/api/approval/finish": {
           const id = field(body.id);
+          const scoped = await db.prepare("SELECT target_approver_id AS targetApproverId FROM staging_proposals WHERE challenge_id = ?")
+            .bind(id).first<{ targetApproverId: string | null }>();
+          if (scoped?.targetApproverId && scoped.targetApproverId !== session?.id) return missingProposal();
           const snapshot = await db.prepare(`SELECT c.nonce, c.expires_at AS deadline, c.presence_id, s.require_presence, c.action_hash AS actionHash, s.id AS proposalId, p.id, p.user_handle AS userHandle, p.public_key AS publicKey, p.counter
               FROM challenges c JOIN approval_passkeys p ON p.id = c.approval_credential_id
               LEFT JOIN staging_proposals s ON s.challenge_id = c.id
@@ -1265,11 +1332,16 @@ const handler = {
           const cleanNote = note?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim() || null;
           if (cleanNote && cleanNote.length > 200) return json({ error: "invalid_note" }, 400);
           const decision = [session?.id ?? "rejected", reason ?? null, cleanNote, Date.now()];
+          if (body.proposalId !== undefined) {
+            const target = await lookup(db, body.proposalId);
+            if (target && hiddenFrom(target, session)) return missingProposal();
+          }
           if (session && body.proposalId) {
             const rejected = await db.prepare(`UPDATE staging_proposals SET status = 'rejected', decided_by = ?, reject_reason = ?, reject_note = ?, decided_at = ?
               WHERE id = ? AND require_presence = 1 AND status = 'pending' AND expires_at > ?
+                AND (target_approver_id IS NULL OR target_approver_id = ?)
                 AND NOT EXISTS (SELECT 1 FROM approval_receipts WHERE challenge_id = staging_proposals.challenge_id)
-              RETURNING id`).bind(...decision, field(body.proposalId), Date.now()).first<{ id: string }>();
+              RETURNING id`).bind(...decision, field(body.proposalId), Date.now(), session.id).first<{ id: string }>();
             if (rejected) {
               await publish(env, "rejected", rejected.id);
               return json({ rejected: true });
@@ -1281,10 +1353,11 @@ const handler = {
               AND (? IS NULL OR EXISTS (SELECT 1 FROM staging_proposals p
                 WHERE p.id = ? AND p.challenge_id = challenges.id AND p.require_presence = 0))
               AND NOT EXISTS (SELECT 1 FROM staging_proposals p WHERE p.challenge_id = challenges.id
-                AND (p.action_hash <> challenges.action_hash OR p.status <> 'pending'))
+                AND (p.action_hash <> challenges.action_hash OR p.status <> 'pending'
+                  OR (p.target_approver_id IS NOT NULL AND p.target_approver_id IS NOT ?)))
             RETURNING id`)
             .bind(field(body.id), audience, Date.now(), body.proposalId ? field(body.proposalId) : null,
-              field(body.proposalId)).first<{ id: string }>();
+              field(body.proposalId), session?.id ?? null).first<{ id: string }>();
           if (rejected) {
             await db.prepare(`UPDATE staging_proposals SET decided_by = ?, reject_reason = ?, reject_note = ?, decided_at = ?
               WHERE challenge_id = ? AND status = 'rejected'`).bind(...decision, rejected.id).run();

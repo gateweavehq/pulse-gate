@@ -19,7 +19,7 @@ export class Approver extends StagingSocketAgent<Queue> {
   async onStart() {
     const now = Date.now();
     const { results } = await this.env.DB.prepare(`SELECT id, tool, args_json, summary, require_presence AS requirePresence, expires_at AS expiresAt
-      FROM staging_proposals WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at LIMIT 50`)
+      FROM staging_proposals WHERE status = 'pending' AND expires_at > ? AND target_approver_id IS NULL ORDER BY expires_at LIMIT 50`)
       .bind(now).all<QueueRow>();
     await this.update(results.flatMap(row => entryFromRow(row) ?? []), now);
   }
