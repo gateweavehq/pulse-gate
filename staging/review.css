@@ -366,6 +366,30 @@
 .approve-app #live-dialog .camera-actions { display: grid; gap: 8px; margin-top: 14px; }
 .approve-app #live-dialog .camera-actions button { margin: 0; min-height: 52px; }
 .approve-app #live-dialog :is(#live-start,#live-record) { color: var(--on-accent); background: var(--accent); border: 0; }
+@media (max-width: 959px), (max-height: 520px) {
+  /* Keep the way out in reach while reading. Start stays after the disclosures. */
+  .approve-app #live-dialog:has(#live-copy:not([hidden])) {
+    max-width: calc(100vw - 2 * max(env(safe-area-inset-left), env(safe-area-inset-right)));
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
+    padding-bottom: 0;
+    scroll-padding-block-end: calc(72px + env(safe-area-inset-bottom));
+  }
+  .approve-app #live-dialog:has(#live-copy:not([hidden])) .camera-actions { display: contents; }
+  .approve-app #live-dialog:has(#live-copy:not([hidden])) #live-start { margin-block: 14px; }
+  .approve-app #live-dialog:has(#live-copy:not([hidden])) #live-dismiss {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    width: calc(100% + 2 * var(--sheet-padding));
+    margin-inline: calc(-1 * var(--sheet-padding));
+    padding-block: 16px calc(16px + env(safe-area-inset-bottom));
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    background: var(--surface);
+    outline-offset: -4px;
+  }
+}
 .approve-app .camera-cue { display: none; }
 .approve-app #live-dialog[open]:has(#live-frame:not([hidden])) {
   --night: #101b19;
@@ -410,10 +434,18 @@
 .approve-app .camera-cue #live-arrow svg { width: 96px; height: 44px; stroke: currentColor; fill: none; stroke-width: 7; }
 .approve-app .camera-cue #live-arrow.active { color: var(--guide); }
 .approve-app .camera-cue #live-arrow.active svg { stroke-width: 10; }
+.approve-app .camera-cue:has(#live-hold:not([hidden]))::before {
+  content: "";
+  position: absolute;
+  inset: auto 16% 2px;
+  height: 5px;
+  background: #38554d;
+  border-radius: 6px;
+}
 .approve-app .camera-cue #live-hold {
   inset: auto 16% 2px;
-  background: var(--guide);
   height: 5px;
+  background: var(--guide);
   border: 0;
 }
 .approve-app #live-dialog:has(#live-frame:not([hidden])) #live-status {
@@ -467,6 +499,7 @@
   color: white;
 }
 .approve-app #live-fit svg { width: 25px; height: 25px; }
+.approve-app #live-dialog #live-fit[aria-pressed="true"] { color: var(--night); background: var(--guide); }
 .approve-app #live-fit[aria-pressed="false"] .fill-screen,
 .approve-app #live-fit[aria-pressed="true"] .fit-all { display: none; }
 .approve-app #live-frame:has(#live-preview.ready)::after {
@@ -500,6 +533,13 @@
   }
   .approve-app #live-dialog #live-frame { grid-row: 1 / 4; grid-column: 1; }
   .approve-app #live-dialog:has(#live-frame:not([hidden])) .camera-actions { margin-top: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* The parent flips for right turns. Only the active cue moves, once, in the requested direction. */
+  .approve-app .camera-cue #live-arrow.active svg { animation: pg-turn-cue .3s ease-out; }
+  .approve-app .camera-cue .camera-lens { animation: pg-centre .2s ease-out; }
+  @keyframes pg-turn-cue { from { transform: translateX(14px); } }
+  @keyframes pg-centre { from { opacity: .65; transform: scale(.8); } }
 }
 @media (prefers-reduced-motion: reduce) {
   .approve-app .camera-cue #live-hold { animation-timing-function: steps(4, end); }
