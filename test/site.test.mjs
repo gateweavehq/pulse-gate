@@ -341,6 +341,18 @@ test("built approval page fits safe areas and keeps decision buttons within reac
   }
 });
 
+test("camera consent keeps the exit reachable and leaves Start after the disclosure", () => {
+  const html = read("index.html", staging);
+  const css = read("styles.css", staging);
+  const consent = ".approve-app #live-dialog:has(#live-copy:not([hidden]))";
+  assert.match(html, /id="live-copy".*?id="live-privacy".*?id="live-start".*?id="live-dismiss"/s);
+  const rule = selector => css.split(consent + selector + " {")[1]?.split("}")[0] ?? "";
+  assert.match(rule(""), /scroll-padding-block-end:.*safe-area-inset-bottom/);
+  assert.match(rule(" .camera-actions"), /display: contents/);
+  assert.match(rule(" #live-dismiss"), /position: sticky;[^}]*bottom: 0;[^}]*safe-area-inset-bottom/);
+  assert.doesNotMatch(rule(" #live-start"), /position:\s*(fixed|sticky)/);
+});
+
 test("staging sets light and dark theme colors and uses two columns on desktop", () => {
   const html = read("index.html", staging);
   assert.match(html, /name="theme-color" content="#f7f5f1" media="\(prefers-color-scheme: light\)"/);
