@@ -342,57 +342,164 @@ test("a fragment change disables every action before the reload", () => {
   assert.notEqual(context.document.documentElement.hidden, true);
 });
 
-test("a registered tester can turn approval alerts on and off", async () => {
+test("alerts subscribe only with a session: the access key path neither restores nor turns them on", async () => {
   const nodes = new Map();
   function node(id) {
-    if (!nodes.has(id)) nodes.set(id, { focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, fn) { this[type] = fn; } });
+    if (!nodes.has(id)) nodes.set(id, { ...domElement(), focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(type, fn) { this[type] = fn; } });
     return nodes.get(id);
   }
   node("access-key").value = "tester";
   const calls = [];
   const endpoint = "https://web.push.apple.com/example";
-  const subscription = { endpoint, keys: { private: true }, async unsubscribe() { calls.push("unsubscribe locally"); return true; } };
-  const Notification = { permission: "default", async requestPermission() { calls.push("permission"); this.permission = "granted"; return this.permission; } };
+  const keys = { p256dh: "public-fixture", auth: "fixture" };
+  const existing = { endpoint, toJSON: () => ({ keys }), async unsubscribe() { calls.push("unsubscribe locally"); return true; } };
+  const Notification = { permission: "granted", async requestPermission() { calls.push("permission"); return this.permission; } };
   const pushManager = {
-    async getSubscription() { return null; },
-    async subscribe(options) {
-      calls.push("subscribe locally");
-      assert.equal(options.userVisibleOnly, true);
-      assert.deepEqual([...options.applicationServerKey], [251, 255]);
-      return subscription;
-    },
+    async getSubscription() { calls.push("read subscription"); return existing; },
+    async subscribe() { calls.push("subscribe locally"); return existing; },
   };
+  let signedIn = false;
   const context = {
-    document: { getElementById: node, documentElement: { hasAttribute: () => false } },
+    document: { createElement: domElement, getElementById: node, documentElement: { hasAttribute: () => false } },
     location: { hash: "" }, window: { addEventListener() {}, PushManager: {}, Notification },
-    localStorage: { getItem: () => "registered" }, Notification, atob, setInterval() {},
-    navigator: { serviceWorker: { ready: Promise.resolve({ pushManager }) } },
+    localStorage: { getItem: () => "registered", setItem() {} }, Notification, atob, setInterval() {},
+    PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+    navigator: {
+      credentials: { get: async () => ({ toJSON: () => ({}) }) },
+      serviceWorker: { ready: Promise.resolve({ pushManager }), getRegistration: async () => ({ active: {}, pushManager }) },
+    },
     async fetch(path, init) {
       const route = path.replace("/api/", "");
-      if (route === "session") return Response.json({ signedIn: false, keyPathEnabled: true });
+      if (route === "session") return Response.json({ signedIn, keyPathEnabled: true });
       calls.push(route);
       if (route === "approval/start") return Response.json({ summary: "Fixed simulation" });
       if (route === "push/key") return Response.json({ publicKey: "-_8" });
-      assert.equal(init.method, "POST");
-      assert.equal(init.headers.authorization, "Bearer tester");
-      assert.deepEqual(JSON.parse(init.body), { endpoint });
-      return Response.json({ ok: true });
+      if (route === "session/start") return Response.json({ id: "signin", options: {} });
+      if (route === "session/finish") { signedIn = true; return Response.json({ credentialId: "registered" }); }
+      if (route === "pending") return Response.json([]);
+      if (route === "push/subscribe") {
+        // The server answers 401 here without a session.
+        assert.equal(signedIn, true, "push/subscribe without a session");
+        assert.equal(init.headers.authorization, undefined);
+        assert.deepEqual(JSON.parse(init.body), { endpoint, keys });
+        return Response.json({ ok: true });
+      }
+      assert.fail("unexpected " + route);
     },
   };
   runPage(context);
   const event = { preventDefault() {} };
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(node("alerts").hidden, true);
-  assert.equal(node("access").hidden, false);
   await node("access").submit(event);
-  assert.equal(node("alerts").hidden, false);
-  assert.equal(node("alert-switch")["aria-checked"], "false");
+  assert.deepEqual(calls, ["approval/start"]);
   await node("alert-switch").click(event);
+  assert.equal(node("alert-switch")["aria-checked"], "false");
+  assert.equal(node("status").textContent, "Sign in to turn on alerts.");
+  assert.deepEqual(calls, ["approval/start"]);
+
+  // Signing in restores the device's existing subscription under the session.
+  await node("signin").click(event);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["approval/start", "session/start", "session/finish", "pending", "read subscription", "push/subscribe"]);
   assert.equal(node("alert-switch")["aria-checked"], "true");
-  await node("alert-switch").click(event);
-  assert.equal(node("alert-switch")["aria-checked"], "false");
-  assert.deepEqual(calls, ["approval/start", "permission", "push/key", "subscribe locally", "push/subscribe",
-    "push/unsubscribe", "unsubscribe locally"]);
+});
+
+function ownedPage({ signedIn = true, keyPath = false, missing = [] } = {}) {
+  const id = "request_owner_scope";
+  const nodes = new Map(), routes = [];
+  let session = signedIn, gone = false;
+  const node = key => {
+    if (!nodes.has(key)) nodes.set(key, { ...domElement(), focus() {}, removeAttribute(name) { delete this[name]; }, addEventListener(event, callback) { this[event] = callback; } });
+    return nodes.get(key);
+  };
+  const context = {
+    window: { addEventListener() {} },
+    setInterval: () => 1, clearInterval() {},
+    location: { pathname: "/", hash: "#approve=" + id },
+    document: { createElement: domElement, getElementById: node, documentElement: { hasAttribute: () => false } },
+    localStorage: { getItem: () => "registered", setItem() {} }, PublicKeyCredential: { parseRequestOptionsFromJSON: x => x },
+    navigator: { credentials: { get: async () => ({ toJSON: () => ({}) }) } },
+    async fetch(path) {
+      const route = path.replace("/api/", "");
+      if (route === "session") return Response.json({ signedIn: session, keyPathEnabled: keyPath });
+      routes.push(route);
+      if (route === "session/start") return Response.json({ id: "signin", options: {} });
+      if (route === "session/finish") { session = true; return Response.json({ credentialId: "registered" }); }
+      if (route === "pending" || route === "policy") return Response.json([]);
+      // An unknown id, another approver's request and a read without a session all get this one answer.
+      if (missing.includes(route)) gone = true;
+      if ((route === "proposal" && (gone || !session)) || missing.includes(route)) {
+        return Response.json({ error: "unavailable" }, { status: 404 });
+      }
+      if (route === "proposal") return Response.json({ ...reviewFields, status: "pending", tool: "payments.send",
+        summary: "Send €12.34 to vendor (test only)", args: { amountMinor: 1234, recipient: "vendor@gateweave.com", currency: "EUR" },
+        expiresAt: Date.now() + 60000 });
+      if (route === "approval/start") return Response.json({ id: "challenge", options: {} });
+      assert.fail("unexpected " + route);
+    },
+  };
+  runPage(context);
+  return { id, node, routes, context, settle: () => new Promise(resolve => setImmediate(resolve)) };
+}
+
+test("a 404 unavailable read of a request is shown as no longer available", async () => {
+  const page = ownedPage({ missing: ["proposal"] });
+  await page.settle();
+  assert.deepEqual(page.routes, ["pending", "proposal"]);
+  assert.equal(page.node("status").textContent, "This request is no longer available. Check History.");
+  assert.equal(page.node("review").hidden, true);
+  assert.equal(page.node("account").hidden, true);
+});
+
+for (const [route, decision] of [["approval/start", "approve"], ["approval/finish", "approve"], ["approval/reject", "reject"]]) {
+  test(`a 404 unavailable from ${route} closes the request like approval_unavailable`, async () => {
+    const page = ownedPage({ missing: [route] });
+    const event = { preventDefault() {} };
+    await page.settle();
+    assert.equal(page.node("review").hidden, false);
+    await page.node(decision).click(event);
+    if (decision === "reject") {
+      page.node("reject-reasons").children[0].children[0].checked = true;
+      await page.node("reject-form").submit(event);
+    }
+    await page.settle();
+    assert.equal(page.routes.at(-1), "proposal", "reconciles against the server");
+    assert.equal(page.node("review").hidden, true);
+    assert.equal(page.node("status").textContent, "We couldn’t confirm the decision. Check History before trying again.");
+    assert.equal(page.node("outcome").textContent, undefined);
+  });
+}
+
+test("a request opened from a push while signed out asks for sign-in, then reloads the card", async () => {
+  const page = ownedPage({ signedIn: false });
+  await page.settle();
+  assert.deepEqual(page.routes, []);
+  assert.equal(page.node("status").textContent, "Sign in to review this request.");
+  assert.equal(page.node("account").hidden, false);
+  assert.notEqual(page.node("review").hidden, false);
+  await page.node("signin").click({ preventDefault() {} });
+  await page.settle();
+  assert.deepEqual(page.routes.slice(0, 3), ["session/start", "session/finish", "pending"]);
+  assert.ok(page.routes.includes("proposal"));
+  assert.equal(page.context.location.hash, "#approve=" + page.id);
+  assert.equal(page.node("review").hidden, false);
+  assert.match(page.node("summary").textContent, /€12.34/);
+});
+
+test("the access key path gets a 404 for a request and is asked to sign in, then sees the card", async () => {
+  const page = ownedPage({ signedIn: false, keyPath: true });
+  await page.settle();
+  page.node("access-key").value = "fixture";
+  await page.node("access").submit({ preventDefault() {} });
+  assert.deepEqual(page.routes, ["proposal"]);
+  assert.equal(page.node("status").textContent, "Sign in to review this request.");
+  assert.equal(page.node("review").hidden, true);
+  assert.equal(page.node("account").hidden, false);
+  await page.node("signin").click({ preventDefault() {} });
+  await page.settle();
+  assert.equal(page.routes.at(-1), "proposal");
+  assert.equal(page.node("review").hidden, false);
+  assert.match(page.node("summary").textContent, /€12.34/);
 });
 
 test("signed-out sign-in is visible outside Details and offers invite entry", async () => {
