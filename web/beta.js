@@ -1,5 +1,6 @@
 const params = new URLSearchParams(location.search);
-const source = params.get("src") || "direct";
+// Links use ?src=. ?source= is accepted too, because some shared links used it.
+const source = params.get("src") || params.get("source") || "direct";
 const src = ["daily", "devto", "reel", "linkedin", "github", "direct"].includes(source) ? source : "other";
 const form = document.querySelector("form");
 const email = form.elements.email;
@@ -9,6 +10,12 @@ const emailHint = document.querySelector("#email-hint");
 const verification = document.querySelector("#verification");
 const counter = document.querySelector("#seats");
 const notice = document.querySelector("#notice");
+
+// A place number from the server or the confirmation redirect: a positive whole number, or nothing.
+function placeNumber(value) {
+  const text = String(value ?? "");
+  return /^[1-9][0-9]{0,5}$/.test(text) ? text : "";
+}
 
 function showNotice(title, message) {
   notice.querySelector("h2").textContent = title;
@@ -20,9 +27,11 @@ function showNotice(title, message) {
 if (params.has("confirmed")) {
   if (params.get("confirmed") === "1") {
     document.querySelector("#signup").hidden = true;
-    showNotice("Email confirmed", params.get("seat") === "0"
+    const place = placeNumber(params.get("place"));
+    showNotice("Email confirmed", (place ? `Your place is ${place}. ` : "") + (params.get("seat") === "0"
       ? "You're on the reserve list."
-      : "You're on the list for a founding seat.");
+      : "You're on the list for a founding seat."));
+    document.querySelector("#demo").hidden = false;
   } else {
     showNotice("This confirmation link is not valid or has expired.", "Sign up again to get a new one.");
   }
@@ -69,6 +78,7 @@ function renderChallenge(sitekey) {
       widget = turnstile.render(container, {
         sitekey,
         action: "beta-signup",
+        language: "en",
         size: container.clientWidth < 300 ? "compact" : "normal",
         callback(token) {
           if (token) checkStatus("", token);
@@ -152,6 +162,10 @@ form.addEventListener("submit", async event => {
       document.querySelector("#signup").hidden = true;
       notice.hidden = true;
       const thanks = document.querySelector("#thanks");
+      const place = placeNumber(result.place);
+      thanks.querySelector("#place").textContent = place
+        ? `Your place is ${place}${result.seat === false ? ", on the reserve list" : ""}. Confirm within 48 hours to keep it.`
+        : "Confirm within 48 hours to keep your place.";
       thanks.hidden = false;
       thanks.querySelector("h2").focus();
     } else {

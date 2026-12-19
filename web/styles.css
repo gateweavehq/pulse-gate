@@ -1558,6 +1558,13 @@ details p { margin: 0 0 14px; }
 .beta :is(#email-hint, #verification):not(:empty) { margin-top: 8px; color: var(--muted); font-size: .95rem; }
 .beta #email[aria-invalid=true] { border-color: var(--warning); }
 .beta #email[aria-invalid=true] + #email-hint { color: var(--warning); font-weight: 650; }
+/* Milo opens the page, kept small on phones so the email field stays in the first screen. */
+.beta .hero .milo { display: block; width: clamp(84px, 22vw, 168px); height: auto; margin-bottom: 12px; fill: none; stroke: #101e17; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+.beta .mast .by { display: inline-flex; align-items: center; gap: 6px; font: 500 14px/1.2 var(--body-font), sans-serif; color: var(--muted); }
+.beta .mast .by b { color: var(--ink); font-weight: 650; }
+.by img { flex: none; border-radius: 5px; }
+.beta #place, .beta .demo { margin-top: 12px; }
+.beta .demo { color: var(--muted); font-size: .95rem; }
 .beta .request { min-width: 0; }
 .beta .primary:disabled { background: var(--muted); color: var(--paper); }
 @media (max-width: 340px) {

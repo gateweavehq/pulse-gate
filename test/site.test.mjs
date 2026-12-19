@@ -12,7 +12,7 @@ const read = (file, output = site) => readFileSync(new URL(file, output), "utf8"
 execFileSync(process.execPath, ["scripts/build-site.cjs"], { cwd: new URL("../", import.meta.url) });
 
 for (const [host, output, required] of [
-  ["marketing", site, ["example.js", "logo-wordmark.svg", "logo-lockup.svg", "favicon.svg", "fonts/inter-LICENSE.txt", "fonts/plus-jakarta-sans-LICENSE.txt"]],
+  ["marketing", site, ["example.js", "logo-wordmark.svg", "logo-lockup.svg", "gateweave-mark.svg", "favicon.svg", "fonts/inter-LICENSE.txt", "fonts/plus-jakarta-sans-LICENSE.txt"]],
   ["staging", staging, ["app.js", "vision/vision_bundle.mjs", "vision/blaze_face_short_range.tflite",
     "vision/vision_wasm_internal.js", "vision/vision_wasm_internal.wasm",
     "vision/vision_wasm_nosimd_internal.js", "vision/vision_wasm_nosimd_internal.wasm", "sw.js", "staging/sw.js", "fonts/dm-sans.woff2",
@@ -538,7 +538,7 @@ test("the example card is labelled as simulated and every footer carries the Gat
   const home = read("index.html");
   assert.match(home, /<span class="sim-tag">Simulated example<\/span><h2 id="request-title">/);
   for (const page of ["index.html", "beta.html", "privacy.html", "404.html"]) {
-    assert.match(read(page), /<footer>[\s\S]*?<span class="brand"><img src="\/logo-lockup\.svg"[^>]*>\s*<span class="by">by <b>Gateweave<\/b><\/span><\/span>/, page);
+    assert.match(read(page), /<footer>[\s\S]*?<span class="brand"><img src="\/logo-lockup\.svg"[^>]*>\s*<span class="by">by <img src="\/gateweave-mark\.svg" width="18" height="18" alt=""><b>Gateweave<\/b><\/span><\/span>/, page);
   }
   const css = read("styles.css");
   const rule = css.match(/\.payment-head \.sim-tag \{([^}]*)\}/);

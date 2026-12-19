@@ -13,10 +13,26 @@
   <script defer src="/beta.js"></script>
 </head>
 <body class="marketing beta">
-  <header class="mast"><a class="brand" href="/"><img src="/logo-lockup.svg" width="130" height="34" alt="PulseGate"></a></header>
+  <header class="mast"><a class="brand" href="/"><img src="/logo-lockup.svg" width="130" height="34" alt="PulseGate"></a><span class="by">by <img src="/gateweave-mark.svg" width="20" height="20" alt=""><b>Gateweave</b></span></header>
   <main>
     <div class="intro">
       <div class="hero">
+        <svg class="milo" viewBox="0 0 150 104" aria-hidden="true">
+          <circle cx="81" cy="66" r="58" stroke="none" fill="#b6e5c7"/>
+          <path d="M12 104V55h19V37h14v67m65 0V41h13V29h8v12h6v63" stroke="#76b98e"/>
+          <path d="M7 104h137M24 28v12m-6-6h12m108-22v10m-5-5h10" stroke="#165c38"/>
+          <path fill="#165c38" d="M41 105q3-32 34-32t34 32"/>
+          <path fill="#fffaf0" d="m61 77 14 25 13-25"/>
+          <path fill="#101e17" d="m65 81 10 5 10-5v12l-10-5-10 5z"/>
+          <path fill="#fffaf0" d="M44 50 42 18l21 15q12-3 23 0l21-15-2 32q9 30-30 30T44 50Z"/>
+          <path d="m49 31 8 6-7 5zm51 0-8 6 7 5z" fill="#165c38"/>
+          <path fill="#165c38" d="M59 31 56 14q18-11 38 0l-3 17q-16-5-32 0Z"/>
+          <path d="M59 24q16-6 32 0" stroke="#b6e5c7"/>
+          <path d="M61 51v4m27-4v4" stroke-width="4"/>
+          <path d="m72 58 3 2 3-2zm3 2q-1 7-7 4m7-4q1 7 7 4M55 60l-19-3m19 8-16 4m56-9 19-3m-19 8 16 4"/>
+          <path fill="#fffaf0" d="M99 98a18 18 0 0 1 36 0zm18-18v-5m-4 0h8m-25 23h42v5H96z"/>
+          <path d="M106 92q1-4 6-6"/>
+          </svg>
         <h1>PulseGate <span>Founding Beta</span></h1>
         <p>An AI agent asks, you approve with a passkey, and a single-use receipt lets the action run once.</p>
         <p>We onboard the first <span id="cohort">200</span> approvers by hand, in small waves, so every report gets an answer.</p>
@@ -45,8 +61,10 @@
         </div>
         <div id="thanks" hidden>
           <h2 tabindex="-1">Check your inbox and confirm your email.</h2>
-          <a href="/#request-title">Try the example on this site</a>
+          <p id="place"></p>
+          <p class="demo">Optional demo: <a href="/#request-title">try the simulated approval on our home page</a>. It needs no camera and does not change your place.</p>
         </div>
+        <p class="demo" id="demo" hidden>Optional demo: <a href="/#request-title">try the simulated approval on our home page</a>. It needs no camera and does not change your place.</p>
       </div>
     </div>
     <section class="section split">
@@ -57,7 +75,7 @@
         <ol>
           <li>Confirm your email within 48 hours.</li>
           <li>Wait for your wave. We approve seat holders by hand and email each one a single-use invite link.</li>
-          <li>Open the invite within 72 hours. An invite that is not used in time goes to the first person on the reserve list.</li>
+          <li>Open the invite within 24 hours. An invite that is not used in time goes to the first person on the reserve list.</li>
           <li>Set up a passkey.</li>
           <li>Complete a live camera check with the Presage SmartSpectra SDK. Use the desktop companion on your computer or scan a QR code with your phone. If the check does not pass, you can try again. A seat needs a completed check, so you need a camera to claim one.</li>
         </ol>
@@ -79,6 +97,6 @@
       <p>Pricing will be announced before the beta opens. Nothing is charged during the beta.</p>
     </section>
   </main>
-  <footer><span class="brand"><img src="/logo-lockup.svg" width="122" height="32" alt="PulseGate"> <span class="by">by <b>Gateweave</b></span></span> <a href="/privacy">Privacy and camera use</a></footer>
+  <footer><span class="brand"><img src="/logo-lockup.svg" width="122" height="32" alt="PulseGate"> <span class="by">by <img src="/gateweave-mark.svg" width="18" height="18" alt=""><b>Gateweave</b></span></span> <a href="/privacy">Privacy and camera use</a></footer>
 </body>
 </html>

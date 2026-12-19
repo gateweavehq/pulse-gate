@@ -19,6 +19,9 @@ function signupResult(mailed = true, seats = 200, seatsFull = false, reservesFul
 
 function setup(t, host = origin) {
   const messages = [];
+  // The place a signup response reports, in call order, or null when it reports none. The harness takes
+  // place and seat off the response after checking them, so the other tests compare the rest as before.
+  const places = [];
   const sql = new DatabaseSync(":memory:");
   t.after(() => sql.close());
   sql.exec(read("migrations-public/0001_beta_signups.sql"));
@@ -70,7 +73,17 @@ function setup(t, host = origin) {
     }
     const result = JSON.parse(body);
     if (path === "signup" && status === 200) {
-      assert.deepEqual(Object.keys(result).sort(), ["interest", "mailed", "ok", "reserves", "reservesFull", "seats", "seatsFull"]);
+      const { place, seat, ...rest } = result;
+      if (place === undefined) {
+        assert.equal(seat, undefined);
+      } else {
+        assert.ok(Number.isSafeInteger(place) && place > 0, String(place));
+        assert.equal(seat, place <= result.seats);
+        assert.equal(result.interest, false);
+      }
+      places.push(place ?? null);
+      assert.deepEqual(Object.keys(rest).sort(), ["interest", "mailed", "ok", "reserves", "reservesFull", "seats", "seatsFull"]);
+      return rest;
     }
     return result;
   }
@@ -82,7 +95,7 @@ function setup(t, host = origin) {
     assert.ok(url, action);
     return url.slice((host + "/api/beta/").length);
   };
-  return { sql, env, call, signup, rows, messages, link };
+  return { sql, env, call, signup, rows, messages, link, places };
 }
 
 test("signup allocates consecutive positions, stores keyed hashes and stays unconfirmed", async t => {
@@ -174,7 +187,7 @@ test("200 seats, 201 through 250 reserves, then interest without mail or queue n
   for (let i = 1; i <= 250; i++) {
     const result = await signup(i + "@gmail.com", 200, {}, { "CF-Connecting-IP": "192.0.2." + i });
     assert.deepEqual(result, signupResult(true, 200, i > 200));
-    assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=" + Number(i <= 200));
+    assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=" + Number(i <= 200) + "&place=" + i);
     if ([200, 201, 250].includes(i)) {
       assert.deepEqual(await call("stats", 200), {
         seats: 200, reserves: 50, taken: 200, seatsFull: true, reservesFull: i === 250, challenge: null,
@@ -212,7 +225,7 @@ test("leave checks a real signup token, clears personal data, excludes departure
   assert.deepEqual(await call("stats", 200), { seats: 1, taken: 0, reserves: 50, seatsFull: false, reservesFull: false, challenge: null });
   assert.equal(await call(confirm, 303), origin + "/beta?confirmed=0");
   assert.deepEqual(await signup(), signupResult(true, 1));
-  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1");
+  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1&place=1");
   assert.equal(rows().length, 2);
   for (let i = 0; i < 3; i++) await signup(i + address);
   await signup("last" + address, 429);
@@ -243,9 +256,9 @@ test("public assets, copy, form accessibility, privacy and deployment", () => {
     "Pricing will be announced before the beta opens. Nothing is charged during the beta.",
     "Signup needs only an email address. No camera is needed here.",
     '<label for="email">Email</label>', 'role="alert"', 'href="/privacy#beta"', 'type="submit">Request a seat</button>',
-    "Check your inbox and confirm your email.", 'href="/#request-title"', "Try the example on this site",
+    "Check your inbox and confirm your email.", 'href="/#request-title"', "Optional demo: <a href=\"/#request-title\">try the simulated approval on our home page</a>. It needs no camera and does not change your place.", "Open the invite within 24 hours.",
     "<h1>PulseGate <span>Founding Beta</span></h1>", "An AI agent asks", "phone or computer",
-    "what runs automatically and what always asks", "You need a seat to join the beta.", "Confirm your email within 48 hours.", "Open the invite within 72 hours.", "Set up a passkey.", "Complete a live camera check with the Presage SmartSpectra SDK.", "If the check does not pass, you can try again.", "you need a camera to claim one", "or the place is released",
+    "what runs automatically and what always asks", "You need a seat to join the beta.", "Confirm your email within 48 hours.", "Open the invite within 24 hours.", "Set up a passkey.", "Complete a live camera check with the Presage SmartSpectra SDK.", "If the check does not pass, you can try again.", "you need a camera to claim one", "or the place is released",
     "Presage SmartSpectra SDK", "desktop companion on your computer", "QR code with your phone",
     "A confirmed place is not yet a seat: we approve seat holders by hand, in waves, and send each one a single-use invite link.", "If a seat is not approved or not taken up, it goes to the first person on the reserve list.", "live presence signal", "History", "Single-use signed receipts", 'src="/beta.js"',
   ]) assert.ok(html.includes(text), text);
@@ -254,7 +267,7 @@ test("public assets, copy, form accessibility, privacy and deployment", () => {
   assert.match(html, /<input id="email"[^>]*aria-describedby="email-hint"/);
   assert.match(html, /<button [^>]*aria-describedby="email-hint verification error"/);
   assert.match(html, /id="verification" role="status"/);
-  assert.doesNotMatch(html + read("web/beta.js"), /[\u2013\u2014]|price lock|optional|medical|place in line/i);
+  assert.doesNotMatch(html + read("web/beta.js"), /[\u2013\u2014]|price lock|medical|place in line/i);
   assert.match(read("web/sitemap.xml"), /<loc>https:\/\/pulse\.gateweave\.com\/beta<\/loc>/);
   const privacy = read("web/privacy.html").split('id="beta"')[1]?.split("</section>")[0];
   for (const text of ["source tag", "queue position", "confirm and leave", "only to confirm", "to invite", "pseudonymous", "48 hours", "random ID", "Cloudflare Email Service", "per-address mail log", "keyed hash of your address and send times for 8 days", "confirmation and leave tokens", "mail error time", "never sell", "marketing",
@@ -384,7 +397,7 @@ test("one transactional message with two independent HMAC-only links on the requ
     assert.equal(row[action + "_token_hash"], hash(token));
     assert.ok(!JSON.stringify(row).includes(token));
   }
-  assert.equal(await call(link("confirm"), 303), host + "/beta?confirmed=1&seat=1");
+  assert.equal(await call(link("confirm"), 303), host + "/beta?confirmed=1&seat=1&place=1");
 });
 
 test("ten minute cooldown is atomic, rotates tokens and stops after confirmation", async t => {
@@ -400,13 +413,13 @@ test("ten minute cooldown is atomic, rotates tokens and stops after confirmation
   assert.equal(messages.length, 2);
   assert.equal(rows().length, 1);
   assert.equal(await call(first, 303), origin + "/beta?confirmed=0");
-  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1");
+  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1&place=1");
   assert.equal(rows()[0].confirmed_at, Date.now());
   const before = rows();
   t.mock.timers.tick(49 * 3600000);
   await signup();
   assert.equal(messages.length, 2);
-  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1");
+  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1&place=1");
   assert.deepEqual(rows(), before);
 });
 
@@ -484,21 +497,22 @@ test("signup order determines rank, and a departure promotes the earliest confir
   const { env, signup, call, messages, link } = setup(t);
   env.BETA_SEATS = "2";
   for (let i = 0; i < 4; i++) assert.equal((await signup(i + address)).seatsFull, i >= 2);
-  const check = async (i, seat) => {
-    assert.equal(await call(link("confirm", messages[i]), 303), origin + `/beta?confirmed=1&seat=${seat}`);
+  // place is the held-place rank in signup order, as shown at signup; seat follows the confirmed order.
+  const check = async (i, seat, place) => {
+    assert.equal(await call(link("confirm", messages[i]), 303), origin + `/beta?confirmed=1&seat=${seat}&place=${place}`);
   };
-  await check(3, 1);
-  await check(2, 1);
-  await check(1, 1);
-  await check(0, 1);
-  await check(2, 0);
-  await check(3, 0);
+  await check(3, 1, 4);
+  await check(2, 1, 3);
+  await check(1, 1, 2);
+  await check(0, 1, 1);
+  await check(2, 0, 3);
+  await check(3, 0, 4);
   await call(link("leave", messages[1]), 303);
   assert.deepEqual(await call("stats", 200), { seats: 2, taken: 2, reserves: 50, seatsFull: true, reservesFull: false, challenge: null });
   assert.equal((await signup()).seatsFull, true);
-  await check(4, 0);
-  await check(2, 1);
-  await check(3, 0);
+  await check(4, 0, 4);
+  await check(2, 1, 2);
+  await check(3, 0, 3);
 });
 
 test("repeat requests share the IPv6 /64 or missing-IP bucket", async t => {
@@ -515,10 +529,14 @@ test("repeat requests share the IPv6 /64 or missing-IP bucket", async t => {
   assert.equal(messages.length, 1);
 });
 
-test("confirmation notice takes focus and shows seat, reserve or invalid link without rank", () => {
+test("confirmation notice takes focus and shows the place, seat or reserve, or an invalid link", () => {
   for (const [query, expected] of [
+    ["1&seat=1&place=2", "Email confirmed Your place is 2. You're on the list for a founding seat."],
+    ["1&seat=0&place=201", "Email confirmed Your place is 201. You're on the reserve list."],
+    ["1&seat=1", "Email confirmed You're on the list for a founding seat."],
+    ["1&seat=1&place=0", "Email confirmed You're on the list for a founding seat."],
+    ["1&seat=1&place=<b>9</b>", "Email confirmed You're on the list for a founding seat."],
     ["1&seat=1&n=2", "Email confirmed You're on the list for a founding seat."],
-    ["1&seat=0&n=201", "Email confirmed You're on the reserve list."],
     ["0", "This confirmation link is not valid or has expired. Sign up again to get a new one."],
   ]) {
     const nodes = {};
@@ -532,6 +550,64 @@ test("confirmation notice takes focus and shows seat, reserve or invalid link wi
     assert.equal(node("h2").textContent + " " + node("p").textContent, expected);
     assert.equal(node("#notice").hidden, false);
     assert.equal(node("#notice").focused, true);
+    // The optional demo is offered only after a confirmation.
+    assert.equal(node("#demo").hidden, query === "0" ? undefined : false);
+  }
+});
+
+test("a new signup reports its place; a repeat request, departures and the honeypot do not leak one", async t => {
+  const { env, signup, call, link, messages, places } = setup(t);
+  env.BETA_SEATS = 1;
+  await signup();
+  await signup("b@example.org");
+  assert.deepEqual(places, [1, 2]);
+  // A repeat request for an address on the list gets no place, so it cannot confirm the address is there.
+  await signup(" USER@example.org ");
+  assert.equal(places.at(-1), null);
+  // The honeypot answers like a new signup: the next free place.
+  await signup("bot@example.org", 200, { pg_extra: "x" });
+  assert.equal(places.at(-1), 3);
+  // A departed signup frees its place for the count.
+  await call(link("leave", messages[0]), 303);
+  await signup("c@example.org");
+  assert.equal(places.at(-1), 2);
+  const response = await worker.fetch(new Request(origin + "/api/beta/signup", {
+    method: "POST", headers: { "CF-Connecting-IP": "192.0.2.99" }, body: JSON.stringify({ email: "d@example.org" }),
+  }), env);
+  const body = await response.json();
+  assert.equal(body.place, 3);
+  assert.equal(body.seat, false);
+});
+
+test("the page reads src, falls back to source, and shows the place after signup", async () => {
+  for (const [search, src] of [["?src=devto", "devto"], ["?source=devto", "devto"], ["?src=reel&source=devto", "reel"], ["?source=spam", "other"], ["", "direct"]]) {
+    for (const [place, seat, text] of [
+      [7, true, "Your place is 7. Confirm within 48 hours to keep it."],
+      [203, false, "Your place is 203, on the reserve list. Confirm within 48 hours to keep it."],
+      [undefined, undefined, "Confirm within 48 hours to keep your place."],
+    ]) {
+      const nodes = {};
+      const listeners = {};
+      const node = selector => nodes[selector] ??= {
+        querySelector: node, focus() {}, setAttribute(key, value) { this[key] = value; }, addEventListener(name, handler) { listeners[name] = handler; },
+      };
+      const email = { ...node("email"), value: address, validity: { valid: true } };
+      node("form").elements = { email, pg_extra: { value: "" } };
+      let payload;
+      runInNewContext(read("web/beta.js"), {
+        document: { querySelector: node }, location: { search }, URLSearchParams,
+        async fetch(path, options) {
+          if (path === "/api/beta/stats") return { ok: true, json: () => ({ seats: 200, reserves: 50, taken: 4 }) };
+          payload = JSON.parse(options.body);
+          return { ok: true, json: () => ({ ok: true, interest: false, mailed: true, place, seat }) };
+        },
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      await listeners.submit({ preventDefault() {} });
+      assert.equal(payload.src, src, search);
+      assert.equal(node("#thanks").hidden, false);
+      assert.equal(node("#place").textContent, text);
+    }
   }
 });
 
@@ -668,10 +744,28 @@ test("resend gives a full 48 hours for confirmation and both cleanup paths", asy
   await worker.scheduled({}, env);
   await signup("c" + address);
   assert.equal(rows().length, 3);
-  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1");
+  // The first address is still inside its own 48 hours, so it still holds place 1.
+  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1&place=2");
   t.mock.timers.tick(1);
   await worker.scheduled({}, env);
   assert.deepEqual(rows().map(row => row.position), [2, 3]);
+});
+
+test("confirming out of order keeps each person's signup place and never repeats one", async t => {
+  const { signup, call, messages, link } = setup(t);
+  startClock(t);
+  await signup("a" + address);
+  await signup("b" + address);
+  const shown = new Set();
+  const confirm = async (i, place) => {
+    const location = await call(link("confirm", messages[i]), 303);
+    assert.equal(location, origin + "/beta?confirmed=1&seat=1&place=" + place);
+    shown.add(new URL(location).searchParams.get("place"));
+  };
+  await confirm(1, 2);
+  await confirm(0, 1);
+  assert.equal(shown.size, 2);
+  await confirm(1, 2);
 });
 
 test("blocked and failed resends preserve the last delivered link and expiry", async t => {
@@ -688,7 +782,7 @@ test("blocked and failed resends preserve the last delivered link and expiry", a
   assert.equal((await signup()).mailed, false);
   assert.equal(rows()[0].mail_sent_at, sent);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM beta_mail_log").get().n, 1);
-  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1");
+  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1&place=1");
 });
 
 test("leaving and immediately rejoining cannot reset the address limit", async t => {
@@ -861,6 +955,7 @@ test("beta shows independent reasons when the email and human check both need at
   assert.equal(options.size, "compact");
   assert.equal(options.sitekey, "public");
   assert.equal(options.action, "beta-signup");
+  assert.equal(options.language, "en");
   assert.equal(button.disabled, true);
   enter("not an email", false);
   assert.equal(email["aria-invalid"], "true");

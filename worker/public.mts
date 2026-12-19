@@ -54,7 +54,7 @@ function ipBucket(ip: string | null) {
 
 const MAIL_STEPS = [
   "We approve seat holders by hand, in waves. A confirmed place is not yet a seat.",
-  "When your seat is approved, you get a single-use invite link. Open it within 72 hours.",
+  "When your seat is approved, you get a single-use invite link. Open it within 24 hours.",
   "Set up a passkey, then complete a live camera check with the Presage SmartSpectra SDK.",
 ];
 
@@ -246,13 +246,17 @@ async function signup(request: Request, env: Env, capacity: Capacity, limits: {
   const statusQuery = `SELECT (${occupied}) AS taken, (${globalOpen}) AS global_open, ${domainOpen} AS domain_open`;
   const statusArgs = [expiry, ...globalArgs, ...domainArgs];
   type MailStatus = { taken: number; global_open: number; domain_open: number };
-  function success(status: MailStatus, mailed: boolean) {
+  // place is the new signup's number in signup order among held places. It is sent only for a signup
+  // this request created, so a repeat request does not reveal that an address is already on the list.
+  function success(status: MailStatus, mailed: boolean, place?: number) {
     const flags = availability(capacity, status.taken);
-    return json({ ok: true, ...flags, interest: flags.reservesFull, mailed: !flags.reservesFull && mailed });
+    const held = !flags.reservesFull && place !== undefined ? { place, seat: place <= capacity.seats } : {};
+    return json({ ok: true, ...flags, interest: flags.reservesFull, mailed: !flags.reservesFull && mailed, ...held });
   }
   if (body.pg_extra) {
     const status = (await db.prepare(statusQuery).bind(...statusArgs).first<MailStatus>())!;
-    return success(status, Boolean(status.global_open && status.domain_open));
+    // The honeypot answers like a new signup, so a bot cannot tell it apart by the place field.
+    return success(status, Boolean(status.global_open && status.domain_open), status.taken + 1);
   }
 
   const emailHash = await hash(key, address);
@@ -281,8 +285,11 @@ async function signup(request: Request, env: Env, capacity: Capacity, limits: {
     // A fresh signup after capacity reopens replaces the interest entry.
     db.prepare(`DELETE FROM beta_interest WHERE email_hash = ? AND EXISTS (${existing})`).bind(emailHash, emailHash),
     db.prepare(`
-      SELECT id, mail_error_at, (${eligible}) AS due FROM beta_signups WHERE email_hash = ? AND left_at IS NULL
-    `).bind(emailHash, cutoff, emailHash),
+      SELECT id, mail_error_at, (${eligible}) AS due, (
+        SELECT COUNT(*) FROM beta_signups held WHERE held.left_at IS NULL AND held.position <= beta_signups.position
+          AND (held.confirmed_at IS NOT NULL OR COALESCE(held.mail_sent_at, held.created_at) >= ?)
+      ) AS place FROM beta_signups WHERE email_hash = ? AND left_at IS NULL
+    `).bind(emailHash, cutoff, expiry, emailHash),
     db.prepare(`
       INSERT INTO beta_mail_log (email_hash, domain_hash, sent_at)
       SELECT email_hash, ?, ? FROM beta_signups WHERE ${eligible} AND ${underCap}
@@ -294,10 +301,11 @@ async function signup(request: Request, env: Env, capacity: Capacity, limits: {
   const status = snapshot.results[0] as MailStatus & { allowed: number };
   if (status.taken >= limit || !status.global_open || !status.domain_open) return success(status, false);
   if (!status.allowed) return success(status, true);
-  const row = current.results[0] as { id: string; due: number; mail_error_at: number | null };
-  if (!row.due) return success(status, row.mail_error_at === null);
+  const row = current.results[0] as { id: string; due: number; mail_error_at: number | null; place: number };
+  const place = row.id === id ? row.place : undefined;
+  if (!row.due) return success(status, row.mail_error_at === null, place);
   const log = reserved.results[0] as { reservation: number } | undefined;
-  if (!log) return success(status, false);
+  if (!log) return success(status, false, place);
 
   const confirm = randomToken();
   const leave = randomToken();
@@ -315,7 +323,7 @@ async function signup(request: Request, env: Env, capacity: Capacity, limits: {
         .bind(Date.now(), row.id, now),
     ]);
   }
-  return success(status, mailed);
+  return success(status, mailed, place);
 }
 
 async function followLink(url: URL, env: Env, action: "confirm" | "leave", seats: number) {
@@ -346,18 +354,22 @@ async function followLink(url: URL, env: Env, action: "confirm" | "leave", seats
     `).bind(now, id, digest).run();
     return redirect("left=" + Number(result.meta.changes === 1));
   }
-  const [confirmed, rank] = await db.batch([
+  const own = "(SELECT position FROM beta_signups WHERE id = ?)";
+  const [confirmed, rank, held] = await db.batch([
     db.prepare(`
       UPDATE beta_signups SET confirmed_at = COALESCE(confirmed_at, ?)
       WHERE id = ? AND confirm_token_hash = ? AND left_at IS NULL
         AND (confirmed_at IS NOT NULL OR mail_sent_at >= ?)
       RETURNING position
     `).bind(now, id, digest, now - 2 * day),
-    db.prepare(`${activeCount} AND position <= (SELECT position FROM beta_signups WHERE id = ?)`).bind(id),
+    // The seat follows the confirmed order; the place is the same held-place rank the signup response showed.
+    db.prepare(`${activeCount} AND position <= ${own}`).bind(id),
+    db.prepare(`${occupied} AND position <= ${own}`).bind(now - 2 * day, id),
   ]);
   if (!confirmed.results.length) return redirect(failure);
   const n = (rank.results[0] as { "COUNT(*)": number })["COUNT(*)"];
-  return redirect(`confirmed=1&seat=${Number(n <= seats)}`);
+  const place = (held.results[0] as { "COUNT(*)": number })["COUNT(*)"];
+  return redirect(`confirmed=1&seat=${Number(n <= seats)}&place=${place}`);
 }
 
 export default {
