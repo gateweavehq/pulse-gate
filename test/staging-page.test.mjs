@@ -2581,14 +2581,21 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
   });
   let cameras = 0, stops = 0, starts = 0, pass = false;
   const timers = new Map(), tones = [], uploads = [];
+  const secondTimers = new Set();
+  const poll = Promise.withResolvers();
+  const wait = test.mock.method(context, "showLiveWait");
   let firstUpload;
   assert.match(readFileSync("staging/assets/index.html", "utf8"), /id="live-hold"/);
   const cues = [{ start: 2000, prepare: 5000, first: 7000, second: 9500, end: 11500 }];
   const spoken = [];
   Object.assign(context, {
     AbortController, Blob,
-    setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
-    clearTimeout(ms) { timers.delete(ms); },
+    setTimeout(fn, ms) {
+      if (ms === 1000) { secondTimers.add(fn); return fn; }
+      timers.set(ms, fn);
+      return ms;
+    },
+    clearTimeout(id) { timers.delete(id); secondTimers.delete(id); },
     MediaRecorder: class {
       static isTypeSupported(type) { return type === "video/mp4"; }
       start() { this.state = "recording"; }
@@ -2628,7 +2635,10 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
       pass = uploads.length === 4 && init.body === firstUpload;
       return Response.json({ pass, reason: pass ? null : uploads.length === 1 ? "no_face" : "step_missed:turn-right" });
     }
-    if (url === "/api/proposal") return Response.json({ status: "pending", presenceReady: pass });
+    if (url === "/api/proposal") {
+      if (pass) await poll.promise;
+      return Response.json({ status: "pending", presenceReady: pass });
+    }
     assert.fail(url);
   };
   vm.runInContext("liveAvailable = undefined; syncPresence()", context);
@@ -2693,11 +2703,21 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
     if (i === 3) {
       await flush();
       assert.match(node("live-status").textContent, /Retrying/);
+      assert.equal(node("live-wait").hidden, false);
       assert.deepEqual(uploads[2], ["/api/live/submit?nonce=nonce3", "video/mp4", 3]);
-      timers.get(1000)();
+      // The elapsed tick and the retry have independent handles at the same deadline.
+      assert.equal(secondTimers.size, 2);
+      for (const fn of [...secondTimers]) { secondTimers.delete(fn); fn(); }
+      await flush();
+      assert.equal(wait.mock.callCount(), 3);
+      assert.equal(secondTimers.size, 0);
+      assert.equal(node("live-wait").hidden, true);
+      assert.match(node("live-status").textContent, /passed.*Updating/);
+      poll.resolve();
     }
     await done;
     assert.deepEqual(uploads.at(-1), ["/api/live/submit?nonce=nonce" + i, "video/mp4", i]);
+    assert.equal(node("live-wait").hidden, true);
     const status = node("live-status").textContent;
     if (i === 1) assert.match(status, /face in view/);
     if (i === 2) assert.equal(status, "We didn't see the whole turn. Turn when you hear 'turn now', hold until 'look back', then face the camera.");
@@ -2855,6 +2875,11 @@ async function guidedPage({ consent, userAgent = "desktop", height = 100, noWasm
   const hold = test.mock.method(frame, "holdCrop");
   if (unavailable && !stalled) draw(now);
   return { node, done, constraints, spoken, requests, tick, flush, button: node("live-record"),
+    setTime(ms) { now = ms; },
+    deferUpload(promise) {
+      const fetch = context.fetch;
+      context.fetch = (url, init) => url.startsWith("/api/live/submit") ? promise : fetch(url, init);
+    },
     light(value) { brightness = value; }, load: loaded.resolve, reads: () => reads,
     raw, framed, preview, draws, recorders, timers, hold, face, draw: () => draw(now),
     async finish() {
@@ -2865,6 +2890,66 @@ async function guidedPage({ consent, userAgent = "desktop", height = 100, noWasm
     assert.equal(stop.mock.callCount(), ["supported", "reject", "start rejection"].includes(capture) ? 1 : 0);
   } };
 }
+
+test("camera consent names face video and only the estimate announces wait changes", () => {
+  const html = readFileSync("staging/assets/index.html", "utf8");
+  assert.match(html, /id="live-copy"[\s\S]*?About 16 seconds of face video, no sound\./);
+  assert.match(html, /<p\b(?=[^>]*id="live-estimate")(?=[^>]*role="status")(?=[^>]*aria-live="polite")[^>]*>/);
+  assert.match(html, /role="timer"[^>]*><span id="live-elapsed"/);
+});
+
+test("the camera counts down from the schedule and pending checks count up without implying success", async () => {
+  const { node, done, setTime, deferUpload, button, timers, flush, tick } = await guidedPage({ unavailable: true });
+  assert.equal(node("live-phase-name").textContent, "Preview");
+  assert.equal(node("live-remaining").textContent, "");
+  const upload = Promise.withResolvers();
+  node("live-budget").textContent = "Allow about 25 seconds to send and check.";
+  deferUpload(upload.promise);
+  button.onclick();
+  await flush();
+  assert.equal(node("live-phase-name").textContent, "Recording");
+  assert.equal(node("live-remaining").textContent, "16s");
+  await tick(7200);
+  assert.equal(node("live-remaining").textContent, "9s");
+  await tick(16000);
+  timers.get(16000)();
+  await flush();
+  assert.equal(node("live-frame").hidden, true);
+  assert.equal(node("live-camera").srcObject, null);
+  assert.equal(node("live-wait").hidden, false);
+  assert.equal(node("live-elapsed").textContent, "0s");
+  assert.equal(node("live-estimate").textContent, node("live-budget").textContent);
+  setTime(90999);
+  const late = timers.get(1000);
+  late();
+  assert.equal(node("live-elapsed").textContent, "74s");
+  assert.equal(node("live-estimate").textContent, node("live-budget").textContent);
+  // Rewriting the same text also triggers a live-region announcement.
+  const announcements = [];
+  Object.defineProperty(node("live-estimate"), "textContent", {
+    set(text) { announcements.push(text); },
+  });
+  setTime(91000);
+  late();
+  assert.equal(node("live-elapsed").textContent, "75s");
+  assert.match(announcements[0], /Still waiting/);
+  setTime(92000);
+  timers.get(1000)();
+  assert.equal(node("live-elapsed").textContent, "76s");
+  assert.equal(announcements.length, 1);
+  assert.match(node("live-status").textContent, /checking video/);
+  node("live-dialog").close = () => {};
+  node("live-dismiss").onclick();
+  assert.equal(node("live-wait").hidden, true);
+  assert.equal(timers.has(1000), false);
+  setTime(110000);
+  late();
+  upload.resolve(Response.json({ pass: true }));
+  await done;
+  assert.equal(node("live-elapsed").textContent, "76s");
+  assert.equal(announcements.length, 1);
+  assert.doesNotMatch(node("live-status").textContent, /passed/);
+});
 
 test("face guide maps shared loader failures to both delegates", async () => {
   const { context } = await mobilePage();
