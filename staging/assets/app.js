@@ -45,6 +45,7 @@ const messages = {
   presence_expired: "Your live check expired. Run it again on your computer, then approve here.",
   presence_required: "Run the live check on your computer, then approve here.",
   approval_unavailable: "This request is no longer available. Check History.",
+  sign_in_required: "Sign in to review this request.",
   receipt_expired: "This approval expired. Try another practice request.",
   receipt_refused: "We couldn’t use this approval. Try another practice request.",
   passkey_refused: "We couldn’t save your passkey. Try again.",
@@ -243,13 +244,13 @@ byId("skip-alerts").addEventListener("click", () => {
 });
 byId("enable-alerts").addEventListener("click", () => byId("alert-switch").click());
 
+// The server keeps one device list per approver, so push/subscribe needs a session: callers check signedIn first.
 function registerAlerts(sub) {
-  const keys = signedIn ? sub.toJSON?.().keys : undefined;
-  return api("push/subscribe", { endpoint: sub.endpoint, keys });
+  return api("push/subscribe", { endpoint: sub.endpoint, keys: sub.toJSON?.().keys });
 }
 
 async function restoreAlerts() {
-  if (!supportsAlerts || Notification.permission !== "granted") return;
+  if (!signedIn || !supportsAlerts || Notification.permission !== "granted") return;
   const registration = await navigator.serviceWorker.getRegistration();
   if (!registration?.active) return;
   const { pushManager } = registration;
@@ -265,6 +266,10 @@ handle("alert-switch", async () => {
     await api("push/unsubscribe", { endpoint: subscription.endpoint });
     await subscription.unsubscribe();
     subscription = undefined;
+    return;
+  }
+  if (!signedIn) {
+    announce("Sign in to turn on alerts.", true);
     return;
   }
   if ((await Notification.requestPermission()) !== "granted") {
@@ -315,6 +320,7 @@ function rememberCredential(id) {
 const accountHint =
   "The live check was done under a different sign-in. Do the check again with the account signed in here.";
 
+const proposalRoutes = ["proposal", "approval/start", "approval/reject", "approval/finish"];
 async function api(endpoint, body, page) {
   if (offline) throw new Error("You’re offline. Reconnect and try again.");
   let response, result;
@@ -345,6 +351,11 @@ async function api(endpoint, body, page) {
     });
   }
   if (!response.ok) {
+    // Unknown ids and other approvers' requests share one 404. With a session that means the request is gone;
+    // without one (the access key path) only signing in can open it.
+    if (response.status === 404 && result.error === "unavailable" && proposalRoutes.includes(endpoint)) {
+      result.error = signedIn ? "approval_unavailable" : "sign_in_required";
+    }
     if (["approval_unavailable", "presence_expired", "presence_required"].includes(result.error)) proposal = undefined;
     if (["presence_expired", "presence_required"].includes(result.error) && reviewed?.status === "pending") {
       // The server is the authority on the window: a check that ran out between two polls
@@ -359,6 +370,13 @@ async function api(endpoint, body, page) {
       else if (signedIn) announce("Your session ended. Sign in again.", true);
       if (byId("decision").open) byId("decision").close();
       signedIn = false;
+      showAccess();
+      byId("review").hidden = true;
+      reviewed = proposal = token = undefined;
+      clearInterval(countdown);
+    }
+    if (result.error === "sign_in_required") {
+      // Keep #approve= so signing in routes straight back to this card.
       showAccess();
       byId("review").hidden = true;
       reviewed = proposal = token = undefined;
@@ -3284,6 +3302,9 @@ async function loadSession() {
   keyPathEnabled = status.keyPathEnabled;
   signedIn = status.signedIn;
   showAccess();
+  // A request is readable only by its approver's session: a push opened while signed out waits for sign-in,
+  // and enterAccount then routes back to the same #approve= card.
+  if (!signedIn && proposalId && !invite) announce(messages.sign_in_required);
   if (signedIn && !invite) await openPending();
   updateControls();
 }
