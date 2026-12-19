@@ -353,6 +353,19 @@ test("camera consent keeps the exit reachable and leaves Start after the disclos
   assert.doesNotMatch(rule(" #live-start"), /position:\s*(fixed|sticky)/);
 });
 
+test("the turn cue moves only when active and motion is allowed", () => {
+  const css = read("styles.css", staging);
+  // Motion blocks close at the left margin, including those with nested keyframes.
+  const allowed = /@media \(prefers-reduced-motion: no-preference\)\s*\{.*?^\}/gms;
+  const animated = (css.match(allowed) ?? []).join("\n");
+  assert.match(animated, /#live-arrow\.active svg\s*\{[^}]*animation:\s*pg-turn-cue\b/);
+  assert.match(animated, /@keyframes pg-turn-cue\s*\{[^}]*translateX\(/);
+  assert.match(animated, /\.camera-lens\s*\{[^}]*animation:\s*pg-centre\b/);
+  assert.doesNotMatch(css.replace(allowed, ""), /pg-(?:turn-cue|centre)\b/);
+  assert.match(css, /:has\(#live-hold:not\(\[hidden\]\)\)::before\s*\{[^}]*height:\s*5px;[^}]*background:/);
+  assert.match(css, /#live-fit\[aria-pressed="true"\]\s*\{[^}]*background:/);
+});
+
 test("staging sets light and dark theme colors and uses two columns on desktop", () => {
   const html = read("index.html", staging);
   assert.match(html, /name="theme-color" content="#f7f5f1" media="\(prefers-color-scheme: light\)"/);
