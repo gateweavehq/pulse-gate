@@ -16,11 +16,12 @@ interface Queue { pending: ApproverEntry[]; updatedAt: number }
 export class Approver extends StagingSocketAgent<Queue> {
   initialState: Queue = { pending: [], updatedAt: 0 };
 
+  // One queue object per approver, named by the approver's id. It restores only that approver's proposals.
   async onStart() {
     const now = Date.now();
     const { results } = await this.env.DB.prepare(`SELECT id, tool, args_json, summary, require_presence AS requirePresence, expires_at AS expiresAt
-      FROM staging_proposals WHERE status = 'pending' AND expires_at > ? AND target_approver_id IS NULL ORDER BY expires_at LIMIT 50`)
-      .bind(now).all<QueueRow>();
+      FROM staging_proposals WHERE status = 'pending' AND expires_at > ? AND owner_approver_id = ? ORDER BY expires_at LIMIT 50`)
+      .bind(now, this.name ?? null).all<QueueRow>();
     await this.update(results.flatMap(row => entryFromRow(row) ?? []), now);
   }
 

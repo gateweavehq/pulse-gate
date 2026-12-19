@@ -123,6 +123,9 @@ test("reruns reuse the invite, Worker secrets and three linked agent keys", t =>
   assert.equal(rows.length, 3);
   for (const name of roles) assert.equal(rows.find(row => row.name === name).key_hash, keyHash(read(`.local-demo/${name}.key`)));
   assert.equal(db.prepare("SELECT approver_id FROM staging_companions JOIN staging_agents ON agent_id = id WHERE name = 'companion'").get().approver_id, "judge");
+  // The local agents that propose are linked too, so their proposals have an owner.
+  assert.deepEqual(db.prepare("SELECT a.name, c.approver_id AS owner FROM staging_companions c JOIN staging_agents a ON a.id = c.agent_id ORDER BY a.name").all().map(r => [r.name, r.owner]),
+    [["companion", "judge"], ["executor", "judge"], ["proposer", "judge"]]);
 });
 
 test("git ignores local secrets and Wrangler state", () => {

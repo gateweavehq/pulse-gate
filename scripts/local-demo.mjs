@@ -90,6 +90,8 @@ function provision(query) {
     keys[name] = key;
   }
   linkDevice(query, agentKeyId(keys.companion), owner);
+  // Every proposal needs an owner: the local agents propose to the local approver.
+  for (const name of ["proposer", "executor"]) linkDevice(query, agentKeyId(keys[name]), owner, false, () => {}, true);
   configureCompanion(keys.companion);
 }
 
