@@ -47,6 +47,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
 
   function cancel(reason) {
     if (active?.ready) message.textContent = `Not approved: ${reason}. Hold again to approve.`;
+    else if (active) button.setAttribute("data-hold-reset", "true");
     reset();
   }
 
@@ -63,6 +64,8 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     if (active.countdown !== undefined) window.clearInterval(active.countdown);
     active = undefined;
     button.setAttribute("data-ready", "false");
+    button.removeAttribute("data-hold-step");
+    button.removeAttribute("data-hold-wait");
     button.textContent = "Hold to approve";
     button.setAttribute("aria-label", instructions);
     button.setAttribute("data-holding", "false");
@@ -85,6 +88,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     } else if (event.button !== 0 || event.isPrimary === false) return;
     if (active) return;
     const repeated = message.textContent === shortPress;
+    button.removeAttribute("data-hold-reset");
     message.textContent = "";
     const hold = { repeated, started: event.timeStamp, key: event.key, pointerId: event.pointerId };
     // Mouse activation starts at pointerdown. A late challenge must not
@@ -105,6 +109,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       let ticks = 3;
       const display = () => {
+        button.setAttribute("data-hold-step", String(ticks));
         button.textContent = "Hold " + (ticks-- / 2).toFixed(1) + " s";
       };
       display();
@@ -116,6 +121,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
         hold.mouseDeadline === undefined ? readyMs : Math.min(readyMs, hold.mouseDeadline - performance.now());
       if (remaining <= 0) return expire(hold);
       hold.ready = true;
+      button.removeAttribute("data-hold-wait");
       hold.expiresAt = Date.now() + remaining;
       hold.timer = window.setTimeout(() => expire(hold), remaining);
       button.setAttribute("data-ready", "true");
@@ -128,6 +134,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
       hold.elapsed = true;
       window.clearInterval(hold.countdown);
       if (hold.prepared) return arm();
+      button.setAttribute("data-hold-wait", "true");
       button.textContent = "Keep holding…";
       button.setAttribute("aria-label", button.textContent);
     }, 1500);
@@ -317,6 +324,7 @@ window.approvalGesture = function approvalGesture(button, submit, prepare, relea
 
   function configure(guarded, amountMinor, resource, currency) {
     reset();
+    button.removeAttribute("data-hold-reset");
     revision++;
     message.textContent = hint.textContent = input.value = "";
     required = guarded;
