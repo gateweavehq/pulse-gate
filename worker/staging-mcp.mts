@@ -38,6 +38,7 @@ export function serveMcp(request: Request, agentId: string, operation: Operation
         if (legacy && route === "propose") {
           delete data.title;
           delete data.risk;
+          delete data.delivery;
         }
         if (legacy && route === "redeem") {
           delete data.action;

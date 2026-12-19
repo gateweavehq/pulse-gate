@@ -128,6 +128,19 @@ node scripts/link-companion.mjs --config "$config" --agent companion --approver 
 node scripts/link-companion.mjs --config "$config" --agent companion --approver "Approver name"
 ```
 
+Every proposal belongs to one approver: the approver linked to the proposing
+agent. Pushes, the inbox, History, the queue socket and every decision reach
+that approver only. An agent with no active link, including the shared legacy
+key, gets `409 no_approver` and nothing is stored or sent. Link each executor
+to its approver before it proposes:
+
+```sh
+node scripts/link-companion.mjs --config "$config" --agent executor --approver "Approver name" --any-agent
+```
+
+Migration `0022_proposal_owner.sql` records the owner on every proposal. It
+backfills existing rows and expires pending rows that have no owner.
+
 Names are case-insensitive. If several active devices are named companion,
 use the device's agent ID for `--agent`. The command refuses missing or ambiguous
 matches. It replaces an existing link and reads it back to verify the change.

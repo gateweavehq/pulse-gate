@@ -66,10 +66,10 @@ interface Proposal {
   require_presence: number;
   id: string; tool: string; args_json: string; action_hash: string; summary: string;
   status: string; expires_at: number; reason: string | null; agentName: string | null; agentId: string | null; receiptExpiresAt?: number;
-  targetApproverId: string | null;
+  ownerApproverId: string | null;
 }
 
-const proposalColumns = `require_presence, reject_reason, reject_note, id, tool, args_json, action_hash, summary, expires_at, reason, agent_id AS agentId, target_approver_id AS targetApproverId,
+const proposalColumns = `require_presence, reject_reason, reject_note, id, tool, args_json, action_hash, summary, expires_at, reason, agent_id AS agentId, owner_approver_id AS ownerApproverId,
   (SELECT a.name FROM staging_agents a WHERE a.id = staging_proposals.agent_id) AS agentName`;
 
 function rejection(p: Proposal) {
@@ -393,16 +393,16 @@ async function publish(env: Env, status: LiveState["status"], id: string, byChal
   try {
     const column = byChallenge ? "challenge_id" : "id";
     const row = await env.DB.prepare(`SELECT id, tool, args_json, summary, require_presence AS requirePresence, expires_at AS expiresAt,
-      target_approver_id AS targetApproverId FROM staging_proposals WHERE ${column} = ?`)
-      .bind(id).first<QueueRow & { targetApproverId: string | null }>();
+      owner_approver_id AS ownerApproverId FROM staging_proposals WHERE ${column} = ?`)
+      .bind(id).first<QueueRow & { ownerApproverId: string | null }>();
     if (!row) return;
     const results = await Promise.allSettled([
       getAgentByName(env.ApprovalLive, row.id).then(async live => {
         await live.publish({ status, summary: row.summary, expiresAt: row.expiresAt, updatedAt: Date.now() });
         if (status === "pending") await live.expireAt(row.expiresAt);
       }),
-      // A targeted test proposal never enters the shared queue.
-      row.targetApproverId ? undefined : getAgentByName(env.Approver, "staging").then(queue => {
+      // Only the owner's queue ever holds the proposal. There is no shared queue.
+      !row.ownerApproverId ? undefined : getAgentByName(env.Approver, row.ownerApproverId).then(queue => {
         const entry = status === "pending" && entryFromRow(row);
         return entry ? queue.upsert(entry) : queue.remove(row.id);
       }),
@@ -413,23 +413,36 @@ async function publish(env: Env, status: LiveState["status"], id: string, byChal
   }
 }
 
+// The agent-facing queue name "staging" means the queue of the approver the agent is linked to.
+const queueAlias = "staging";
+
 async function routeLive(request: Request, env: Env, url: URL, prefix: string) {
   // URL.search is empty even when the request target ends in a bare question mark.
   if (request.url.includes("?")) return json({ error: "invalid_request" }, 400);
   const missing = () => json({ error: "not_found" }, 404);
+  const queuePath = /^\/agents\/approver\/([^/]+)$/.exec(url.pathname);
+  let queueOwner: string | null = null;
+  if (queuePath && request.method === "GET" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+    const agent = url.origin === env.STAGING_ORIGIN && await agentFrom(request, env);
+    if (!agent) return json({ error: "unauthorized" }, 401);
+    // An agent may open only its own approver's queue. Being an approver-role agent is not enough.
+    queueOwner = await ownerOf(env.DB, agent.id);
+    if (!queueOwner || (queuePath[1] !== queueAlias && queuePath[1] !== queueOwner)) return missing();
+    const target = new URL(request.url);
+    target.pathname = target.pathname.replace(/[^/]+$/, encodeURIComponent(queueOwner));
+    request = new Request(target, request);
+  }
   const response = await routeAgentRequest(request, env, {
     prefix,
     onBeforeRequest: missing,
     async onBeforeConnect(forwarded, route) {
-      const queue = route.className === "Approver" && route.name === "staging"
-        && url.pathname === "/agents/approver/staging";
+      const queue = route.className === "Approver" && queueOwner !== null && route.name === encodeURIComponent(queueOwner);
       const proposal = route.className === "ApprovalLive" && url.pathname === "/agents/approval-live/" + route.name;
       if (request.method !== "GET" || (!queue && !proposal)) return missing();
       const agent = url.origin === env.STAGING_ORIGIN && await agentFrom(request, env);
       if (!agent) return json({ error: "unauthorized" }, 401);
-      if (queue && !agent.isApprover) return missing();
       if (proposal) {
-        const p = await lookup(env.DB, route.name, agent.isApprover ? undefined : agent.id);
+        const p = await lookup(env.DB, route.name);
         if (!p || !await agentMaySee(env.DB, agent, p)) return missingProposal();
       }
       forwarded.headers.set(socketAgentHeader, agent.id);
@@ -440,44 +453,58 @@ async function routeLive(request: Request, env: Env, url: URL, prefix: string) {
   return !response || response.status === 400 ? missing() : response;
 }
 
-async function notifySubscribers(db: Env["DB"], secret: string, proposalId: string) {
+// The one approver an agent proposes to: its linked, non-revoked approver. Legacy shared keys have none.
+async function ownerOf(db: Env["DB"], agentId: string) {
+  if (agentId === "legacy") return null;
+  const row = await db.prepare(`SELECT c.approver_id AS id FROM staging_companions c
+    JOIN staging_approvers a ON a.id = c.approver_id AND a.revoked_at IS NULL
+    WHERE c.agent_id = ?`).bind(agentId).first<{ id: string }>();
+  return row?.id ?? null;
+}
+
+// Delivery goes to the owner's own endpoints only, one attempt each. A failed endpoint is not retried;
+// one the push service reports gone is deleted. Returns how many endpoints were tried.
+async function sendTo(db: Env["DB"], secret: string, ownerId: string, proposalId: string) {
   const jwk = JSON.parse(secret);
   await db.prepare("DELETE FROM staging_push_subscriptions WHERE approver_id IS NULL").run();
   const { results } = await db.prepare(`SELECT s.endpoint, s.keys_json FROM staging_push_subscriptions s
-    JOIN staging_approvers a ON a.id = s.approver_id WHERE a.revoked_at IS NULL`)
-    .all<{ endpoint: string; keys_json: string | null }>();
+    JOIN staging_approvers a ON a.id = s.approver_id AND a.revoked_at IS NULL
+    WHERE s.approver_id = ? ORDER BY s.created_at, s.rowid`)
+    .bind(ownerId).all<{ endpoint: string; keys_json: string | null }>();
   await Promise.allSettled(results.map(async ({ endpoint, keys_json }) => {
     const response = await sendApprovalPush(endpoint, jwk, proposalId, keys_json ? JSON.parse(keys_json) : undefined);
     if (response.status === 404 || response.status === 410) {
-      await db.prepare("DELETE FROM staging_push_subscriptions WHERE endpoint = ?").bind(endpoint).run();
+      await db.prepare("DELETE FROM staging_push_subscriptions WHERE endpoint = ? AND approver_id = ?").bind(endpoint, ownerId).run();
     }
   }));
+  return results.length;
 }
 
-// Approver-role agents may observe any shared proposal, but a targeted one only
-// when they created it or are a companion linked to its approver.
+// An agent may observe a proposal it created, or one owned by the approver it is linked to.
 async function agentMaySee(db: Env["DB"], agent: AgentIdentity, p: Proposal) {
-  if (!p.targetApproverId || (p.agentId ?? "legacy") === agent.id) return true;
+  if ((p.agentId ?? "legacy") === agent.id) return true;
+  if (!p.ownerApproverId || agent.id === "legacy") return false;
   return !!await db.prepare("SELECT 1 FROM staging_companions WHERE agent_id = ? AND approver_id = ?")
-    .bind(agent.id, p.targetApproverId).first();
+    .bind(agent.id, p.ownerApproverId).first();
 }
 
-// A targeted proposal belongs to one approver's session. Everyone else gets 404.
-function hiddenFrom(p: Proposal, session: Session | null) {
-  return !!p.targetApproverId && p.targetApproverId !== session?.id;
+// A proposal exists only for its owner's sessions. Everyone else gets the same 404 as an unknown id.
+function ownedBy(p: Proposal | null, session: Session | null): p is Proposal {
+  return !!p && !!session && !!p.ownerApproverId && p.ownerApproverId === session.id;
 }
 
-async function proposeTargeted(env: Env, db: Env["DB"], approverId: string, insert: (target: string) => Promise<boolean>, id: string) {
+async function proposeTargeted(env: Env, db: Env["DB"], owner: string, approverId: string, insert: () => Promise<boolean>, id: string) {
   if (!env.STAGING_VAPID_PRIVATE_JWK) return json({ error: "push_unavailable" }, 503);
   const jwk = JSON.parse(env.STAGING_VAPID_PRIVATE_JWK);
   const approver = await db.prepare("SELECT id FROM staging_approvers WHERE id = ? AND revoked_at IS NULL")
     .bind(approverId).first<{ id: string }>();
-  if (!approver) return json({ error: "unknown_approver" }, 404);
+  // The target must be the agent's own approver: a targeted push never reaches another profile.
+  if (!approver || approver.id !== owner) return json({ error: "unknown_approver" }, 404);
   const { results } = await db.prepare(`SELECT endpoint, keys_json FROM staging_push_subscriptions
     WHERE approver_id = ? ORDER BY endpoint`).bind(approver.id).all<Destination>();
   const check = singleAppleDestination(results);
   if (!check.ok) return json({ error: check.error }, 409);
-  if (!await insert(approver.id)) return json({ error: "too_many_pending" }, 409);
+  if (!await insert()) return json({ error: "too_many_pending" }, 409);
   // One attempt to the one checked endpoint. No retry, queue or cron sends this again.
   const { endpoint, keys_json } = check.destination;
   let status: number | null = null;
@@ -524,9 +551,11 @@ async function connectivityPing(env: Env, body: Record<string, unknown>, nonce: 
   return json({ sent: true, kind: connectivityPayload.kind, pushStatus: status });
 }
 
-function lookup(db: Env["DB"], id: unknown, owner?: string) {
-  const filter = owner === undefined ? "" : " AND coalesce(agent_id, 'legacy') = ?";
-  const values = owner === undefined ? [] : [owner];
+// creator: only proposals that agent created. approver: only proposals that approver owns, checked in SQL.
+function lookup(db: Env["DB"], id: unknown, creator?: string, approver?: string) {
+  const filter = (creator === undefined ? "" : " AND coalesce(agent_id, 'legacy') = ?")
+    + (approver === undefined ? "" : " AND owner_approver_id = ?");
+  const values = [...(creator === undefined ? [] : [creator]), ...(approver === undefined ? [] : [approver])];
   return db.prepare(`SELECT ${proposalColumns},
     (SELECT r.expires_at FROM approval_receipts r WHERE r.challenge_id = staging_proposals.challenge_id) AS receiptExpiresAt,
     CASE WHEN status = 'pending' AND expires_at <= ? THEN 'expired' ELSE status END AS status
@@ -686,18 +715,21 @@ async function changeRule(db: Env["DB"], session: Session, body: Record<string, 
   return changed(result) ? json({ id }) : json({ error: "too_many_rules" }, 409);
 }
 
-async function applyPolicy(env: Env, agent: string, tool: string, args: unknown, reason: string | null,
+async function applyPolicy(env: Env, agent: string, owner: string, tool: string, args: unknown, reason: string | null,
   p: { id: string; digest: string; summary: string; expiresAt: number }, now: number) {
   const amount = tool === "email.send" ? 1 : (args as { amountMinor: number }).amountMinor;
   // Re-evaluate the entire predicate inside the write, including any concurrent spend.
+  // Only the owner's own rules apply: another approver's rule never decides this proposal. The agent must
+  // still be linked to that owner at the write, as on the pending path, so an unlink or relink decides nothing.
   const eligible = `FROM staging_policy_rules r JOIN staging_approvers a ON a.id = r.approver_id
-    WHERE a.revoked_at IS NULL AND r.revoked_at IS NULL AND r.action = ? AND (r.agent_id IS NULL OR r.agent_id = ?)
+    JOIN staging_companions c ON c.approver_id = r.approver_id AND c.agent_id = ?
+    WHERE r.approver_id = ? AND a.revoked_at IS NULL AND r.revoked_at IS NULL AND r.action = ? AND (r.agent_id IS NULL OR r.agent_id = ?)
     AND ${newest}
     AND ((r.action = 'email.send' AND r.max_amount_minor IS NULL AND r.daily_limit_minor BETWEEN 1 AND ${maxEmails})
       OR (r.action <> 'email.send' AND r.max_amount_minor BETWEEN ? AND ${maxPayment}
         AND r.daily_limit_minor BETWEEN r.max_amount_minor AND ${maxDaily}))
     AND ${usage} + ? <= r.daily_limit_minor`;
-  const params = [tool, agent, amount, now - day, amount];
+  const params = [agent, owner, tool, agent, amount, now - day, amount];
   const db = env.DB;
   const rule = await db.prepare(`SELECT r.id, r.approver_id, r.max_amount_minor AS maxAmountMinor ${eligible}
     ORDER BY r.agent_id IS NULL, r.created_at, r.id LIMIT 1`).bind(...params)
@@ -709,8 +741,8 @@ async function applyPolicy(env: Env, agent: string, tool: string, args: unknown,
   const issued = await approveByPolicy(db, rule.id, { challenge, approverId: rule.approver_id },
     token => db.prepare(`INSERT INTO staging_proposals
       (id, tool, args_json, action_hash, summary, status, created_at, expires_at, agent_id, reason,
-       challenge_id, token, decided_by, decided_at)
-      SELECT ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?, 'policy:' || r.id, ?
+       challenge_id, token, decided_by, decided_at, owner_approver_id)
+      SELECT ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?, 'policy:' || r.id, ?, r.approver_id
       ${eligible} AND r.id = ? AND r.approver_id = ?`)
       .bind(p.id, tool, canonicalJSON(args), p.digest, p.summary, now, p.expiresAt, agent, reason,
         challenge.id, token, now, ...params, rule.id, rule.approver_id),
@@ -749,7 +781,7 @@ async function history(db: Env["DB"], session: Session, url: URL) {
       CASE WHEN status = 'pending' THEN 'expired' ELSE status END AS status,
       coalesce(decided_at, CASE WHEN status IN ('expired','pending') THEN expires_at ELSE created_at END) AS decidedAt
     FROM staging_proposals WHERE (status <> 'pending' OR expires_at <= ?)
-      AND (target_approver_id IS NULL OR target_approver_id = ?)
+      AND owner_approver_id = ?
       AND ${id ? "id = ?" : "(decidedAt, id) < (?, ?)"}
     ORDER BY decidedAt DESC, id DESC LIMIT 31)
     SELECT p.*, r.approver_id AS owner, a.name AS approver,
@@ -907,42 +939,63 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
           (!reason || reason.length > 200 || /\p{Cc}/u.test(body.reason as string))) {
         return refuse("reason must be 1 to 200 characters without control characters");
       }
+      // No owner, no proposal: nothing is stored, sent or published.
+      const owner = await ownerOf(db, agent.id);
+      if (!owner) return json({ error: "no_approver" }, 409);
       const id = crypto.randomUUID();
       const digest = await actionHash(tool, args);
       const { summary, title, risk } = view;
       const now = Date.now();
       const fields = { ...(requirePresence && { requirePresence }), id, digest, summary, title, risk, approvalUrl: approvalUrl(id), expiresAt: now + 300_000 };
       if (!targeted && !requirePresence && !body.requireHuman && autoApprovable(tool, args)) {
-        const rule = await applyPolicy(env, agent.id, tool, args, reason, fields, now);
+        const rule = await applyPolicy(env, agent.id, owner, tool, args, reason, fields, now);
         if (rule) return json({ ...fields, status: "approved", autoApproved: true, rule });
       }
-      const insert = async (target: string | null) => changed(await db.prepare(`INSERT INTO staging_proposals
-        (id, tool, args_json, action_hash, summary, status, created_at, expires_at, agent_id, reason, require_presence, target_approver_id)
-        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ? WHERE
-        (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 50
+      // The owner is resolved again inside the write, so a link removed meanwhile stores nothing.
+      const insert = async () => changed(await db.prepare(`INSERT INTO staging_proposals
+        (id, tool, args_json, action_hash, summary, status, created_at, expires_at, agent_id, reason, require_presence,
+         target_approver_id, owner_approver_id)
+        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, c.approver_id
+        FROM staging_companions c JOIN staging_approvers a ON a.id = c.approver_id AND a.revoked_at IS NULL
+        WHERE c.agent_id = ? AND c.approver_id = ?
+        AND (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?) < 50
         AND (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
-          AND coalesce(agent_id, 'legacy') = ?) < 10`)
-        .bind(id, tool, canonicalJSON(args), digest, summary, now, now + 300_000, agent.id, reason, Number(requirePresence), target,
-          now, now, agent.id).run());
+          AND coalesce(agent_id, 'legacy') = ?) < 10
+        AND (SELECT count(*) FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
+          AND owner_approver_id = ?) < 20`)
+        .bind(id, tool, canonicalJSON(args), digest, summary, now, now + 300_000, agent.id, reason, Number(requirePresence),
+          targeted ? owner : null, agent.id, owner, now, now, agent.id, now, owner).run());
       if (targeted) {
-        const sent = await proposeTargeted(env, db, body.approverId as string, insert, id);
+        const sent = await proposeTargeted(env, db, owner, body.approverId as string, insert, id);
         return sent instanceof Response ? sent : json({ ...fields, targeted: true, ...sent });
       }
-      if (!await insert(null)) return json({ error: "too_many_pending" }, 409);
+      if (!await insert()) return json({ error: "too_many_pending" }, 409);
+      // Without a destination the proposal still waits in the owner's queue. It is never re-routed.
+      let delivery = "none";
       if (env.STAGING_VAPID_PRIVATE_JWK) {
-        ctx.waitUntil(notifySubscribers(db, env.STAGING_VAPID_PRIVATE_JWK, id).catch(() => console.count("staging push failure")));
+        try {
+          const destinations = await db.prepare("SELECT count(*) AS n FROM staging_push_subscriptions WHERE approver_id = ?")
+            .bind(owner).first<{ n: number }>();
+          if (destinations?.n) {
+            delivery = "push";
+            ctx.waitUntil(sendTo(db, env.STAGING_VAPID_PRIVATE_JWK, owner, id).catch(() => console.count("staging push failure")));
+          }
+        } catch {
+          // A push failure never fails the proposal.
+          console.count("staging push failure");
+        }
       }
       await publish(env, "pending", id);
-      return json(fields);
+      return json({ ...fields, delivery });
     }
     case "pending": {
       const account = await link();
+      // The creator, or an agent linked to the owner. Being an approver-role agent grants no wider view.
       const { results } = await db.prepare(`SELECT ${proposalColumns}
         FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
-        AND (? = 1 OR coalesce(agent_id, 'legacy') = ?)
-        AND (target_approver_id IS NULL OR coalesce(agent_id, 'legacy') = ?
-          OR target_approver_id IN (SELECT approver_id FROM staging_companions WHERE agent_id = ?))
-        ORDER BY created_at DESC, rowid DESC LIMIT 50`).bind(Date.now(), Number(agent.isApprover), agent.id, agent.id, agent.id).all<Proposal>();
+        AND (coalesce(agent_id, 'legacy') = ?
+          OR owner_approver_id IN (SELECT approver_id FROM staging_companions WHERE agent_id = ?))
+        ORDER BY created_at DESC, rowid DESC LIMIT 50`).bind(Date.now(), agent.id, agent.id).all<Proposal>();
       return json(results.flatMap(p => {
         const view = presentation(p);
         return view ? [{ id: p.id, tool: p.tool, args: JSON.parse(p.args_json),
@@ -952,7 +1005,7 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
     case "status":
     case "redeem": {
       const observeOnly = route === "status" && body.observeOnly === true;
-      const p = await lookup(db, body.id, agent.isApprover && observeOnly ? undefined : agent.id);
+      const p = await lookup(db, body.id, observeOnly ? undefined : agent.id);
       if (!p || !await agentMaySee(db, agent, p)) return missingProposal();
       if (route === "status") {
         await expireProposal(env, p);
@@ -1116,26 +1169,28 @@ const handler = {
           if (subscribe && !env.STAGING_VAPID_PRIVATE_JWK) return json({ error: "push_unavailable" }, 503);
           if (!validEndpoint(endpoint)) return json({ error: "invalid_endpoint" }, 400);
           if (subscribe) {
-            if (body.keys !== undefined && !session) return json({ error: "unauthorized" }, 401);
+            // A device belongs to a signed-in approver. Ownerless endpoints are never sent to.
+            if (!session) return json({ error: "unauthorized" }, 401);
             const keys = await readPushKeys(body.keys);
             if (body.keys !== undefined && !keys) return json({ error: "invalid_push_keys" }, 400);
-            // The service worker reports its version (staging/assets/sw.js). Only a signed-in report counts:
-            // an anonymous refresh or a new owner clears it, and the owner's own refresh without one keeps it.
-            const swVersion = session && validSwVersion(body.swVersion) ? body.swVersion : null;
+            // The service worker reports its version (staging/assets/sw.js). A new owner clears it,
+            // and the owner's own refresh without one keeps it.
+            const swVersion = validSwVersion(body.swVersion) ? body.swVersion : null;
             await db.batch([
-              db.prepare(`DELETE FROM staging_push_subscriptions WHERE approver_id IN
+              db.prepare(`DELETE FROM staging_push_subscriptions WHERE approver_id IS NULL OR approver_id IN
                 (SELECT id FROM staging_approvers WHERE revoked_at IS NOT NULL)`),
               db.prepare(`INSERT INTO staging_push_subscriptions(endpoint, created_at, approver_id, keys_json, sw_version)
                 VALUES (?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET
-                keys_json = CASE WHEN excluded.approver_id IS NULL OR excluded.approver_id = approver_id
+                keys_json = CASE WHEN excluded.approver_id = approver_id
                   THEN coalesce(excluded.keys_json, keys_json) ELSE excluded.keys_json END,
-                sw_version = CASE WHEN excluded.approver_id IS NULL THEN NULL
-                  WHEN excluded.sw_version IS NOT NULL THEN excluded.sw_version
+                sw_version = CASE WHEN excluded.sw_version IS NOT NULL THEN excluded.sw_version
                   WHEN excluded.approver_id = approver_id THEN sw_version ELSE NULL END,
-                approver_id = coalesce(excluded.approver_id, approver_id)`)
-                .bind(endpoint, Date.now(), session?.id ?? null, keys ? JSON.stringify(keys) : null, swVersion),
-              db.prepare(`DELETE FROM staging_push_subscriptions WHERE endpoint IN
-                (SELECT endpoint FROM staging_push_subscriptions ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 10)`),
+                approver_id = excluded.approver_id`)
+                .bind(endpoint, Date.now(), session.id, keys ? JSON.stringify(keys) : null, swVersion),
+              // Keep each approver's ten newest devices. One account never trims another's.
+              db.prepare(`DELETE FROM staging_push_subscriptions WHERE approver_id = ? AND endpoint IN
+                (SELECT endpoint FROM staging_push_subscriptions WHERE approver_id = ?
+                  ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 10)`).bind(session.id, session.id),
             ]);
           } else {
             await db.prepare("DELETE FROM staging_push_subscriptions WHERE endpoint = ?").bind(endpoint).run();
@@ -1143,22 +1198,20 @@ const handler = {
           return json({ ok: true });
         }
         case "/api/proposal": {
-          const p = await lookup(db, body.id);
-          if (!p) return unavailable();
-          if (hiddenFrom(p, session)) return missingProposal();
+          // Only the owner's session reads a proposal. Unknown and foreign ids get the same 404.
+          const p = session ? await lookup(db, body.id, undefined, session.id) : null;
+          if (!session || !ownedBy(p, session)) return missingProposal();
           await expireProposal(env, p);
           const view = presentation(p);
           if (!view) return unavailable();
-          return json({ status: p.status, expiresAt: p.expires_at, ...view, ...await paymentReview(db, p, session?.id),
-            ...await waitingFor(db, p, session?.id), tool: p.tool, args: JSON.parse(p.args_json),
-            ...(p.status === "approved" && { receiptExpiresAt: p.receiptExpiresAt }),
-            // The agent id goes only to a signed-in approver, not to callers without a session.
-            ...(session && { agentId: p.agentId }) });
+          return json({ status: p.status, expiresAt: p.expires_at, ...view, ...await paymentReview(db, p, session.id),
+            ...await waitingFor(db, p, session.id), tool: p.tool, args: JSON.parse(p.args_json),
+            ...(p.status === "approved" && { receiptExpiresAt: p.receiptExpiresAt }), agentId: p.agentId });
         }
         case "/api/pending": {
           if (!session) return json({ error: "unauthorized" }, 401);
           const { results } = await db.prepare(`SELECT ${proposalColumns} FROM staging_proposals
-            WHERE status = 'pending' AND expires_at > ? AND (target_approver_id IS NULL OR target_approver_id = ?)
+            WHERE status = 'pending' AND expires_at > ? AND owner_approver_id = ?
             ORDER BY created_at DESC, rowid DESC LIMIT 20`).bind(Date.now(), session.id).all<Proposal>();
           return json(results.flatMap(p => {
             const view = presentation(p);
@@ -1166,9 +1219,10 @@ const handler = {
           }));
         }
         case "/api/pending/latest": {
+          if (!session) return json({ id: null });
           const row = await db.prepare(`SELECT id FROM staging_proposals WHERE status = 'pending' AND expires_at > ?
-            AND (target_approver_id IS NULL OR target_approver_id = ?)
-            ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(Date.now(), session?.id ?? null).first<{ id: string }>();
+            AND owner_approver_id = ?
+            ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(Date.now(), session.id).first<{ id: string }>();
           return json({ id: row?.id ?? null });
         }
         case "/api/enroll/start": {
@@ -1273,10 +1327,9 @@ const handler = {
           return sessionResponse({ signedIn: false }, "");
         }
         case "/api/approval/start": {
-          if (body.proposalId !== undefined) {
-            const target = await lookup(db, body.proposalId);
-            if (target && hiddenFrom(target, session)) return missingProposal();
-          }
+          // Deciding a proposal needs its owner's session. Only practice challenges work without one.
+          const target = body.proposalId === undefined ? null : session ? await lookup(db, body.proposalId, undefined, session.id) : null;
+          if (body.proposalId !== undefined && !ownedBy(target, session)) return missingProposal();
           const credential = await db.prepare(`SELECT p.id FROM approval_passkeys p LEFT JOIN staging_approvers a ON a.id = p.approver_id
             WHERE p.id = ? AND p.revoked_at IS NULL AND a.revoked_at IS NULL
             AND (p.approver_id = ? OR (? IS NULL AND p.user_handle = ?))`)
@@ -1287,13 +1340,14 @@ const handler = {
           });
           const id = crypto.randomUUID();
           const now = Date.now();
-          if (body.proposalId !== undefined) {
-            const p = await lookup(db, body.proposalId);
-            if (p?.status !== "pending") return unavailable();
+          if (target) {
+            const p = target;
+            if (p.status !== "pending") return unavailable();
             const presence = p.require_presence && session
               ? await acceptedPresence(db, p.id, p.action_hash, session.id, id) : undefined;
             if (presence === "expired") return json({ error: "presence_expired" }, 409);
             if (p.require_presence && !presence) return json({ error: "presence_required", ...await errorWaitingFor(db, p, session?.id) }, 409);
+            const owner = session!.id;
             if (presence) options.challenge = presence.nonce;
             // A re-check can supersede the result bound to a pending passkey prompt.
             // Retire only that stale prompt before linking its replacement.
@@ -1304,9 +1358,9 @@ const handler = {
                   AND NOT EXISTS (SELECT 1 FROM current_presence r WHERE r.id = challenges.presence_id)`)
                 .bind(p.id, now),
               db.prepare(`UPDATE staging_proposals SET challenge_id = ? WHERE id = ? AND status = 'pending'
-                AND expires_at > ? AND (challenge_id IS NULL OR challenge_id IN
+                AND owner_approver_id = ? AND expires_at > ? AND (challenge_id IS NULL OR challenge_id IN
                   (SELECT id FROM challenges WHERE status = 'pending' AND expires_at <= ?))`)
-                .bind(id, p.id, now, now),
+                .bind(id, p.id, owner, now, now),
               db.prepare(`INSERT INTO challenges (id, action_hash, summary, nonce, prompt, created_at, expires_at,
                 approval_credential_id, approval_audience, presence_id, presence_hash)
                 SELECT challenge_id, action_hash, summary, ?, 'passkey', ?, min(expires_at, ?), ?, ?, ?, ?
@@ -1328,27 +1382,30 @@ const handler = {
           const abandoned = await db.prepare(`UPDATE challenges SET expires_at = 0
             WHERE id = ? AND approval_audience = ? AND status = 'pending' AND expires_at > ?
             AND EXISTS (SELECT 1 FROM staging_proposals s WHERE s.id = ? AND s.challenge_id = challenges.id
+              AND s.owner_approver_id = ?
               AND s.action_hash = challenges.action_hash AND s.status = 'pending' AND s.expires_at > ?)
             AND EXISTS (SELECT 1 FROM approval_passkeys p
               JOIN staging_approvers a ON a.id = p.approver_id
               JOIN staging_sessions session ON session.approver_id = a.id
               WHERE p.id = challenges.approval_credential_id AND p.revoked_at IS NULL AND a.revoked_at IS NULL
                 AND session.token_hash = ? AND session.expires_at > ? AND session.revoked_at IS NULL)
-            RETURNING id`).bind(field(body.id), audience, now, field(body.proposalId), now, session.token_hash, now)
+            RETURNING id`).bind(field(body.id), audience, now, field(body.proposalId), session.id, now, session.token_hash, now)
             .first<{ id: string }>();
           return abandoned ? json({ abandoned: true }) : unavailable();
         }
         case "/api/approval/finish": {
           const id = field(body.id);
-          const scoped = await db.prepare("SELECT target_approver_id AS targetApproverId FROM staging_proposals WHERE challenge_id = ?")
-            .bind(id).first<{ targetApproverId: string | null }>();
-          if (scoped?.targetApproverId && scoped.targetApproverId !== session?.id) return missingProposal();
+          // A proposal's challenge is finished only by its owner's session and passkey.
+          const scoped = await db.prepare("SELECT owner_approver_id AS ownerApproverId FROM staging_proposals WHERE challenge_id = ?")
+            .bind(id).first<{ ownerApproverId: string | null }>();
+          if (scoped && (!session || scoped.ownerApproverId !== session.id)) return missingProposal();
           const snapshot = await db.prepare(`SELECT c.nonce, c.expires_at AS deadline, c.presence_id, s.require_presence, c.action_hash AS actionHash, s.id AS proposalId, p.id, p.user_handle AS userHandle, p.public_key AS publicKey, p.counter
               FROM challenges c JOIN approval_passkeys p ON p.id = c.approval_credential_id
               LEFT JOIN staging_proposals s ON s.challenge_id = c.id
               LEFT JOIN staging_approvers a ON a.id = p.approver_id
               WHERE c.id = ? AND c.status = 'pending' AND c.approval_audience = ?
-                AND c.expires_at > 0 AND (s.id IS NULL OR (s.status = 'pending' AND s.expires_at > ?))
+                AND c.expires_at > 0 AND (s.id IS NULL OR (s.status = 'pending' AND s.expires_at > ?
+                  AND s.owner_approver_id = p.approver_id))
                 AND p.revoked_at IS NULL AND a.revoked_at IS NULL
                 AND (p.approver_id = ? OR (? IS NULL AND p.user_handle = ?))`)
             .bind(id, audience, Date.now(), session?.id ?? null, session?.id ?? null, userHandle).first<Credential & { deadline: number; nonce: string; actionHash: string; proposalId: string | null; presence_id: string | null; require_presence: number }>();
@@ -1367,8 +1424,8 @@ const handler = {
           if (!token) return json({ error: "passkey_or_approval_refused" }, 403);
           if (!proposalId) return json({ token });
           const stored = await db.prepare(`UPDATE staging_proposals SET status = 'approved', token = ?, decided_by = 'passkey', decided_at = ?
-            WHERE id = ? AND challenge_id = ? AND action_hash = ? AND status = 'pending' RETURNING id`)
-            .bind(token, Date.now(), proposalId, id, digest).first();
+            WHERE id = ? AND challenge_id = ? AND action_hash = ? AND status = 'pending' AND owner_approver_id = ? RETURNING id`)
+            .bind(token, Date.now(), proposalId, id, digest, session?.id ?? null).first();
           if (!stored) return unavailable();
           await publish(env, "approved", proposalId);
           return json({ approved: true });
@@ -1383,13 +1440,13 @@ const handler = {
           if (cleanNote && cleanNote.length > 200) return json({ error: "invalid_note" }, 400);
           const decision = [session?.id ?? "rejected", reason ?? null, cleanNote, Date.now()];
           if (body.proposalId !== undefined) {
-            const target = await lookup(db, body.proposalId);
-            if (target && hiddenFrom(target, session)) return missingProposal();
+            const target = session ? await lookup(db, body.proposalId, undefined, session.id) : null;
+            if (!ownedBy(target, session)) return missingProposal();
           }
           if (session && body.proposalId) {
             const rejected = await db.prepare(`UPDATE staging_proposals SET status = 'rejected', decided_by = ?, reject_reason = ?, reject_note = ?, decided_at = ?
               WHERE id = ? AND require_presence = 1 AND status = 'pending' AND expires_at > ?
-                AND (target_approver_id IS NULL OR target_approver_id = ?)
+                AND owner_approver_id = ?
                 AND NOT EXISTS (SELECT 1 FROM approval_receipts WHERE challenge_id = staging_proposals.challenge_id)
               RETURNING id`).bind(...decision, field(body.proposalId), Date.now(), session.id).first<{ id: string }>();
             if (rejected) {
@@ -1404,7 +1461,7 @@ const handler = {
                 WHERE p.id = ? AND p.challenge_id = challenges.id AND p.require_presence = 0))
               AND NOT EXISTS (SELECT 1 FROM staging_proposals p WHERE p.challenge_id = challenges.id
                 AND (p.action_hash <> challenges.action_hash OR p.status <> 'pending'
-                  OR (p.target_approver_id IS NOT NULL AND p.target_approver_id IS NOT ?)))
+                  OR p.owner_approver_id IS NULL OR p.owner_approver_id IS NOT ?))
             RETURNING id`)
             .bind(field(body.id), audience, Date.now(), body.proposalId ? field(body.proposalId) : null,
               field(body.proposalId), session?.id ?? null).first<{ id: string }>();

@@ -206,7 +206,7 @@ export function seedSql(data, now) {
     }
     insert(
       "staging_proposals",
-      "id,tool,args_json,action_hash,summary,status,challenge_id,created_at,expires_at,agent_id,reason,decided_by,decided_at,require_presence",
+      "id,tool,args_json,action_hash,summary,status,challenge_id,created_at,expires_at,agent_id,reason,decided_by,decided_at,require_presence,owner_approver_id",
       p.id,
       p.tool,
       JSON.stringify(p.args),
@@ -221,6 +221,7 @@ export function seedSql(data, now) {
       p.rule ? "policy:" + p.rule.id : p.record ? "passkey" : p.status === "rejected" ? "rejected" : null,
       p.decidedAt,
       Number(p.requirePresence),
+      owner,
     );
   }
   return statements.join(";\n") + ";";
