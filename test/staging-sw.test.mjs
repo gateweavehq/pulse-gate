@@ -39,11 +39,12 @@ function worker(script = source) {
       async claim() { calls.push(["claim"]); },
     },
   };
-  const state = { online: true, posts: [] };
+  const state = { online: true, posts: [], postStatus: 200 };
   async function fetch(request, options) {
     calls.push(["fetch", request.url ?? request, options?.cache]);
     if (options?.method === "POST") state.posts.push({ url: request, credentials: options.credentials, body: JSON.parse(options.body) });
     if (!state.online) throw new TypeError("offline");
+    if (options?.method === "POST") return new Response(null, { status: state.postStatus });
     return new Response("live");
   }
   vm.runInNewContext(script, { self, caches, fetch, URL, Request, Response });
@@ -330,13 +331,74 @@ test("an already active worker reports on the first app navigation and never wit
   }
 });
 
-test("a failed report is retried on the next app navigation", async () => {
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+// Each case fails the first report, then checks that a later signed-in app navigation reports.
+const retryCases = {
+  async offline(env) {
+    env.state.online = false;
+    await env.dispatch("activate");
+    await settle();
+    env.state.online = true;
+  },
+  async "signed out (401)"(env) {
+    env.state.postStatus = 401;
+    await env.dispatch("activate");
+    await env.load("/");
+    await settle();
+    env.state.postStatus = 200;
+  },
+  async "server error (500)"(env) {
+    env.state.postStatus = 500;
+    await env.dispatch("activate");
+    await settle();
+    env.state.postStatus = 200;
+  },
+  async "no subscription yet"(env) {
+    const pushManager = env.registration.pushManager;
+    env.registration.pushManager = { async getSubscription() { return null; } };
+    await env.dispatch("activate");
+    await env.load("/");
+    await settle();
+    assert.equal(env.state.posts.length, 0);
+    env.registration.pushManager = pushManager;
+  },
+};
+
+async function checkRetry(script, name) {
+  const env = worker(script);
+  const { endpoint, keys } = withSubscription(env);
+  await retryCases[name](env);
+  const failed = env.state.posts.length;
+  // The next signed-in navigation reports, and once it has succeeded nothing reports again.
+  await env.load("/");
+  await settle();
+  assert.equal(env.state.posts.length, failed + 1, name);
+  assert.deepEqual(env.state.posts.at(-1).body, { endpoint, keys, swVersion: reportedVersion });
+  await env.load("/");
+  await env.load("/index.html");
+  await settle();
+  assert.equal(env.state.posts.length, failed + 1, name + ": no report after a success");
+}
+
+for (const name of Object.keys(retryCases)) {
+  test(`a version report that fails (${name}) is retried on the next app navigation`, async () => {
+    await checkRetry(source, name);
+  });
+}
+
+test("concurrent navigations share one version report", async () => {
   const env = worker();
   withSubscription(env);
-  env.state.online = false;
-  await env.dispatch("activate");
-  env.state.online = true;
-  await env.load("/");
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(env.state.posts.length, 2);
+  await Promise.all([env.load("/"), env.load("/"), env.load("/index.html")]);
+  await settle();
+  assert.equal(env.state.posts.length, 1);
+});
+
+test("break check: latching on the first attempt breaks the retry", async () => {
+  const latched = source.replace(/(if \(reported\) return Promise\.resolve\(\);)/, "$1\n  reported = true;");
+  assert.notEqual(latched, source);
+  for (const name of Object.keys(retryCases)) {
+    await assert.rejects(checkRetry(latched, name), assert.AssertionError, name);
+  }
 });

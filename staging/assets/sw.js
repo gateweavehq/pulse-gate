@@ -49,13 +49,15 @@ self.addEventListener("activate", (event) => {
 });
 
 let reported = false;
+let reporting = null;
 
 // Records this worker's version with the push subscription. The server keeps it only for a
-// signed-in session and only with the subscription's keys. A failure leaves the version unknown.
+// signed-in session and only with the subscription's keys. Only a 2xx answer counts: when offline,
+// signed out (401), on a server error or without a subscription yet, the next app navigation tries again.
 function reportVersion() {
   if (reported) return Promise.resolve();
-  reported = true;
-  return Promise.resolve()
+  if (reporting) return reporting;
+  reporting = Promise.resolve()
     .then(() => self.registration.pushManager?.getSubscription())
     .then((sub) => {
       const keys = sub?.toJSON?.().keys;
@@ -66,11 +68,17 @@ function reportVersion() {
         cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ endpoint: sub.endpoint, keys, swVersion }),
+      }).then((response) => {
+        if (response.ok) reported = true; // version-report-latch
       });
     })
     .catch(() => {
-      reported = false;
+      // Left unreported, so the next app navigation retries.
+    })
+    .finally(() => {
+      reporting = null;
     });
+  return reporting;
 }
 
 async function navigate(request) {
