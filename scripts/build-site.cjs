@@ -37,6 +37,7 @@ for (const file of ["index.html", "beta.html", "beta.js", "privacy.html", "404.h
   fs.copyFileSync(path.join(root, "web", file), path.join(site, file));
 }
 fs.copyFileSync(path.join(root, "logo-wordmark.svg"), path.join(site, "logo-wordmark.svg"));
+fs.copyFileSync(path.join(root, "brand/svg/gateweave-mark.svg"), path.join(site, "gateweave-mark.svg"));
 fs.copyFileSync(path.join(root, "brand/svg/lockup-adaptive.svg"), path.join(site, "logo-lockup.svg"));
 fs.copyFileSync(path.join(root, "brand/svg/ring-favicon.svg"), path.join(site, "favicon.svg"));
 fs.cpSync(path.join(root, "staging/assets"), staging, { recursive: true });

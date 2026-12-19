@@ -61,6 +61,12 @@ files["monolith-p-app-icon.svg"] = head(1024, 1024, "PulseGate") +
   `<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${C.emerald}"/><stop offset=".5" stop-color="${C.green}"/><stop offset="1" stop-color="${C.deep}"/></linearGradient></defs>` +
   `<rect width="1024" height="1024" rx="230" fill="url(#bg)"/><g transform="translate(174 174) scale(6.76)">${monolith(C.cream, "pi")}</g></svg>`;
 
+// The Gateweave company mark, for the "by Gateweave" byline. Same geometry as the Gateweave site's tile.
+files["gateweave-mark.svg"] = head(32, 32, "Gateweave") + `<rect width="32" height="32" rx="8" fill="#18181b"/>` +
+  `<path d="M21.66 11.89A7 7 0 1 0 23 16" fill="none" stroke="#fafafa" stroke-width="3"/>` +
+  `<path d="M16.5 16H23.2" fill="none" stroke="#8b93ff" stroke-width="3" stroke-linecap="round"/>` +
+  `<circle cx="16.5" cy="16" r="2.4" fill="#8b93ff"/></svg>`;
+
 for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, "svg", name), body + "\n");
 fs.copyFileSync(path.join(dir, "svg", "ring-adaptive.svg"), path.join(dir, "..", "logo-light.svg"));
 console.log(Object.keys(files).length + " files");
