@@ -113,7 +113,7 @@ After verifying account sign-in, remove `STAGING_ACCESS_KEY` from local configur
 
 ## Agent handoff
 
-Apply all migrations through `0019_targeted_test_proposal.sql` before publishing
+Apply all migrations through `0021_connectivity_pings.sql` before publishing
 the staging Worker and assets. Requests pending when 0012 is applied stay
 passkey-only until they expire (at most 5 minutes). Wait 5 minutes before
 demonstrating enforcement, then create a fresh request.
@@ -243,7 +243,7 @@ wrangler deploy --config "$config"
 
 To revoke a D1-backed agent, run `node scripts/agent-key.mjs --revoke <agent-id>` and apply its output to the staging database with the same operator credentials. New requests are refused after the update. Each live object checks its connected recipients before broadcasting and closes revoked or untagged sockets at that point.
 
-The migration command must apply through `0019_targeted_test_proposal.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
+The migration command must apply through `0021_connectivity_pings.sql` before deploying. Launch the companion with `PULSEGATE_AGENT_KEY` set from its companion file. The legacy key and active keys named exactly `companion` have the approver role. They can open the shared queue, list all pending proposals, and observe any proposal through its live socket or an HTTP status request with `observeOnly: true`. Other agents can list and observe only their own proposals. Only the owner can claim or redeem a receipt over HTTP or MCP.
 
 ```sh
 export PULSEGATE_STAGING_URL='https://<staging-host>'
@@ -281,6 +281,18 @@ A test proposal can go to one approver instead of everyone. It is off unless the
 An authenticated agent sends the usual `POST /api/agent/propose` body with `"approverId"` added. The Worker sends the push only if that active approver has exactly one push subscription and it is a `web.push.apple.com` endpoint. Anything else is refused, with nothing stored and nothing sent: `unknown_approver` (404), `no_push_destination`, `ambiguous_push_destination` or `non_apple_push_destination` (409). It never falls back to a broadcast. The push is attempted once, without retries, and the response includes `pushStatus`, the push service's HTTP status (or `null` if the request failed).
 
 The proposal stays out of the shared queue, the approver listing and the latest-pending lookup. Its card, approval, rejection, expiry and history are available only to the target approver's session. Other accounts get 404. Approver-role agents can observe it only when they created it or are linked to the target approver.
+
+### Connectivity ping (staging only)
+
+The ping sends one neutral push to check that one approver's Android (FCM) registration is reachable. It is off unless the staging deployment sets the variable `STAGING_CONNECTIVITY_PING` to a fresh nonce of 16 to 64 URL-safe characters (for example `openssl rand -hex 16`) next to `STAGING_ENABLED="true"`. Any other value, `"1"` included, leaves it off. It is also refused when `STAGING_ORIGIN` is a production host. MCP cannot reach it, and the production Worker has no such route. `STAGING_TARGETED_TEST_PUSH` does not turn it on. Apply migrations `0020_push_sw_version.sql` and `0021_connectivity_pings.sql` first. Leave the variable out of shared configs and deploy again without it after the test.
+
+An authenticated agent (the same agent key auth as the targeted test proposal) sends `POST /api/agent/connectivity-ping` with `{"approverId": "<id>"}`. The Worker sends the push only if that active approver has exactly one push subscription, it is an `fcm.googleapis.com` endpoint with payload keys, and its service worker reported the current version. Anything else is refused and nothing is sent: `invalid_approver` (400), `unknown_approver` (404), or 409 with `no_push_destination`, `ambiguous_push_destination`, `apple_push_destination`, `non_fcm_push_destination`, `no_payload_keys`, `stale_service_worker` or `already_sent`. It never falls back to a broadcast. The push is attempted once, without retries, and the response is `{"sent": true, "kind": "connectivity", "pushStatus": <status or null>}`. Nothing is queued, and the subscription is left as it is whatever the push service answers.
+
+**Single use.** Each dispatch is recorded in `staging_connectivity_pings` with a SHA-256 hash of the approver ID, the flag nonce, the time and the push service's status (`failed` if the request failed). The slot is claimed atomically before the send. A second ping to the same approver with the same nonce within 24 hours gets `already_sent` (409) and nothing is sent. Deploying with a new nonce allows exactly one more. A refusal before the claim, such as `stale_service_worker`, does not use up the slot.
+
+The payload is `{"v": 2, "kind": "connectivity"}`. It has no proposal, approval ID, link, amount or user data. The service worker shows "PulseGate connection test. No action needed.", sets no badge, and a tap focuses or opens the app root, never `#pending`.
+
+**Worker version check.** An older service worker shows "A request is waiting for your approval" for any push, so the ping requires the new one. `staging/assets/sw.js` sets `swVersion` (now `v9`, also the cache name suffix) and answers a `{type: "SW_VERSION"}` message with it. When the worker activates, and on each app navigation until a report succeeds, it posts its push subscription with `swVersion` to `/api/push/subscribe`. Only a 2xx answer counts. When it is offline, signed out (401), hits a server error or has no subscription yet, the next app navigation tries again. The server stores the version only for a signed-in session (`staging_push_subscriptions.sw_version`). An anonymous refresh or another approver taking the endpoint clears it. `connectivitySwVersion` in `worker/connectivity.mts` must match `swVersion`, and a test checks that. Before dispatch, the owner opens the installed app once on the Android while signed in. If the update banner appears, they tap Reload so the new worker takes over and the app reloads. The ping itself is the check: it answers `stale_service_worker` and sends nothing until the new worker has reported. Bump both constants together with any later change to the worker.
 
 ## Tracing with Sentry
 

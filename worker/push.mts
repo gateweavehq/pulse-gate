@@ -49,11 +49,15 @@ export async function readPushKeys(value: unknown): Promise<PushKeys | undefined
   } catch { return; }
 }
 
-export async function sendApprovalPush(endpoint: string, jwk: JsonWebKey, id: string, keys?: PushKeys) {
+export function sendApprovalPush(endpoint: string, jwk: JsonWebKey, id: string, keys?: PushKeys) {
+  return sendPush(endpoint, jwk, { type: "approval-waiting", id }, keys);
+}
+
+export async function sendPush(endpoint: string, jwk: JsonWebKey, payload: object, keys?: PushKeys) {
   if (!validEndpoint(endpoint)) throw new Error("Invalid push endpoint");
   const headers: Record<string, string> = await vapidHeaders(endpoint, jwk, "https://pulse-staging.gateweave.com", Date.now());
   const body = keys && await encryptNotification({ endpoint, expirationTime: null, keys },
-    new TextEncoder().encode(JSON.stringify({ type: "approval-waiting", id })));
+    new TextEncoder().encode(JSON.stringify(payload)));
   if (body) {
     headers["Content-Encoding"] = "aes128gcm";
     headers["Content-Type"] = "application/octet-stream";

@@ -1,5 +1,11 @@
+// Bump swVersion with any change here. The worker reports it with its push subscription when it
+// activates and on the first app navigation it serves, and the staging connectivity ping refuses
+// a destination whose worker reported another version (or none).
+const swVersion = "v9";
 const cachePrefix = "pulsegate-root-shell-";
-const cacheName = cachePrefix + "v8";
+const cacheName = cachePrefix + swVersion;
+const connectivityText = "PulseGate connection test. No action needed.";
+const connectivityTag = "pulsegate-connectivity";
 const index = "/";
 const assets = [
   index,
@@ -25,6 +31,7 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") event.waitUntil(self.skipWaiting());
+  else if (event.data?.type === "SW_VERSION") event.ports?.[0]?.postMessage({ swVersion });
 });
 
 self.addEventListener("activate", (event) => {
@@ -36,9 +43,43 @@ self.addEventListener("activate", (event) => {
           keys.filter((key) => key.startsWith(cachePrefix) && key !== cacheName).map((key) => caches.delete(key)),
         ),
       )
-      .then(() => self.clients.claim()),
+      .then(() => self.clients.claim())
+      .then(reportVersion),
   );
 });
+
+let reported = false;
+let reporting = null;
+
+// Records this worker's version with the push subscription. The server keeps it only for a
+// signed-in session and only with the subscription's keys. Only a 2xx answer counts: when offline,
+// signed out (401), on a server error or without a subscription yet, the next app navigation tries again.
+function reportVersion() {
+  if (reported) return Promise.resolve();
+  if (reporting) return reporting;
+  reporting = Promise.resolve()
+    .then(() => self.registration.pushManager?.getSubscription())
+    .then((sub) => {
+      const keys = sub?.toJSON?.().keys;
+      if (!sub || !keys) return;
+      return fetch(new URL("/api/push/subscribe", self.location.origin).href, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: sub.endpoint, keys, swVersion }),
+      }).then((response) => {
+        if (response.ok) reported = true; // version-report-latch
+      });
+    })
+    .catch(() => {
+      // Left unreported, so the next app navigation retries.
+    })
+    .finally(() => {
+      reporting = null;
+    });
+  return reporting;
+}
 
 async function navigate(request) {
   try {
@@ -65,6 +106,8 @@ self.addEventListener("fetch", (event) => {
   ) {
     event.respondWith(fetch(request, { cache: "no-store" }));
   } else if (request.mode === "navigate" && (url.pathname === index || url.pathname === "/index.html")) {
+    // Opening the app once lets an already active worker report its version too.
+    event.waitUntil?.(reportVersion());
     event.respondWith(navigate(request));
   } else if (assets.includes(url.pathname) && url.pathname !== index) {
     // Network first, so a deploy reaches installed apps at once; the cached copy is only an offline fallback.
@@ -76,6 +119,10 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
+function isConnectivity(payload) {
+  return payload?.v === 2 && payload?.kind === "connectivity";
+}
+
 function validId(id) {
   return typeof id === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(id);
 }
@@ -86,6 +133,11 @@ self.addEventListener("push", (event) => {
     payload = event.data?.json();
   } catch {
     // Unknown data still opens the authenticated inbox without a request ID.
+  }
+  if (isConnectivity(payload)) {
+    // Neutral test: fixed text, no badge, no request ID and no inbox action.
+    event.waitUntil(self.registration.showNotification(connectivityText, { tag: connectivityTag, data: { kind: "connectivity" } }));
+    return; // connectivity-early-return
   }
   const badge = Promise.resolve()
     .then(() => self.registration.setAppBadge?.())
@@ -100,6 +152,25 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  if (event.notification.data?.kind === "connectivity") {
+    // Focus or open the app root only: never #pending or an approval.
+    event.waitUntil(
+      (async () => {
+        const windows = await self.clients.matchAll?.({ type: "window" });
+        const client = windows?.find((item) => new URL(item.url).pathname === index);
+        if (client) {
+          try {
+            await client.focus();
+            return;
+          } catch {
+            // Fall back to a new window if the existing one is unavailable.
+          }
+        }
+        await self.clients.openWindow(index);
+      })(),
+    );
+    return; // connectivity-click-return
+  }
   const id = event.notification.data?.id;
   event.waitUntil(
     (async () => {
