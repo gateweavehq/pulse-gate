@@ -497,13 +497,13 @@ test("signup order determines rank, and a departure promotes the earliest confir
   const { env, signup, call, messages, link } = setup(t);
   env.BETA_SEATS = "2";
   for (let i = 0; i < 4; i++) assert.equal((await signup(i + address)).seatsFull, i >= 2);
-  // place is the rank among confirmed signups in signup order, so it moves as earlier signups confirm or leave.
+  // place is the held-place rank in signup order, as shown at signup; seat follows the confirmed order.
   const check = async (i, seat, place) => {
     assert.equal(await call(link("confirm", messages[i]), 303), origin + `/beta?confirmed=1&seat=${seat}&place=${place}`);
   };
-  await check(3, 1, 1);
-  await check(2, 1, 1);
-  await check(1, 1, 1);
+  await check(3, 1, 4);
+  await check(2, 1, 3);
+  await check(1, 1, 2);
   await check(0, 1, 1);
   await check(2, 0, 3);
   await check(3, 0, 4);
@@ -744,10 +744,28 @@ test("resend gives a full 48 hours for confirmation and both cleanup paths", asy
   await worker.scheduled({}, env);
   await signup("c" + address);
   assert.equal(rows().length, 3);
-  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1&place=1");
+  // The first address is still inside its own 48 hours, so it still holds place 1.
+  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1&place=2");
   t.mock.timers.tick(1);
   await worker.scheduled({}, env);
   assert.deepEqual(rows().map(row => row.position), [2, 3]);
+});
+
+test("confirming out of order keeps each person's signup place and never repeats one", async t => {
+  const { signup, call, messages, link } = setup(t);
+  startClock(t);
+  await signup("a" + address);
+  await signup("b" + address);
+  const shown = new Set();
+  const confirm = async (i, place) => {
+    const location = await call(link("confirm", messages[i]), 303);
+    assert.equal(location, origin + "/beta?confirmed=1&seat=1&place=" + place);
+    shown.add(new URL(location).searchParams.get("place"));
+  };
+  await confirm(1, 2);
+  await confirm(0, 1);
+  assert.equal(shown.size, 2);
+  await confirm(1, 2);
 });
 
 test("blocked and failed resends preserve the last delivered link and expiry", async t => {

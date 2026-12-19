@@ -354,18 +354,22 @@ async function followLink(url: URL, env: Env, action: "confirm" | "leave", seats
     `).bind(now, id, digest).run();
     return redirect("left=" + Number(result.meta.changes === 1));
   }
-  const [confirmed, rank] = await db.batch([
+  const own = "(SELECT position FROM beta_signups WHERE id = ?)";
+  const [confirmed, rank, held] = await db.batch([
     db.prepare(`
       UPDATE beta_signups SET confirmed_at = COALESCE(confirmed_at, ?)
       WHERE id = ? AND confirm_token_hash = ? AND left_at IS NULL
         AND (confirmed_at IS NOT NULL OR mail_sent_at >= ?)
       RETURNING position
     `).bind(now, id, digest, now - 2 * day),
-    db.prepare(`${activeCount} AND position <= (SELECT position FROM beta_signups WHERE id = ?)`).bind(id),
+    // The seat follows the confirmed order; the place is the same held-place rank the signup response showed.
+    db.prepare(`${activeCount} AND position <= ${own}`).bind(id),
+    db.prepare(`${occupied} AND position <= ${own}`).bind(now - 2 * day, id),
   ]);
   if (!confirmed.results.length) return redirect(failure);
   const n = (rank.results[0] as { "COUNT(*)": number })["COUNT(*)"];
-  return redirect(`confirmed=1&seat=${Number(n <= seats)}&place=${n}`);
+  const place = (held.results[0] as { "COUNT(*)": number })["COUNT(*)"];
+  return redirect(`confirmed=1&seat=${Number(n <= seats)}&place=${place}`);
 }
 
 export default {
