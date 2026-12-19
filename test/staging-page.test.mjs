@@ -2558,7 +2558,7 @@ test("browser cues guard and prime speech, show the arrow and give specific retr
     "Turn now and hold",
     "Look back at the camera", "Hold still"]) assert.ok(js.includes(text));
   for (const [reason, message] of [
-    ["no_face", "We couldn’t keep your face in view. Face a light and hold the phone steady."],
+    ["no_face", "We lost your face. Keep your face in view and hold the phone steady in even light."],
     ["step_missed:", "We didn't see the whole turn. Turn when you hear 'turn now', hold until 'look back', then face the camera."],
     ["no_live_signal", "We couldn't read a live signal. Face a window or a lamp and hold still before and after the turn."],
     ["too_short", "The video was too short. Keep this page open during the check."],
@@ -2581,14 +2581,21 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
   });
   let cameras = 0, stops = 0, starts = 0, pass = false;
   const timers = new Map(), tones = [], uploads = [];
+  const secondTimers = new Set();
+  const poll = Promise.withResolvers();
+  const wait = test.mock.method(context, "showLiveWait");
   let firstUpload;
   assert.match(readFileSync("staging/assets/index.html", "utf8"), /id="live-hold"/);
   const cues = [{ start: 2000, prepare: 5000, first: 7000, second: 9500, end: 11500 }];
   const spoken = [];
   Object.assign(context, {
     AbortController, Blob,
-    setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
-    clearTimeout(ms) { timers.delete(ms); },
+    setTimeout(fn, ms) {
+      if (ms === 1000) { secondTimers.add(fn); return fn; }
+      timers.set(ms, fn);
+      return ms;
+    },
+    clearTimeout(id) { timers.delete(id); secondTimers.delete(id); },
     MediaRecorder: class {
       static isTypeSupported(type) { return type === "video/mp4"; }
       start() { this.state = "recording"; }
@@ -2628,7 +2635,10 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
       pass = uploads.length === 4 && init.body === firstUpload;
       return Response.json({ pass, reason: pass ? null : uploads.length === 1 ? "no_face" : "step_missed:turn-right" });
     }
-    if (url === "/api/proposal") return Response.json({ status: "pending", presenceReady: pass });
+    if (url === "/api/proposal") {
+      if (pass) await poll.promise;
+      return Response.json({ status: "pending", presenceReady: pass });
+    }
     assert.fail(url);
   };
   vm.runInContext("liveAvailable = undefined; syncPresence()", context);
@@ -2664,7 +2674,7 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
     await flush();
     assert.deepEqual(tones.splice(0), cues.flatMap(c => [c.first / 1000, c.second / 1000]));
     timers.get(0)();
-    assert.equal(node("live-status").textContent, "Face the camera · 2");
+    assert.match(node("live-status").textContent, /Starting in 2/);
     for (const cue of cues) {
       timers.get(cue.start)();
       timers.get(cue.prepare)();
@@ -2695,7 +2705,15 @@ test("browser camera is hidden on 404, waits for consent, follows server tones, 
       assert.match(node("live-status").textContent, /Retrying/);
       assert.equal(node("live-wait").hidden, false);
       assert.deepEqual(uploads[2], ["/api/live/submit?nonce=nonce3", "video/mp4", 3]);
-      timers.get(1000)();
+      // The elapsed tick and the retry have independent handles at the same deadline.
+      assert.equal(secondTimers.size, 2);
+      for (const fn of [...secondTimers]) { secondTimers.delete(fn); fn(); }
+      await flush();
+      assert.equal(wait.mock.callCount(), 3);
+      assert.equal(secondTimers.size, 0);
+      assert.equal(node("live-wait").hidden, true);
+      assert.match(node("live-status").textContent, /passed.*Updating/);
+      poll.resolve();
     }
     await done;
     assert.deepEqual(uploads.at(-1), ["/api/live/submit?nonce=nonce" + i, "video/mp4", i]);
@@ -2878,6 +2896,7 @@ test("the camera counts down from the schedule and pending checks count up witho
   assert.equal(node("live-phase-name").textContent, "Preview");
   assert.equal(node("live-remaining").textContent, "");
   const upload = Promise.withResolvers();
+  node("live-budget").textContent = "Allow about 25 seconds to send and check.";
   deferUpload(upload.promise);
   button.onclick();
   await flush();
@@ -2892,22 +2911,26 @@ test("the camera counts down from the schedule and pending checks count up witho
   assert.equal(node("live-camera").srcObject, null);
   assert.equal(node("live-wait").hidden, false);
   assert.equal(node("live-elapsed").textContent, "0s");
-  assert.match(node("live-estimate").textContent, /after upload/);
-  setTime(44200);
+  assert.equal(node("live-estimate").textContent, node("live-budget").textContent);
+  setTime(90999);
   const late = timers.get(1000);
   late();
-  assert.equal(node("live-elapsed").textContent, "28s");
-  assert.match(node("live-estimate").textContent, /longer/);
+  assert.equal(node("live-elapsed").textContent, "74s");
+  assert.equal(node("live-estimate").textContent, node("live-budget").textContent);
+  setTime(91000);
+  late();
+  assert.equal(node("live-elapsed").textContent, "75s");
+  assert.match(node("live-estimate").textContent, /Still waiting/);
   assert.match(node("live-status").textContent, /checking video/);
   node("live-dialog").close = () => {};
   node("live-dismiss").onclick();
   assert.equal(node("live-wait").hidden, true);
   assert.equal(timers.has(1000), false);
-  setTime(60000);
+  setTime(110000);
   late();
   upload.resolve(Response.json({ pass: true }));
   await done;
-  assert.equal(node("live-elapsed").textContent, "28s");
+  assert.equal(node("live-elapsed").textContent, "75s");
   assert.doesNotMatch(node("live-status").textContent, /passed/);
 });
 

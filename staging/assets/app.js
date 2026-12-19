@@ -443,8 +443,14 @@ function syncLive(state) {
     .catch(() => { liveAvailable = undefined; });
 }
 
-function stopCapture(attempt) {
+function stopLiveWait(attempt) {
   clearTimeout(attempt.waitTimer);
+  attempt.waitTimer = null;
+  if (liveAttempt === attempt) byId("live-wait").hidden = true;
+}
+
+function stopCapture(attempt) {
+  stopLiveWait(attempt);
   attempt.closeGuide?.();
   attempt.closeGuide = null;
   for (const timer of attempt.timers) clearTimeout(timer);
@@ -457,7 +463,6 @@ function stopCapture(attempt) {
   attempt.stream = null;
   if (liveAttempt === attempt) {
     byId("live-camera").srcObject = null;
-    byId("live-wait").hidden = true;
     byId("live-frame").hidden = true;
     byId("live-record").hidden = true;
     byId("live-record").onclick = null;
@@ -874,19 +879,21 @@ function showRecordingTime({ start, duration }) {
 function showLiveWait(attempt) {
   const start = performance.now();
   const estimate = byId("live-estimate");
-  estimate.textContent = "Allow about 20 seconds after upload.";
+  estimate.textContent = byId("live-budget").textContent;
   byId("live-wait").hidden = false;
+  let longWait = false;
+  byId("live-elapsed").textContent = "0s";
   function update() {
-    if (liveAttempt !== attempt || attempt.abort.signal.aborted) return;
+    if (liveAttempt !== attempt || attempt.waitTimer === null || attempt.abort.signal.aborted) return;
     const elapsed = Math.floor((performance.now() - start) / 1000);
     byId("live-elapsed").textContent = elapsed + "s";
-    if (elapsed >= 25 && !attempt.longWait) {
-      attempt.longWait = true;
-      estimate.textContent = "Taking longer than usual. Keep this screen open.";
+    if (elapsed >= 75 && !longWait) {
+      longWait = true;
+      estimate.textContent = "Still waiting for the result. Keep this screen open.";
     }
     attempt.waitTimer = setTimeout(update, 1000);
   }
-  update();
+  attempt.waitTimer = setTimeout(update, 1000);
 }
 
 function recordLive(attempt, schedule, mimeType) {
@@ -941,7 +948,7 @@ function recordLive(attempt, schedule, mimeType) {
       speakLive(text);
     };
     for (let ms = 0; ms < start; ms += 1000) {
-      at(ms, () => { status.textContent = "Face the camera · " + Math.ceil((start - ms) / 1000); });
+      at(ms, () => { status.textContent = "Face the camera. Starting in " + Math.ceil((start - ms) / 1000); });
     }
     at(start, () => announce("Look at the camera"));
     at(prepare, () => {
@@ -1099,9 +1106,11 @@ async function startLive() {
     if (passed) {
       signal.throwIfAborted();
       message = "Live check passed. Use your passkey to approve.";
+      stopLiveWait(attempt);
+      status.textContent = "Live check passed. Updating the request…";
       await pollReview();
     } else if (response.status === 429) message = "Too many checks. Wait two minutes before trying again.";
-    else if (result.reason === "no_face") message = "We couldn’t keep your face in view. Face a light and hold the phone steady.";
+    else if (result.reason === "no_face") message = "We lost your face. Keep your face in view and hold the phone steady in even light.";
     else if (result.reason === "no_live_signal") message = "We couldn't read a live signal. Face a window or a lamp and hold still before and after the turn.";
     else if (result.reason?.startsWith("step_missed:")) message = "We didn't see the whole turn. Turn when you hear 'turn now', hold until 'look back', then face the camera.";
     else if (result.reason === "too_short") message = "The video was too short. Keep this page open during the check.";
