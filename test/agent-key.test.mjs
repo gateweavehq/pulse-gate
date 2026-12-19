@@ -114,6 +114,11 @@ test("link companion verifies remote upsert and refuses ambiguous approver names
   assert.throws(() => link("companion", "Lee"), /agent, found 2/);
   assert.throws(() => link("unknown", "Lee"), /agent, found 0/);
   assert.equal(db.prepare("SELECT approver_id FROM staging_companions").get().approver_id, "second");
+  // Another agent is linked only on request, which sets the owner of its proposals.
+  db.exec("INSERT INTO staging_agents VALUES ('exec', 'executor', NULL)");
+  assert.throws(() => link("exec", "Lee"), /Only agents named companion/);
+  link("exec", "Lee", "--any-agent");
+  assert.equal(db.prepare("SELECT approver_id FROM staging_companions WHERE agent_id = 'exec'").get().approver_id, "second");
 });
 
 test("Windows command invocation avoids DEP0190", async () => {

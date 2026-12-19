@@ -31,13 +31,17 @@ const digest = await actionHash("payments.send", {
   currency: "EUR", amountMinor: 490000, recipient: "vendor@gateweave.com",
 });
 const api = "/api/";
+const tester = "tester";
+const cookieName = "__Host-pg_session";
 const routes = ["enroll/start", "enroll/finish", "approval/start", "approval/finish", "approval/reject", "redeem"];
+
+const migrations = ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence", "0019_targeted_test_proposal", "0020_push_sw_version", "0021_connectivity_pings", "0022_proposal_owner"];
 
 async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence", "0019_targeted_test_proposal", "0020_push_sw_version", "0021_connectivity_pings"]) {
+  for (const name of migrations) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -90,12 +94,13 @@ async function setup(t, beforeApprovers) {
   };
   const background = [];
   const queueCalls = [];
+  // Which approver's queue object each call reached.
+  const queueOwners = [];
   const env = {
     Approver: { ...binding, get(name) {
-      assert.equal(name, "staging");
       return { ...binding.get(name),
-        upsert(item) { queueCalls.push(["upsert", item]); },
-        remove(id) { queueCalls.push(["remove", id]); },
+        upsert(item) { queueCalls.push(["upsert", item]); queueOwners.push(name); },
+        remove(id) { queueCalls.push(["remove", id]); queueOwners.push(name); },
       };
     } },
     ApprovalLive: binding,
@@ -124,12 +129,43 @@ async function setup(t, beforeApprovers) {
       method, headers, body: method === "GET" || method === "HEAD" ? undefined : raw ?? JSON.stringify(body),
     }), env, { waitUntil(task) { background.push(task); } });
   }
-  function seedPasskey(handle = userHandle, revoked = null) {
-    sql.prepare("INSERT INTO approval_passkeys (id, user_handle, public_key, counter, revoked_at) VALUES (?, ?, ?, ?, ?)")
-      .run(credential.id, handle, credential.publicKey, credential.counter, revoked);
+  // The default single owner: approver "tester", its browser session and one linked agent.
+  // Each is created on first use so tests that build their own accounts are unaffected.
+  let defaultAgent;
+  function testerApprover() {
+    sql.prepare("INSERT OR IGNORE INTO staging_approvers (id, name, created_at) VALUES (?, 'Tester', ?)").run(tester, Date.now());
+    return tester;
   }
-  const agent = (route, body = {}) => request("agent/" + route, { body, key: env.STAGING_AGENT_KEY, headerOrigin: null });
-  return { sql, env, request, seedPasskey, agent, publications, background, queueCalls };
+  function linkAgent(approverId = testerApprover(), target = undefined) {
+    const linked = target ?? (defaultAgent ??= newAgent(sql, "tester"));
+    sql.prepare(`INSERT INTO staging_companions (agent_id, approver_id) VALUES (?, ?)
+      ON CONFLICT(agent_id) DO UPDATE SET approver_id = excluded.approver_id`).run(linked.id, approverId);
+    return linked;
+  }
+  let ownerCookie;
+  function testerCookie() {
+    if (ownerCookie) return ownerCookie;
+    const now = Date.now();
+    const token = "t".repeat(43);
+    sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
+      .run(hash(token), testerApprover(), now, now + 3_600_000);
+    return ownerCookie = cookieName + "=" + token;
+  }
+  function seedPasskey(handle = userHandle, revoked = null) {
+    const approver = handle === userHandle ? testerApprover() : null;
+    sql.prepare("INSERT INTO approval_passkeys (id, user_handle, public_key, counter, revoked_at, approver_id) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(credential.id, handle, credential.publicKey, credential.counter, revoked, approver);
+  }
+  // A signed-in account becomes the default agent's owner, linked when the agent is first used.
+  let signedInOwner;
+  function ownSignedIn(approverId) {
+    signedInOwner = approverId;
+    if (defaultAgent) linkAgent(approverId);
+  }
+  const agentKey = () => (defaultAgent ?? linkAgent(signedInOwner)).key;
+  const agentId = () => (defaultAgent ?? linkAgent(signedInOwner)).id;
+  const agent = (route, body = {}) => request("agent/" + route, { body, key: agentKey(), headerOrigin: null });
+  return { sql, env, request, seedPasskey, agent, agentKey, agentId, linkAgent, ownSignedIn, testerCookie, publications, background, queueCalls, queueOwners };
 }
 
 async function ok(response) {
@@ -160,8 +196,8 @@ test("disabled staging and non-API paths are hidden", async t => {
 });
 
 test("legacy API alias accepts an authenticated proposal and returns a companion-compatible link", async t => {
-  const { request, env, agent } = await setup(t);
-  const result = await ok(await request("/staging/api/agent/propose", { key: env.STAGING_AGENT_KEY, body: payment }));
+  const { request, agent, agentKey } = await setup(t);
+  const result = await ok(await request("/staging/api/agent/propose", { key: agentKey(), body: payment }));
   assert.equal(result.approvalUrl, origin + "/staging/#approve=" + result.id);
   const [pending] = await ok(await agent("pending"));
   assert.equal(pending.approvalUrl, origin + "/#approve=" + result.id);
@@ -187,9 +223,9 @@ test("staging privacy paths redirect to the public privacy page", async t => {
 });
 
 test("legacy socket alias forwards an authenticated upgrade", async t => {
-  const { env } = await setup(t);
+  const { env, agentKey } = await setup(t);
   const response = await staging.fetch(new Request(origin + "/staging/agents/approver/staging", {
-    headers: { Upgrade: "websocket", Authorization: "Bearer " + env.STAGING_AGENT_KEY },
+    headers: { Upgrade: "websocket", Authorization: "Bearer " + agentKey() },
   }), env);
   assert.equal(await response.text(), "connected");
 });
@@ -271,6 +307,11 @@ function createInvite(sql) {
   sql.prepare("INSERT INTO staging_invites(code_hash, approver_name, expires_at) VALUES (?, ?, ?)")
     .run(hash(invite), "Staging approver", Date.now() + 86400000);
   return invite;
+}
+
+function addApprover(sql, id, name = id) {
+  sql.prepare("INSERT OR IGNORE INTO staging_approvers (id, name, created_at) VALUES (?, ?, ?)").run(id, name, Date.now());
+  return id;
 }
 
 function hash(value) {
@@ -425,33 +466,38 @@ test("agent key is independent of tester key and Origin", async t => {
   assert.deepEqual(await ok(await agent("pending")), []);
   await refused(await request("proposal", { headerOrigin: null }), 401, "unauthorized");
   await refused(await request("proposal", { key: env.STAGING_AGENT_KEY }), 401, "unauthorized");
+  const legacy = env.STAGING_AGENT_KEY;
+  assert.deepEqual(await ok(await request("agent/pending", { key: legacy, headerOrigin: null })), []);
   for (const value of [undefined, "short"]) {
     env.STAGING_AGENT_KEY = value;
-    await agentUnauthorized(await agent("pending"));
+    await agentUnauthorized(await request("agent/pending", { key: legacy, headerOrigin: null }));
   }
 });
 
 const paymentView = {
   title: "Send a payment", risk: "high", facts: [["Amount", "€12.34"], ["Recipient", payment.args.recipient]],
-  consequence: "€12.34 will be sent to vendor@gateweave.com. Test only. No money moves.", agentName: null, reason: null,
+  consequence: "€12.34 will be sent to vendor@gateweave.com. Test only. No money moves.", agentName: "tester", reason: null,
 };
 const paymentResult = { simulated: true, executed: "simulated", action: "payments.send" };
 
 test("allowlist validates exact payment arguments and constructs the summary", async t => {
-  const { request, agent } = await setup(t);
+  const { request, agent, testerCookie } = await setup(t);
   for (const body of [{ ...payment, tool: "other" }, { args: {} }, ...[
     { extra: true }, { amountMinor: 0 }, { amountMinor: 1.2 }, { amountMinor: 1000001 },
     { amountMinor: "1234" }, { recipient: "invalid" }, { recipient: "a".repeat(250) + "@mail.test" }, { currency: "USD" },
   ].map(patch => ({ ...payment, args: { ...payment.args, ...patch } }))]) {
     await refused(await agent("propose", body), 400, "action_not_allowed");
   }
-  const result = await ok(await agent("propose", { ...payment, summary: "wrong" }));
+  const { delivery, ...result } = await ok(await agent("propose", { ...payment, summary: "wrong" }));
+  assert.equal(delivery, "none");
   assert.equal(result.summary, "Send €12.34 to vendor@gateweave.com (test only)");
   assert.equal(result.approvalUrl, origin + "/#approve=" + result.id);
   const [pending] = await ok(await agent("pending"));
   assert.deepEqual(pending, { ...payment, ...result, ...paymentView, expiresAt: pending.expiresAt });
-  assert.deepEqual(await ok(await request("proposal", { body: { id: result.id } })),
-    { ...payment, ...paymentView, maxPayment: 10000, summary: result.summary, expiresAt: pending.expiresAt, status: "pending" });
+  const { agentId: proposer, ...view } = await ok(await request("proposal", { cookie: testerCookie(), key: null, body: { id: result.id } }));
+  assert.match(proposer, /^[a-z2-7]{12}$/);
+  assert.deepEqual(view, { ...payment, ...paymentView, maxPayment: 10000, firstPayment: true, summary: result.summary,
+    expiresAt: pending.expiresAt, status: "pending" });
 });
 
 test("pending cap excludes expired proposals and lists newest first", async t => {
@@ -467,21 +513,21 @@ test("pending cap excludes expired proposals and lists newest first", async t =>
 });
 
 test("an agent at its pending cap leaves room for another agent", async t => {
-  const { sql, request } = await setup(t);
+  const { sql, request, linkAgent } = await setup(t);
   const propose = key => request("agent/propose", { key, body: payment });
-  const first = newAgent(sql, "first");
+  const first = linkAgent(undefined, newAgent(sql, "first"));
   for (let i = 0; i < 10; i++) await ok(await propose(first.key));
   await refused(await propose(first.key), 409, "too_many_pending");
-  await ok(await propose(newAgent(sql, "second").key));
+  await ok(await propose(linkAgent(undefined, newAgent(sql, "second")).key));
 });
 
-test("the global pending cap holds across agents", async t => {
-  const { sql, request, agent } = await setup(t);
+test("the global pending cap holds across agents and owners", async t => {
+  const { sql, request, agent, linkAgent } = await setup(t);
   for (let owner = 0; owner < 5; owner++) {
-    const { key } = newAgent(sql, String(owner));
+    const { key } = linkAgent(addApprover(sql, "owner-" + owner), newAgent(sql, String(owner)));
     for (let i = 0; i < 10; i++) await ok(await request("agent/propose", { key, body: payment }));
   }
-  const pending = await ok(await agent("pending"));
+  const pending = sql.prepare("SELECT id FROM staging_proposals WHERE status = 'pending'").all();
   assert.equal(pending.length, 50);
   await refused(await agent("propose", payment), 409, "too_many_pending");
   sql.prepare("UPDATE staging_proposals SET expires_at = 0 WHERE id = ?").run(pending[0].id);
@@ -490,27 +536,31 @@ test("the global pending cap holds across agents", async t => {
 
 async function startProposal(t) {
   const context = await setup(t);
-  const { seedPasskey, agent, request } = context;
+  const { seedPasskey, agent, request, testerCookie } = context;
   seedPasskey();
+  const cookie = testerCookie();
   const { id } = await ok(await agent("propose", payment));
-  const start = () => request("approval/start", { body: { proposalId: id, credentialId: credential.id } });
+  const start = () => request("approval/start", { cookie, key: null, body: { proposalId: id, credentialId: credential.id } });
   const challenge = await ok(await start());
-  return { ...context, id, challenge, start };
+  return { ...context, id, challenge, start, cookie };
 }
 
 test("only an expired pending challenge can be replaced and rejection publishes no token", async t => {
-  const { sql, agent, request, id, challenge, start, publications, queueCalls } = await startProposal(t);
+  const { sql, agent, request, id, challenge, start, publications, queueCalls, queueOwners, cookie } = await startProposal(t);
   await refused(await start(), 409, "approval_unavailable");
   sql.prepare("UPDATE challenges SET expires_at = 0 WHERE id = ?").run(challenge.id);
   const replacement = await ok(await start());
-  await refused(await request("approval/reject", { body: { id: challenge.id } }), 409, "approval_unavailable");
-  await ok(await request("approval/reject", { body: { id: replacement.id, decidedBy: "spoof" } }));
+  await refused(await request("approval/reject", { cookie, key: null, body: { id: challenge.id } }), 409, "approval_unavailable");
+  // The bearer path without a session cannot decide a proposal's challenge.
+  await refused(await request("approval/reject", { body: { id: replacement.id } }), 409, "approval_unavailable");
+  await ok(await request("approval/reject", { cookie, key: null, body: { id: replacement.id, decidedBy: "spoof" } }));
   const status = await ok(await agent("status", { id }));
   const decision = sql.prepare("SELECT decided_by, decided_at FROM staging_proposals WHERE id = ?").get(id);
-  assert.equal(decision.decided_by, "rejected");
+  assert.equal(decision.decided_by, tester);
   assert.ok(decision.decided_at > 0);
   assert.deepEqual(publications.map(p => [p.id, p.state.status]), [[id, "pending"], [id, "rejected"]]);
   assert.deepEqual(queueCalls, [["upsert", { id, ...payment, summary: publications[0].state.summary, expiresAt: status.expiresAt }], ["remove", id]]);
+  assert.deepEqual(queueOwners, [tester, tester]);
   assert.deepEqual(status, { status: "rejected", expiresAt: status.expiresAt, rejectReason: null, rejectNote: null });
 });
 
@@ -522,12 +572,12 @@ async function approveProposal(t, beforeFinish) {
   return context;
 }
 
-async function finishProposal({ sql, request }, challenge) {
+async function finishProposal({ sql, request, testerCookie }, challenge, cookie = testerCookie()) {
   const fixtureAssertion = fixture.withVerification;
   sql.prepare("UPDATE challenges SET nonce = ? WHERE id = ?").run(fixtureAssertion.challenge, challenge.id);
   const assertion = structuredClone(fixtureAssertion.response);
   assertion.response.userHandle = userHandle;
-  assert.deepEqual(await ok(await request("approval/finish", { body: { id: challenge.id, response: assertion } })),
+  assert.deepEqual(await ok(await request("approval/finish", { cookie, key: null, body: { id: challenge.id, response: assertion } })),
     { approved: true });
 }
 
@@ -584,16 +634,18 @@ test("socket rejects query strings before forwarding", async t => {
 });
 
 test("socket requires the agent key and an existing proposal", async t => {
-  const { env, agent } = await setup(t);
+  const { env, agent, agentKey } = await setup(t);
   const { id } = await ok(await agent("propose", payment));
   const connect = (name, key, upgrade = true) => staging.fetch(new Request(
     origin + "/agents/approval-live/" + name,
     { headers: { ...(upgrade && { Upgrade: "websocket" }), ...(key && { Authorization: "Bearer " + key }) } }), env);
   for (const key of [undefined, "x".repeat(40)]) await refused(await connect(id, key), 401, "unauthorized");
-  await refused(await connect("missing", env.STAGING_AGENT_KEY), 404, "unavailable");
-  await refused(await connect(id, env.STAGING_AGENT_KEY, false), 404, "not_found");
-  await refused(await connect(id + "/extra", env.STAGING_AGENT_KEY), 404, "not_found");
-  assert.equal(await (await connect(id, env.STAGING_AGENT_KEY)).text(), "connected");
+  await refused(await connect("missing", agentKey()), 404, "unavailable");
+  await refused(await connect(id, agentKey(), false), 404, "not_found");
+  await refused(await connect(id + "/extra", agentKey()), 404, "not_found");
+  // The shared legacy key is neither the creator nor linked to the owner.
+  await refused(await connect(id, env.STAGING_AGENT_KEY), 404, "unavailable");
+  assert.equal(await (await connect(id, agentKey())).text(), "connected");
 });
 
 const initial = { status: "pending", summary: "test", expiresAt: 1234, updatedAt: 1000 };
@@ -651,10 +703,17 @@ test("approver state exposes only validated payment details and queue metadata",
 });
 
 test("approver restores existing proposals, orders and caps updates, removes and prunes at expiry", async t => {
-  const { env, agent } = await setup(t);
+  const { env, agent, sql } = await setup(t);
   const { id } = await ok(await agent("propose", payment));
+  // Another approver's queue object restores nothing of the tester's.
+  const foreign = new Approver();
+  foreign.env = env;
+  foreign.name = addApprover(sql, "other");
+  await foreign.onStart();
+  assert.deepEqual(foreign.state.pending, []);
   const queue = new Approver();
   queue.env = env;
+  queue.name = tester;
   await queue.onStart();
   assert.deepEqual(queue.state.pending, [{ id, ...payment, summary: "Send €12.34 to vendor@gateweave.com (test only)",
     expiresAt: queue.state.pending[0].expiresAt }]);
@@ -672,14 +731,25 @@ test("approver restores existing proposals, orders and caps updates, removes and
   assert.deepEqual(queue.state.pending.slice(0, 2).map(p => p.id), ["4", "6"]);
 });
 
-test("approver socket requires the agent key", async t => {
-  const { env } = await setup(t);
+test("approver socket requires a linked agent key and opens only that approver's queue", async t => {
+  const { env, sql, agentKey, linkAgent } = await setup(t);
+  const reached = [];
+  const get = env.Approver.get;
+  env.Approver.get = name => { reached.push(name); return get(name); };
   const connect = (path, key) => staging.fetch(new Request(origin + "/agents/approver/" + path,
     { headers: { Upgrade: "websocket", ...(key && { Authorization: "Bearer " + key }) } }), env);
   for (const key of [undefined, env.STAGING_ACCESS_KEY]) await refused(await connect("staging", key), 401, "unauthorized");
-  for (const path of ["staging?", "staging?q=1"]) await refused(await connect(path, env.STAGING_AGENT_KEY), 400, "invalid_request");
-  await refused(await connect("other", env.STAGING_AGENT_KEY), 404, "not_found");
-  assert.equal(await (await connect("staging", env.STAGING_AGENT_KEY)).text(), "connected");
+  for (const path of ["staging?", "staging?q=1"]) await refused(await connect(path, agentKey()), 400, "invalid_request");
+  const other = linkAgent(addApprover(sql, "other"), newAgent(sql, "companion"));
+  // Another approver's queue, an unlinked approver-role agent and the shared legacy key are all refused.
+  await refused(await connect("other", agentKey()), 404, "not_found");
+  await refused(await connect("staging", newAgent(sql, "companion").key), 404, "not_found");
+  await refused(await connect("staging", env.STAGING_AGENT_KEY), 404, "not_found");
+  assert.deepEqual(reached, []);
+  assert.equal(await (await connect("staging", agentKey())).text(), "connected");
+  assert.equal(await (await connect(tester, agentKey())).text(), "connected");
+  assert.equal(await (await connect("staging", other.key)).text(), "connected");
+  assert.deepEqual(reached, [tester, tester, "other"]);
 });
 
 test("a failed approver update preserves propose and live publication", async t => {
@@ -694,8 +764,8 @@ async function vapidKey() {
   return crypto.subtle.exportKey("jwk", privateKey);
 }
 
-test("push subscription requires tester access and an allowed push host", async t => {
-  const { env, request } = await setup(t);
+test("push subscription requires a signed-in approver and an allowed push host", async t => {
+  const { env, request, testerCookie, sql } = await setup(t);
   const endpoint = "https://fcm.googleapis.com/test";
   const subscribe = options => request("push/subscribe", { body: { endpoint }, ...options });
   await refused(await subscribe(), 503, "push_unavailable");
@@ -705,35 +775,61 @@ test("push subscription requires tester access and an allowed push host", async 
     await refused(await subscribe(opts), 401, "unauthorized");
     await refused(await request("push/unsubscribe", { body: { endpoint }, ...opts }), 401, "unauthorized");
   }
+  // The bearer key alone cannot register a device: an ownerless endpoint would belong to no one.
+  await refused(await subscribe(), 401, "unauthorized");
+  const cookie = testerCookie();
   for (const url of ["http://fcm.googleapis.com/path", "https://unlisted.test/a", "https://notify.windows.com/a",
     "https://fcm.googleapis.com.unlisted.test/a", "https://fcm.googleapis.com@unlisted.test/a"]) {
-    await refused(await subscribe({ body: { endpoint: url } }), 400, "invalid_endpoint");
+    await refused(await subscribe({ cookie, key: null, body: { endpoint: url } }), 400, "invalid_endpoint");
   }
   for (const host of ["fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com", "a.notify.windows.com"]) {
-    await ok(await subscribe({ body: { endpoint: "https://" + host + "/a" } }));
+    await ok(await subscribe({ cookie, key: null, body: { endpoint: "https://" + host + "/a" } }));
   }
+  assert.deepEqual(sql.prepare("SELECT DISTINCT approver_id FROM staging_push_subscriptions").all().map(r => r.approver_id), [tester]);
 });
 
-test("pending/latest returns the newest unexpired pending proposal and needs access", async t => {
-  const { request, agent } = await setup(t);
-  assert.deepEqual(await ok(await request("pending/latest", { body: {} })), { id: null });
+test("pending/latest returns the owner's newest unexpired pending proposal and needs a session", async t => {
+  const { request, agent, testerCookie } = await setup(t);
+  const cookie = testerCookie();
+  assert.deepEqual(await ok(await request("pending/latest", { cookie, key: null, body: {} })), { id: null });
   const older = await ok(await agent("propose", payment));
   const newer = await ok(await agent("propose", payment));
   assert.notEqual(older.id, newer.id);
-  assert.deepEqual(await ok(await request("pending/latest", { body: {} })), { id: newer.id });
+  assert.deepEqual(await ok(await request("pending/latest", { cookie, key: null, body: {} })), { id: newer.id });
+  // The bearer key alone names no approver, so it sees nothing.
+  assert.deepEqual(await ok(await request("pending/latest", { body: {} })), { id: null });
   const refusedResponse = await request("pending/latest", { key: null, body: {} });
   assert.equal(refusedResponse.status, 401);
 });
 
-test("push subscriptions evict the oldest at ten and can be removed", async t => {
-  const { env, request, sql } = await setup(t);
+test("push subscriptions evict an approver's oldest at ten without touching another approver's", async t => {
+  const { env, request, sql, testerCookie } = await setup(t);
   env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  addApprover(sql, "other");
+  const others = Array.from({ length: 10 }, (_, i) => "https://fcm.googleapis.com/other-" + i);
+  for (const endpoint of others) {
+    sql.prepare("INSERT INTO staging_push_subscriptions (endpoint, created_at, approver_id) VALUES (?, 0, 'other')").run(endpoint);
+  }
+  const cookie = testerCookie();
   const endpoints = Array.from({ length: 11 }, (_, i) => "https://fcm.googleapis.com/" + i);
-  for (const endpoint of endpoints) await ok(await request("push/subscribe", { body: { endpoint } }));
-  const rows = () => sql.prepare("SELECT endpoint FROM staging_push_subscriptions ORDER BY rowid").all().map(r => r.endpoint);
-  assert.deepEqual(rows(), endpoints.slice(1));
-  await ok(await request("push/unsubscribe", { body: { endpoint: endpoints[1] } }));
-  assert.deepEqual(rows(), endpoints.slice(2));
+  for (const endpoint of endpoints) await ok(await request("push/subscribe", { cookie, key: null, body: { endpoint } }));
+  const rows = approver => sql.prepare("SELECT endpoint FROM staging_push_subscriptions WHERE approver_id = ? ORDER BY rowid")
+    .all(approver).map(r => r.endpoint);
+  assert.deepEqual(rows(tester), endpoints.slice(1));
+  assert.deepEqual(rows("other"), others);
+  await ok(await request("push/unsubscribe", { cookie, key: null, body: { endpoint: endpoints[1] } }));
+  assert.deepEqual(rows(tester), endpoints.slice(2));
+});
+
+test("re-subscribing another approver's endpoint moves it and drops that approver's keys", async t => {
+  const { env, request, sql, testerCookie } = await setup(t);
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  addApprover(sql, "other");
+  const endpoint = "https://web.push.apple.com/shared";
+  sql.prepare("INSERT INTO staging_push_subscriptions (endpoint, created_at, approver_id, keys_json) VALUES (?, 0, 'other', '{}')").run(endpoint);
+  await ok(await request("push/subscribe", { cookie: testerCookie(), key: null, body: { endpoint } }));
+  assert.deepEqual({ ...sql.prepare("SELECT approver_id, keys_json FROM staging_push_subscriptions").get() },
+    { approver_id: tester, keys_json: null });
 });
 
 test("subscribe removes revoked subscriptions before trimming ten active endpoints", async t => {
@@ -780,14 +876,18 @@ test("VAPID signature verifies against the public key served without auth", asyn
   assert.ok(claims.exp > now / 1000 && claims.exp <= now / 1000 + 86400);
 });
 
-test("propose sends empty pushes only to active approvers and removes legacy and gone endpoints", async t => {
-  const { agent, env, sql, background } = await setup(t);
+test("propose sends empty pushes only to the owner's endpoints and removes legacy and gone endpoints", async t => {
+  const { agent, env, sql, background, linkAgent } = await setup(t);
+  linkAgent();
   const statuses = [201, 404, 410, 429, 500, 503];
   const endpoints = statuses.map(status => "https://web.push.apple.com/" + status);
   sql.exec(`INSERT INTO staging_approvers (id, name, created_at, revoked_at)
     VALUES ('active', 'Active', 1, NULL), ('revoked', 'Revoked', 1, 2)`);
   const subscribe = sql.prepare("INSERT INTO staging_push_subscriptions (endpoint, created_at, approver_id) VALUES (?, 1, ?)");
-  for (const endpoint of endpoints) subscribe.run(endpoint, "active");
+  for (const endpoint of endpoints) subscribe.run(endpoint, tester);
+  // Another active approver's device never receives the tester's proposal.
+  const other = "https://web.push.apple.com/other-profile";
+  subscribe.run(other, "active");
   const revoked = "https://web.push.apple.com/revoked";
   subscribe.run(revoked, "revoked");
   subscribe.run("https://web.push.apple.com/legacy", null);
@@ -797,12 +897,13 @@ test("propose sends empty pushes only to active approvers and removes legacy and
     if (endpoint.endsWith("/503")) throw Error("push service unavailable");
     return new Response(null, { status: Number(new URL(endpoint).pathname.slice(1)) });
   });
-  await ok(await agent("propose", payment));
+  assert.equal((await ok(await agent("propose", payment))).delivery, "none");
   assert.deepEqual(calls, []);
   env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
-  await ok(await agent("propose", payment));
+  assert.equal((await ok(await agent("propose", payment))).delivery, "push");
   assert.equal(background.length, 1);
   await Promise.all(background);
+  // One attempt per endpoint: failures are not retried.
   assert.deepEqual(calls.map(c => c.endpoint).sort(), endpoints);
   for (const { options } of calls) {
     assert.equal(options.method, "POST");
@@ -813,7 +914,7 @@ test("propose sends empty pushes only to active approvers and removes legacy and
     assert.match(options.headers.Authorization, /^vapid t=/);
   }
   assert.deepEqual(sql.prepare("SELECT endpoint FROM staging_push_subscriptions ORDER BY endpoint").all().map(r => r.endpoint),
-    [endpoints[0], endpoints[3], endpoints[4], endpoints[5], revoked]);
+    [endpoints[0], endpoints[3], endpoints[4], endpoints[5], other, revoked]);
 });
 
 test("two simultaneous approvals send encrypted, distinct request IDs to a registered device", async t => {
@@ -901,8 +1002,11 @@ test("revoked agent keys return 401", async t => {
 
 for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approver"]]) {
   test(path + " closes revoked sockets before sending the next state", async t => {
-    const { sql, env, agent } = await setup(t);
+    const { sql, env, agent, linkAgent } = await setup(t);
     const { id } = await ok(await agent("propose", payment));
+    // The shared legacy key can watch only a proposal it created before owners existed. It has no queue.
+    const legacy = Room === ApprovalLive;
+    if (legacy) sql.prepare("UPDATE staging_proposals SET agent_id = NULL WHERE id = ?").run(id);
     const name = Room === ApprovalLive ? id : "staging";
     const room = new Room();
     room.env = env;
@@ -921,15 +1025,17 @@ for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approve
         return new Response();
       },
     });
-    const revoked = newAgent(sql, "companion");
-    for (const { key } of [revoked, newAgent(sql, "companion"), { key: env.STAGING_AGENT_KEY }]) {
+    const revoked = linkAgent(undefined, newAgent(sql, "companion"));
+    const third = legacy ? { key: env.STAGING_AGENT_KEY } : linkAgent(undefined, newAgent(sql, "companion"));
+    for (const { key } of [revoked, linkAgent(undefined, newAgent(sql, "companion")), third]) {
       const response = await staging.fetch(new Request(origin + "/agents/" + path + "/" + name, {
         headers: { Upgrade: "websocket", Authorization: "Bearer " + key, "x-pulsegate-agent-id": "legacy" },
       }), env);
       assert.equal(response.status, 200);
     }
     sql.prepare("UPDATE staging_agents SET revoked_at = ? WHERE id = ?").run(Date.now(), revoked.id);
-    env.STAGING_AGENT_KEY = randomBytes(32).toString("hex");
+    if (legacy) env.STAGING_AGENT_KEY = randomBytes(32).toString("hex");
+    else sql.prepare("UPDATE staging_agents SET revoked_at = ? WHERE id = ?").run(Date.now(), third.id);
     // A socket restored from before identity tagging must also reconnect.
     sockets.push({ ...sockets[0], id: "old", tags: ["old"], messages: [] });
     if (Room === ApprovalLive) room.publish(initial);
@@ -940,7 +1046,7 @@ for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approve
   });
 
   test(path + " closes sockets instead of sending when the key check fails", async t => {
-    const { sql, env, agent } = await setup(t);
+    const { sql, env, agent, linkAgent } = await setup(t);
     const { id } = await ok(await agent("propose", payment));
     const name = Room === ApprovalLive ? id : "staging";
     const room = new Room();
@@ -961,7 +1067,7 @@ for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approve
       },
     });
     const response = await staging.fetch(new Request(origin + "/agents/" + path + "/" + name, {
-      headers: { Upgrade: "websocket", Authorization: "Bearer " + newAgent(sql, "companion").key },
+      headers: { Upgrade: "websocket", Authorization: "Bearer " + linkAgent(undefined, newAgent(sql, "companion")).key },
     }), env);
     assert.equal(response.status, 200);
     room.env = { ...env, DB: { prepare: () => ({ bind: () => ({ all: async () => { throw new Error("D1 unavailable"); } }) }) } };
@@ -973,7 +1079,7 @@ for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approve
   });
 
   test(path + " closes sockets when the key check hangs", async t => {
-    const { sql, env, agent } = await setup(t);
+    const { sql, env, agent, linkAgent } = await setup(t);
     const { id } = await ok(await agent("propose", payment));
     const name = Room === ApprovalLive ? id : "staging";
     const room = new Room();
@@ -995,7 +1101,7 @@ for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approve
       },
     });
     const response = await staging.fetch(new Request(origin + "/agents/" + path + "/" + name, {
-      headers: { Upgrade: "websocket", Authorization: "Bearer " + newAgent(sql, "companion").key },
+      headers: { Upgrade: "websocket", Authorization: "Bearer " + linkAgent(undefined, newAgent(sql, "companion")).key },
     }), env);
     assert.equal(response.status, 200);
     room.env = { ...env, DB: { prepare: () => ({ bind: () => ({ all: () => new Promise(() => {}) }) }) } };
@@ -1007,58 +1113,70 @@ for (const [Room, path] of [[ApprovalLive, "approval-live"], [Approver, "approve
   });
 }
 
-test("approvers can observe foreign proposals but only owners can claim or redeem", async t => {
+test("only agents linked to the owner observe a proposal, and only its creator claims or redeems", async t => {
   const context = await setup(t);
-  const { sql, env, request, seedPasskey } = context;
-  const owner = newAgent(sql, "executor");
+  const { sql, env, request, seedPasskey, linkAgent } = context;
+  const owner = linkAgent(undefined, newAgent(sql, "executor"));
   const other = newAgent(sql, "Companion");
-  const companion = newAgent(sql, "companion");
+  const companion = linkAgent(undefined, newAgent(sql, "companion"));
+  // An approver-role agent linked to another approver, and one linked to no one, see nothing.
+  const foreign = linkAgent(addApprover(sql, "other"), newAgent(sql, "companion"));
+  const unlinked = newAgent(sql, "companion");
   const post = (key, route, body) => request("agent/" + route, { key, body });
   const connect = (key, route) => staging.fetch(new Request(origin + "/agents/" + route,
     { headers: { Upgrade: "websocket", Authorization: "Bearer " + key } }), env);
-  const proposal = await ok(await post(owner.key, "propose", payment));
+  const { delivery, ...proposal } = await ok(await post(owner.key, "propose", payment));
+  assert.equal(delivery, "none");
   const { id, expiresAt } = proposal;
-  assert.deepEqual(await ok(await post(other.key, "pending")), []);
   assert.equal((await ok(await post(owner.key, "pending")))[0].id, id);
-  await refused(await connect(other.key, "approval-live/" + id), 404, "unavailable");
-  await refused(await connect(other.key, "approver/staging"), 404, "not_found");
-  const approvers = [companion.key, env.STAGING_AGENT_KEY];
+  const strangers = [other.key, foreign.key, unlinked.key, env.STAGING_AGENT_KEY];
+  for (const key of strangers) {
+    assert.deepEqual(await ok(await post(key, "pending")), []);
+    await refused(await connect(key, "approval-live/" + id), 404, "unavailable");
+    await refused(await post(key, "status", { id, observeOnly: true }), 404, "unavailable");
+  }
+  for (const key of [other.key, unlinked.key, env.STAGING_AGENT_KEY]) {
+    await refused(await connect(key, "approver/staging"), 404, "not_found");
+  }
+  const approvers = [companion.key];
   for (const key of approvers) {
     assert.equal(await (await connect(key, "approver/staging")).text(), "connected");
     assert.equal(await (await connect(key, "approval-live/" + id)).text(), "connected");
     await refused(await connect(key, "approval-live/missing"), 404, "unavailable");
-    assert.deepEqual(await ok(await post(key, "pending")), [{ ...proposal, ...payment, ...paymentView, agentName: "executor" }]);
-    assert.deepEqual(await ok(await post(key, "status", { id, observeOnly: true })), { status: "pending", expiresAt });
+    assert.deepEqual(await ok(await post(key, "pending")), [{ ...proposal, ...payment, ...paymentView, agentName: "executor", approverName: "Tester" }]);
+    assert.deepEqual(await ok(await post(key, "status", { id, observeOnly: true })), { status: "pending", expiresAt, approverName: "Tester" });
   }
   assert.equal(await (await connect(owner.key, "approval-live/" + id)).text(), "connected");
   seedPasskey();
-  await finishProposal(context, await ok(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } })));
+  await finishProposal(context, await ok(await request("approval/start",
+    { cookie: context.testerCookie(), key: null, body: { proposalId: id, credentialId: credential.id } })));
   for (const target of [id, "missing"]) {
     for (const observeOnly of [true, false]) {
-      await refused(await post(other.key, "status", { id: target, observeOnly }), 404, "unavailable");
+      for (const key of strangers) await refused(await post(key, "status", { id: target, observeOnly }), 404, "unavailable");
     }
   }
   for (const key of approvers) {
-    assert.deepEqual(await ok(await post(key, "status", { id, observeOnly: true })), { status: "approved", expiresAt });
+    assert.deepEqual(await ok(await post(key, "status", { id, observeOnly: true })), { status: "approved", expiresAt, approverName: "Tester" });
     for (const target of [id, "missing"]) {
       await refused(await post(key, "status", { id: target }), 404, "unavailable");
     }
   }
   const { token } = await ok(await post(owner.key, "status", { id }));
   for (const target of [id, "missing"]) {
-    for (const key of [other.key, ...approvers]) {
+    for (const key of [...strangers, ...approvers]) {
       await refused(await post(key, "redeem", { ...payment, id: target, token, observeOnly: true }), 404, "unavailable");
     }
   }
   assert.deepEqual(await ok(await post(owner.key, "redeem", { ...payment, id, token })), paymentResult);
 });
 
-test("NULL proposal owners belong to legacy", async t => {
-  const { sql, agent, request, id } = await approveProposal(t);
+test("NULL proposal creators belong to legacy", async t => {
+  const { sql, request, env, id } = await approveProposal(t);
   sql.prepare("UPDATE staging_proposals SET agent_id = NULL WHERE id = ?").run(id);
   await refused(await request("agent/status", { body: { id }, key: newAgent(sql, "other").key }), 404, "unavailable");
-  const { token } = await ok(await agent("status", { id }));
-  assert.deepEqual(await ok(await agent("redeem", { ...payment, token, id })), paymentResult);
+  const legacy = (route, body) => request("agent/" + route, { body, key: env.STAGING_AGENT_KEY, headerOrigin: null });
+  const { token } = await ok(await legacy("status", { id }));
+  assert.deepEqual(await ok(await legacy("redeem", { ...payment, token, id })), paymentResult);
 });
 
 function mcp(env, key, path = "/mcp") {
@@ -1157,14 +1275,15 @@ test("proposal errors explain catalog rules without reflecting input over HTTP a
 
 test("MCP status peeks leave approved receipts unclaimed and respect ownership", async t => {
   const context = await setup(t);
-  const { sql, env, request, seedPasskey } = context;
-  const owner = mcp(env, newAgent(sql, "owner").key);
+  const { sql, env, request, seedPasskey, linkAgent, testerCookie } = context;
+  const owner = mcp(env, linkAgent(undefined, newAgent(sql, "owner")).key);
   const other = mcp(env, newAgent(sql, "other").key);
   const { id, expiresAt } = (await owner.tool("request_human_approval", { action: payment.tool, args: payment.args })).structuredContent;
   const peek = client => client.tool("get_approval_status", { id, claim: false });
   assert.deepEqual((await peek(owner)).structuredContent, { status: "pending", expiresAt });
   seedPasskey();
-  await finishProposal(context, await ok(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } })));
+  await finishProposal(context, await ok(await request("approval/start",
+    { cookie: testerCookie(), key: null, body: { proposalId: id, credentialId: credential.id } })));
   assert.deepEqual(await peek(other), { isError: true, content: [{ type: "text", text: "unavailable" }] });
   assert.deepEqual((await peek(owner)).structuredContent, { status: "approved", expiresAt });
   assert.equal(sql.prepare("SELECT token_taken_at FROM staging_proposals WHERE id = ?").get(id).token_taken_at, null);
@@ -1173,9 +1292,9 @@ test("MCP status peeks leave approved receipts unclaimed and respect ownership",
 });
 
 test("requireHuman bypasses a matching rule on HTTP and both MCP proposal tools", async t => {
-  const { policy, agent, propose, env } = await policyAccount(t);
+  const { policy, agent, propose, env, agentKey } = await policyAccount(t);
   await ok(await policy(limits));
-  const client = mcp(env, env.STAGING_AGENT_KEY);
+  const client = mcp(env, agentKey());
   const { amountMinor, recipient } = payment.args;
   const forced = [
     await propose({ ...payment, requireHuman: true }),
@@ -1208,8 +1327,8 @@ test("MCP advertises five tools and no resources", async t => {
 
 test("MCP payment tools isolate callers, claim once and redeem once", async t => {
   const context = await setup(t);
-  const { env, sql, request, seedPasskey } = context;
-  const a = newAgent(sql, "executor");
+  const { env, sql, request, seedPasskey, linkAgent, testerCookie } = context;
+  const a = linkAgent(undefined, newAgent(sql, "executor"));
   const owner = mcp(env, a.key);
   const other = mcp(env, newAgent(sql, "other").key);
   const companion = mcp(env, newAgent(sql, "companion").key);
@@ -1223,7 +1342,8 @@ test("MCP payment tools isolate callers, claim once and redeem once", async t =>
   assert.deepEqual(Object.keys(proposal.structuredContent).sort(), ["approvalUrl", "digest", "expiresAt", "id", "summary"]);
   assert.equal(sql.prepare("SELECT agent_id FROM staging_proposals WHERE id = ?").get(id).agent_id, a.id);
   seedPasskey();
-  await finishProposal(context, await ok(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } })));
+  await finishProposal(context, await ok(await request("approval/start",
+    { cookie: testerCookie(), key: null, body: { proposalId: id, credentialId: credential.id } })));
   for (const [tool, args] of [["get_approval_status", {}], ["redeem_simulated_payment", { receipt: "unused" }]]) {
     for (const client of [other, companion]) {
       const denied = await client.tool(tool, { ...args, id });
@@ -1301,7 +1421,11 @@ async function account(t) {
     assert.equal(options.userVerification, "required");
     sql.prepare("UPDATE staging_signins SET challenge = ? WHERE id = ?").run(fixture.withVerification.challenge, id);
     const finish = () => request("session/finish", { key: null, userAgent, body: { id, response: fixture.withVerification.response } });
-    return { response: await finish(), finish };
+    const response = await finish();
+    // The default agent proposes to whoever signed in, so single-owner flows stay single-owner.
+    const signedIn = sql.prepare("SELECT approver_id FROM staging_sessions ORDER BY rowid DESC LIMIT 1").get();
+    if (response.status === 200 && signedIn) ctx.ownSignedIn(signedIn.approver_id);
+    return { response, finish };
   }
   return { ...ctx, signin };
 }
@@ -1368,7 +1492,7 @@ test("a cookie-authenticated POST requires the exact Origin", async t => {
 test("removing the tester key closes the bearer path", async t => {
   const { env, request } = await setup(t);
   const key = env.STAGING_ACCESS_KEY;
-  await refused(await request("proposal", { key }), 409, "approval_unavailable");
+  await refused(await request("proposal", { key }), 404, "unavailable");
   delete env.STAGING_ACCESS_KEY;
   await refused(await request("proposal", { key }), 401, "unauthorized");
   await refused(await request("proposal"), 401, "unauthorized");
@@ -1558,7 +1682,8 @@ test("only the challenge owner can abandon, and another browser can approve the 
 });
 
 test("traced MCP tool continues the incoming trace and excludes payment arguments and results", async t => {
-  const { env, background } = await setup(t);
+  const { env, background, agentKey } = await setup(t);
+  const key = agentKey();
   const dsn = new URL("/1", "https://telemetry.invalid");
   dsn.username = "fixture";
   env.SENTRY_DSN = dsn.href;
@@ -1574,7 +1699,7 @@ test("traced MCP tool continues the incoming trace and excludes payment argument
   const response = await staging.fetch(new Request(origin + "/mcp", {
     method: "POST", headers: {
       Accept: "application/json, text/event-stream", "Content-Type": "application/json",
-      Authorization: "Bearer " + env.STAGING_AGENT_KEY, "sentry-trace": trace + "-" + parent + "-1",
+      Authorization: "Bearer " + key, "sentry-trace": trace + "-" + parent + "-1",
       baggage: "sentry-trace_id=" + trace, "MCP-Protocol-Version": "2025-11-25",
       "X-PulseGate-Conversation-Id": "untrusted-mailbox@example.invalid",
     }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
@@ -1593,7 +1718,7 @@ test("traced MCP tool continues the incoming trace and excludes payment argument
   assert.ok(spans.some(span => span.parent_span_id === parent && span.trace_id === trace));
   for (const key of Object.keys(tool.attributes)) assert.doesNotMatch(key, /arguments|call\.result/);
   const sent = envelopes.join("");
-  for (const value of [args.recipient, env.STAGING_AGENT_KEY, message.result.structuredContent.id, "untrusted-mailbox@example.invalid"]) {
+  for (const value of [args.recipient, key, message.result.structuredContent.id, "untrusted-mailbox@example.invalid"]) {
     assert.ok(!sent.includes(value));
   }
 });
@@ -1636,7 +1761,7 @@ for (const [scenario, demoSecondRedeem, expected, allowReplayMarker] of [
       return new Response("{}");
     });
     let token;
-    const mcp = await connectMcp(url, env.STAGING_AGENT_KEY, true, async (input, init) => {
+    const mcp = await connectMcp(url, context.agentKey(), true, async (input, init) => {
       const params = init.body && JSON.parse(init.body).params;
       const redeem = params?.name === "redeem_approved_action";
       if (redeem) {
@@ -1689,7 +1814,8 @@ for (const [scenario, demoSecondRedeem, expected, allowReplayMarker] of [
       now: () => 0, log: line => logs.push(line), wait: async () => {
         assert.equal(waited, false);
         waited = true;
-        await finishProposal(context, await ok(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } })));
+        await finishProposal(context, await ok(await request("approval/start",
+          { cookie: context.testerCookie(), key: null, body: { proposalId: id, credentialId: credential.id } })));
         // A non-round delay distinguishes the database decision from a fixed polling interval.
         sql.prepare("UPDATE staging_proposals SET created_at = decided_at - 4321 WHERE id = ?").run(id);
       } });
@@ -1733,7 +1859,7 @@ for (const [scenario, demoSecondRedeem, expected, allowReplayMarker] of [
     }
     const sent = JSON.stringify([events, envelopes, logs]);
     assert.ok(token);
-    for (const value of [id, token, credential.id, payment.args.recipient, env.STAGING_AGENT_KEY, "model-key-fixture", "private instruction"]) {
+    for (const value of [id, token, credential.id, payment.args.recipient, context.agentKey(), "model-key-fixture", "private instruction"]) {
       assert.ok(value && !sent.includes(value));
     }
     assert.ok(!JSON.stringify(modelInputs).includes(token));
@@ -1774,15 +1900,16 @@ for (const [tool, args, risk, invalid] of catalogCases) {
 
 test("generic MCP proposals expose review details and bind only action arguments", async t => {
   const context = await setup(t);
-  const { sql, env, request, seedPasskey, agent } = context;
-  const owner = newAgent(sql, "Operations");
+  const { sql, env, request, seedPasskey, agent, linkAgent, testerCookie } = context;
+  const owner = linkAgent(undefined, newAgent(sql, "Operations"));
   const client = mcp(env, owner.key);
+  const cookie = testerCookie();
   seedPasskey();
   for (const [action, args, risk] of catalogCases) {
     const propose = reason => client.tool("request_human_approval", { action, args, reason });
     const { id, digest, title } = (await propose("  Scheduled work  ")).structuredContent;
     assert.equal(digest, await actionHash(action, args));
-    const detail = await ok(await request("proposal", { body: { id } }));
+    const detail = await ok(await request("proposal", { cookie, key: null, body: { id } }));
     assert.ok(title && detail.title === title);
     assert.equal(detail.risk, risk);
     assert.ok(detail.facts.length >= 2 && detail.consequence);
@@ -1792,11 +1919,11 @@ test("generic MCP proposals expose review details and bind only action arguments
     if (action === "email.send") assert.match(detail.summary, /12,480 recipients/);
     if (risk === "critical") {
       assert.equal(detail.requirePresence, true);
-      await refused(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } }), 409, "presence_required");
+      await refused(await request("approval/start", { cookie, key: null, body: { proposalId: id, credentialId: credential.id } }), 409, "presence_required");
     }
     if (action !== "deploy.production") continue;
     assert.equal((await propose("Different reason")).structuredContent.digest, digest);
-    await finishProposal(context, await ok(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } })));
+    await finishProposal(context, await ok(await request("approval/start", { cookie, key: null, body: { proposalId: id, credentialId: credential.id } })));
     const { receipt } = (await client.tool("get_approval_status", { id })).structuredContent;
     const redeem = () => client.tool("redeem_approved_action", { id, receipt });
     assert.deepEqual((await redeem()).structuredContent, { action, simulated: true, executed: "simulated" });
@@ -1813,24 +1940,30 @@ test("session inbox limits newest unexpired pending requests to twenty", async t
   await refused(await request("pending", { key: null }), 401, "unauthorized");
   await refused(await request("pending"), 401, "unauthorized");
   const cookie = (await signin()).response.headers.get("set-cookie").split(";")[0];
-  const add = sql.prepare(`INSERT INTO staging_proposals (id, tool, args_json, action_hash, summary, created_at, expires_at, status)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  const owner = sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id;
+  const add = sql.prepare(`INSERT INTO staging_proposals (id, tool, args_json, action_hash, summary, created_at, expires_at, status, owner_approver_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const future = Date.now() + 300000;
   for (let n = 0; n < 24; n++) add.run(String(n), payment.tool, JSON.stringify(payment.args), digest, summary, n,
-    n === 23 ? 0 : future, n === 22 ? "approved" : "pending");
+    n === 23 ? 0 : future, n === 22 ? "approved" : "pending", owner);
+  // Newer requests owned by another approver never reach this inbox.
+  addApprover(sql, "other");
+  for (let n = 24; n < 30; n++) add.run(String(n), payment.tool, JSON.stringify(payment.args), digest, summary, n, future, "pending", "other");
   const list = await ok(await request("pending", { cookie, key: null }));
   assert.deepEqual(list.map(p => p.id), Array.from({ length: 20 }, (_, i) => String(21 - i)));
   assert.deepEqual(list[0], { id: "21", title: "Send a payment", risk: "high", agentName: null, agentId: null, expiresAt: future, summary });
   sql.prepare("UPDATE staging_proposals SET agent_id = ? WHERE id = ?").run("agent-test-01", "21");
   assert.equal((await ok(await request("pending", { cookie, key: null })))[0].agentId, "agent-test-01");
-  // A signed-in approver sees which agent asked; a caller without a session does not.
+  // The signed-in owner sees which agent asked; a caller without a session cannot read the request at all.
   assert.equal((await ok(await request("proposal", { cookie, key: null, body: { id: "21" } }))).agentId, "agent-test-01");
-  assert.equal("agentId" in await ok(await request("proposal", { body: { id: "21" } })), false);
+  await refused(await request("proposal", { body: { id: "21" } }), 404, "unavailable");
+  await refused(await request("proposal", { cookie, key: null, body: { id: "29" } }), 404, "unavailable");
 });
 
 for (const mode of ["success", "live key", "402", "exception"]) {
   test("Stripe sandbox " + mode + " consumes once and uses at most one request", async t => {
-    const { agent, env, id } = await approveProposal(t);
+    const { agent, env, id, sql } = await approveProposal(t);
+    const proposer = sql.prepare("SELECT agent_id FROM staging_proposals WHERE id = ?").get(id).agent_id;
     const key = mode === "live key" ? "rk_live_x" : "sk_test_x";
     env.STRIPE_SANDBOX_KEY = key;
     const calls = [];
@@ -1864,7 +1997,7 @@ for (const mode of ["success", "live key", "402", "exception"]) {
     assert.deepEqual(Object.fromEntries(init.body), {
       amount: "1234", currency: "eur", payment_method: "pm_card_visa", confirm: "true",
       "automatic_payment_methods[enabled]": "true", "automatic_payment_methods[allow_redirects]": "never",
-      description: "PulseGate approved payment to vendor@gateweave.com", "metadata[proposal_id]": id, "metadata[agent_id]": "legacy",
+      description: "PulseGate approved payment to vendor@gateweave.com", "metadata[proposal_id]": id, "metadata[agent_id]": proposer,
     });
   });
 }
@@ -1883,12 +2016,16 @@ async function policyAccount(t) {
     assert.equal((await ok(await ctx.agent("status", { id }))).status, "pending");
   };
   const overview = () => ctx.request("policy?overview=1", { cookie, key: null, method: "GET" });
-  return { ...ctx, policy, overview, history, propose, pending, cookie };
+  // Give the owner one device so a pending proposal schedules exactly one delivery.
+  const device = () => ctx.sql.prepare(`INSERT INTO staging_push_subscriptions (endpoint, created_at, approver_id)
+    SELECT 'https://web.push.apple.com/policy-owner', 1, approver_id FROM staging_sessions LIMIT 1`).run();
+  return { ...ctx, policy, overview, history, propose, pending, cookie, device };
 }
 
 test("policy issues a distinguishable receipt without push, redeemable once and counted for 24 hours", async t => {
-  const { policy, agent, propose, pending, sql, env, background } = await policyAccount(t);
+  const { policy, agent, propose, pending, sql, env, background, device } = await policyAccount(t);
   env.STAGING_VAPID_PRIVATE_JWK = "{}";
+  device();
   const { id: rule } = await ok(await policy(limits));
   const result = await propose();
   assert.equal(result.status, "approved");
@@ -1910,8 +2047,9 @@ test("policy issues a distinguishable receipt without push, redeemable once and 
 });
 
 test("policy over maximum pushes, agent restriction and revocation leave requests pending", async t => {
-  const { env, background, policy, pending } = await policyAccount(t);
+  const { env, background, policy, pending, device } = await policyAccount(t);
   env.STAGING_VAPID_PRIVATE_JWK = "{}";
+  device();
   const { id } = await ok(await policy(limits));
   await pending({ ...payment, args: { ...payment.args, amountMinor: 1235 } });
   assert.equal(background.length, 1);
@@ -2049,7 +2187,7 @@ test("policy ceilings apply both on creation and to stored rules", async t => {
 });
 
 test("critical and excluded actions stay pending even with injected rules", async t => {
-  const { policy, sql, pending, propose } = await policyAccount(t);
+  const { policy, sql, pending, propose, agentId } = await policyAccount(t);
   for (const [tool, args] of [...catalogCases.slice(3), [shell.tool, shell.args]]) {
     await refused(await policy({ ...limits, action: tool }), 400, "invalid_rule");
     sql.prepare("INSERT INTO staging_policy_rules VALUES (?, ?, ?, 10000, 50000, NULL, 1, NULL)")
@@ -2060,7 +2198,7 @@ test("critical and excluded actions stay pending even with injected rules", asyn
   const [, [refund, refundArgs], [tool, args]] = catalogCases;
   await pending({ tool, args });
   assert.equal((await propose({ tool, args: { ...args, recipientsCount: 1 } })).autoApproved, true);
-  await ok(await policy({ ...limits, action: refund, agentId: "legacy" }));
+  await ok(await policy({ ...limits, action: refund, agentId: agentId() }));
   assert.equal((await propose({ tool: refund, args: refundArgs })).autoApproved, true);
 });
 
@@ -2099,21 +2237,26 @@ test("shell.command validates visible command and folder text and never qualifie
 });
 
 test("history requires a session, orders decisions and survives invalid stored actions", async t => {
-  const { request, sql, history, policy, propose, pending } = await policyAccount(t);
+  const { request, sql, history, policy, propose, pending, agentId } = await policyAccount(t);
   await refused(await request("history", { method: "GET" }), 401, "unauthorized");
   await pending(payment);
   await ok(await policy(limits));
   const { id } = await propose();
+  const owner = sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id;
   const insert = sql.prepare(`INSERT INTO staging_proposals
-    (id, tool, args_json, action_hash, summary, status, created_at, expires_at, decided_by, decided_at)
-    VALUES (?, 'payments.send', ?, 'hash', 'summary', ?, 1, 2, ?, ?)`);
+    (id, tool, args_json, action_hash, summary, status, created_at, expires_at, decided_by, decided_at, owner_approver_id)
+    VALUES (?, 'payments.send', ?, 'hash', 'summary', ?, 1, 2, ?, ?, '${owner}')`);
+  // Another approver's decisions never appear in this History.
+  addApprover(sql, "other");
+  sql.prepare(`INSERT INTO staging_proposals (id, tool, args_json, action_hash, summary, status, created_at, expires_at, decided_at, owner_approver_id)
+    VALUES ('foreign', 'payments.send', ?, 'hash', 'summary', 'rejected', 1, 2, 99, 'other')`).run(JSON.stringify(payment.args));
   insert.run("broken", "{", "expired", null, 4);
   insert.run("no", JSON.stringify(payment.args), "rejected", "rejected", 3);
   insert.run("yes", JSON.stringify(payment.args), "redeemed", "passkey", 2);
   const rows = await ok(await history());
   assert.deepEqual(rows.map(r => [r.id, r.decidedBy]), [[id, "Automatic: Payments rule"], ["broken", "expired"], ["no", "rejected"], ["yes", "another approver"]]);
   assert.equal(rows[1].title, "Unknown action");
-  assert.equal(rows[0].agentId, "legacy");
+  assert.equal(rows[0].agentId, agentId());
   assert.equal(rows[0].title, "Send a payment");
   for (let i = 0; i < 31; i++) insert.run(String(i), "{}", "expired", null, 10 + i);
   assert.equal((await ok(await history())).length, 30);
@@ -2187,7 +2330,7 @@ test("legacy bearer without a session cannot finish a presence challenge", async
   await ok(await submit());
   const { id } = await ok(await start());
   sql.prepare("UPDATE approval_passkeys SET user_handle = ?").run(userHandle);
-  await refused(await request("approval/finish", { body: { id } }), 409, "approval_unavailable");
+  await refused(await request("approval/finish", { body: { id } }), 404, "unavailable");
 });
 
 for (const end of ["reject", "expire"]) {
@@ -2260,10 +2403,11 @@ test("low attention spends the nonce and leaves the proposal pending", async t =
 });
 
 test("presence overrides matching policy on REST and both MCP tools, including the €100 boundary", async t => {
-  const { policy, propose, env, sql } = await policyAccount(t);
+  const { policy, propose, env, sql, linkAgent } = await policyAccount(t);
   await ok(await policy({ ...limits, maxAmountMinor: 10000, dailyLimitMinor: 50000 }));
   assert.equal((await propose({ ...payment, requirePresence: true })).requirePresence, true);
-  const client = mcp(env, newAgent(sql, "payments").key);
+  const owner = sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id;
+  const client = mcp(env, linkAgent(owner, newAgent(sql, "payments")).key);
   for (const [name, args] of [["request_payment_approval", { amountMinor: 1234, recipient: payment.args.recipient }],
     ["request_human_approval", { action: payment.tool, args: payment.args }]]) {
     const response = await client.tool(name, { ...args, requirePresence: true });
@@ -2418,13 +2562,12 @@ test("a second account cannot sign the first account's accepted presence", async
   const mine = await view(session);
   assert.equal(mine.waitingFor, undefined);
   assert.equal(mine.presenceReady, true);
-  const mismatch = await view(value);
-  assert.equal(JSON.stringify(mismatch).includes(name), false);
-  assert.equal(mismatch.waitingFor, true);
+  // The second account cannot read or start the first account's proposal at all.
+  const mismatch = await request("proposal", { key: null, cookie: "__Host-pg_session=" + value, body: { id } });
+  await refused(mismatch, 404, "unavailable");
   const denied = await request("approval/start", { cookie: "__Host-pg_session=" + value, key: null,
     body: { proposalId: id, credentialId: second } });
-  assert.equal(denied.status, 409);
-  assert.deepEqual(await denied.json(), { error: "presence_required", waitingFor: true });
+  await refused(denied, 404, "unavailable");
   await ok(await start());
 });
 
@@ -2473,7 +2616,7 @@ test("rejection notes strip bidi overrides and zero-width spaces", async t => {
 });
 
 test("signed-in rejection records the approver and explains the decision to history and the agent", async t => {
-  const { id, browser, agent, receipts, request, cookie, sql, env, history } = await presenceAccount(t);
+  const { id, browser, agent, receipts, request, cookie, sql, env, history, agentKey } = await presenceAccount(t);
   const owner = sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id;
   const rejectReason = "wrong_amount", rejectNote = "x".repeat(200);
   await ok(await browser("reject", { proposalId: id, reason: rejectReason, note: " \u0000" + rejectNote + "\n ", decidedBy: "spoof" }));
@@ -2484,7 +2627,7 @@ test("signed-in rejection records the approver and explains the decision to hist
   const status = await ok(await agent("status", { id }));
   const decision = { status: "rejected", rejectReason, rejectNote };
   assert.deepEqual(status, { ...decision, expiresAt: status.expiresAt });
-  const result = await mcp(env, env.STAGING_AGENT_KEY).tool("get_approval_status", { id });
+  const result = await mcp(env, agentKey()).tool("get_approval_status", { id });
   assert.deepEqual(result.structuredContent, decision);
   const detail = () => request("history/" + id, { cookie, method: "GET" });
   const record = await ok(await detail());
@@ -2627,7 +2770,7 @@ test("browser misses return an HTML 404 while API misses stay JSON", async t => 
 });
 
 test("first payment is scoped to the receipt owner and case-insensitive recipient", async t => {
-  const { policy, propose, request, cookie, sql } = await policyAccount(t);
+  const { policy, propose, request, cookie, sql, linkAgent } = await policyAccount(t);
   const view = async (action, session = cookie) => {
     const { id } = await propose({ ...action, requireHuman: true });
     return ok(await request("proposal", { cookie: session, key: null, body: { id } }));
@@ -2642,8 +2785,10 @@ test("first payment is scoped to the receipt owner and case-insensitive recipien
   sql.exec("INSERT INTO staging_approvers VALUES ('other', 'Other', 1, NULL)");
   const other = randomBytes(32).toString("base64url");
   sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at, revoked_at) VALUES (?, 'other', ?, ?, NULL)").run(hash(other), Date.now(), Date.now() + 60000);
-  assert.equal((await view(payment, "__Host-pg_session=" + other)).firstPayment, true);
   assert.equal((await view({ ...payment, args: { ...payment.args, recipient: "new@example.org" } })).firstPayment, true);
+  // The same recipient is a first payment for another approver, once the agent proposes to them.
+  linkAgent("other");
+  assert.equal((await view(payment, "__Host-pg_session=" + other)).firstPayment, true);
 });
 
 test("local seed refuses remote flags and non-local origins", async () => {
@@ -2653,7 +2798,7 @@ test("local seed refuses remote flags and non-local origins", async () => {
     assert.throws(() => checkLocal([], origin), /Local only/);
 });
 
-test("shared History details identify the deciding approver, limit fields and paginate seeded decisions", async (t) => {
+test("History details identify the deciding approver, limit fields, paginate seeded decisions and stay with the owner", async (t) => {
   const { sample, seedSql } = await import("../scripts/seed-local.mjs");
   const { sql, request, cookie } = await policyAccount(t);
   const now = Date.now();
@@ -2742,8 +2887,9 @@ test("shared History details identify the deciding approver, limit fields and pa
   const second = randomBytes(32).toString("base64url");
   sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at, revoked_at) VALUES (?, 'other', ?, ?, NULL)").run(hash(second), now, now + 60000);
   const other = "__Host-pg_session=" + second;
-  assert.equal((await ok(await get(path, other))).decidedBy, "you");
-  assert.equal((await ok(await get("", other)))[0].decidedBy, "you");
+  // History is the owner's: the other approver's session sees none of these requests.
+  await refused(await get(path, other), 404, "not_found");
+  assert.deepEqual(await ok(await get("", other)), []);
   sql.exec("UPDATE staging_proposals SET decided_at=1 WHERE status<>'pending'");
   const tied = await ok(await get(""));
   const older = await ok(await get("?before=1&beforeId=" + tied.at(-1).id));
@@ -3463,7 +3609,8 @@ async function targetedAccount(t, { flag = "1" } = {}) {
   subscribe.run(fcmEndpoint, "other");
   if (flag !== null) env.STAGING_TARGETED_TEST_PUSH = flag;
   env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
-  const executor = newAgent(sql, "executor");
+  // The proposing agent is linked to the target: a targeted push goes only to the agent's own approver.
+  const executor = ctx.linkAgent(target, newAgent(sql, "executor"));
   const otherCompanion = newAgent(sql, "companion");
   sql.prepare("INSERT INTO staging_companions (agent_id, approver_id) VALUES (?, 'other')").run(otherCompanion.id);
   const calls = [];
@@ -3490,15 +3637,20 @@ test("targeted test proposal reaches only the approver's single Apple subscripti
   assert.deepEqual(calls.map(c => c.endpoint), [appleEndpoint]);
   assert.equal(calls[0].options.redirect, "manual");
   assert.equal(background.length, 0, "no broadcast is scheduled");
-  assert.deepEqual(queueCalls, [], "the shared queue never sees the proposal");
+  assert.deepEqual(queueCalls.map(([kind, item]) => [kind, item.id]), [["upsert", proposal.id]]);
+  assert.deepEqual(ctx.queueOwners, [target], "only the target's queue sees the proposal");
   assert.deepEqual(publications.map(p => [p.id, p.state.status]), [[proposal.id, "pending"]]);
   const { id } = proposal;
 
-  // The shared queue object restores pending proposals from D1 without it.
+  // Another approver's queue object restores nothing from D1; the target's restores it.
   const queue = new Approver();
   queue.env = env;
+  queue.name = "other";
   await queue.onStart();
   assert.deepEqual(queue.state.pending, []);
+  queue.name = target;
+  await queue.onStart();
+  assert.deepEqual(queue.state.pending.map(p => p.id), [id]);
 
   // Other accounts: listing, latest, direct read and expiry are all refused.
   assert.deepEqual(await ok(await request("pending", { cookie: otherCookie, key: null })), []);
@@ -3596,6 +3748,9 @@ test("targeted test proposal refuses unknown, revoked and malformed approvers wi
   subscribe.run(appleEndpoint, "gone");
   await refused(await proposeTo("missing"), 404, "unknown_approver");
   await refused(await proposeTo("gone"), 404, "unknown_approver");
+  // An active approver that is not the agent's own is refused the same way, so no other profile is reachable.
+  subscribe.run(appleEndpoint + "-other", "other");
+  await refused(await proposeTo("other"), 404, "unknown_approver");
   for (const approverId of ["", 7, null, ["other"]]) await refused(await proposeTo(approverId), 400, "action_not_allowed");
   assert.deepEqual(calls, []);
   assert.equal(background.length, 0);
@@ -3661,14 +3816,15 @@ test("targeted test push is sent once: no retry on failure and nothing re-sends 
   assert.equal(ctx.sql.prepare("SELECT count(*) AS n FROM staging_push_subscriptions WHERE endpoint = ?").get(appleEndpoint).n, 1);
 });
 
-test("normal proposals still broadcast to every active subscription when the targeted flag is on", async t => {
-  const { target, subscribe, calls, background, queueCalls, agent } = await targetedAccount(t);
+test("normal proposals reach only the owner's devices when the targeted flag is on", async t => {
+  const { target, subscribe, calls, background, queueCalls, queueOwners, agent } = await targetedAccount(t);
   subscribe.run(appleEndpoint, target);
   const { id } = await ok(await agent("propose", payment));
   await Promise.all(background);
   assert.equal(background.length, 1);
-  assert.deepEqual(calls.map(c => c.endpoint).sort(), [appleEndpoint, fcmEndpoint].sort());
+  assert.deepEqual(calls.map(c => c.endpoint), [appleEndpoint]);
   assert.deepEqual(queueCalls.map(([kind, item]) => [kind, item.id]), [["upsert", id]]);
+  assert.deepEqual(queueOwners, [target]);
 });
 
 test("MCP proposals cannot carry an approver target", async () => {
@@ -3881,10 +4037,9 @@ test("only a signed-in worker report stores a valid version with its subscriptio
   // The owner's own page refresh keeps the worker's report.
   await ok(await subscribe({}));
   assert.equal(version(), "v9");
-  // A refresh without a session cannot vouch for the worker, and clears it.
-  await ok(await request("push/subscribe", { body: { endpoint: androidEndpoint, swVersion: "v9" } }));
-  assert.equal(version(), null);
-  await ok(await subscribe({ swVersion: "v9" }));
+  // A refresh without a session is refused and changes nothing: a device belongs to a signed-in approver.
+  await refused(await request("push/subscribe", { body: { endpoint: androidEndpoint, swVersion: "v8" } }), 401, "unauthorized");
+  assert.equal(version(), "v9");
   // A different signed-in approver taking the endpoint over does not inherit it.
   await ok(await subscribe({}, { cookie: otherCookie, key: null }));
   assert.equal(version(), null);
@@ -3964,4 +4119,249 @@ test("break check: without the single-use claim a second ping is sent", async t 
   assert.equal(calls.length, 1);
   assert.equal((await ping(brokenWorker)).status, 200, "without the rule the second ping goes out");
   assert.equal(calls.length, 2);
+});
+
+// Per-approver delivery: two approvers, A (the tester) and B, each with a session, a device and a linked agent,
+// and agent X linked to no one.
+const phoneA = "https://web.push.apple.com/approver-a";
+const phoneB = "https://fcm.googleapis.com/fcm/send/approver-b";
+
+async function twoOwners(t) {
+  const ctx = await setup(t);
+  const { sql, env, request, seedPasskey, linkAgent, testerCookie } = ctx;
+  seedPasskey();
+  const now = Date.now();
+  const a = { id: tester, cookie: testerCookie(), agent: linkAgent(tester, newAgent(sql, "agent-a")) };
+  addApprover(sql, "approver-b", "B");
+  const tokenB = "b".repeat(43);
+  sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at) VALUES (?, 'approver-b', ?, ?)")
+    .run(hash(tokenB), now, now + 3_600_000);
+  sql.prepare("INSERT INTO approval_passkeys (id, user_handle, public_key, counter, approver_id) VALUES ('passkey-b', 'handle-b', ?, 0, 'approver-b')")
+    .run(credential.publicKey);
+  const b = { id: "approver-b", cookie: cookieName + "=" + tokenB, agent: linkAgent("approver-b", newAgent(sql, "agent-b")) };
+  const x = newAgent(sql, "agent-x");
+  const device = sql.prepare("INSERT INTO staging_push_subscriptions (endpoint, created_at, approver_id) VALUES (?, ?, ?)");
+  device.run(phoneA, now, a.id);
+  device.run(phoneB, now, b.id);
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  const calls = [];
+  let reply = () => new Response(null, { status: 201 });
+  t.mock.method(globalThis, "fetch", async endpoint => {
+    calls.push(endpoint);
+    return reply(endpoint);
+  });
+  const as = key => (route, body = {}) => request("agent/" + route, { body, key, headerOrigin: null });
+  const session = who => (route, body = {}) => request(route, { cookie: who.cookie, key: null, body });
+  const propose = async (who = a, body = payment) => {
+    const result = await ok(await as(who.agent.key)("propose", body));
+    await Promise.all(ctx.background);
+    return result;
+  };
+  const status = id => sql.prepare("SELECT status FROM staging_proposals WHERE id = ?").get(id).status;
+  return { ...ctx, a, b, x, device, calls, as, session, propose, status, setReply(fn) { reply = fn; } };
+}
+
+test("a proposal is pushed once to each of its owner's devices and never to another profile", async t => {
+  const { a, b, propose, calls, device, setReply, sql } = await twoOwners(t);
+  const first = await propose(a);
+  assert.equal(first.delivery, "push");
+  assert.deepEqual(calls, [phoneA]);
+  assert.equal(sql.prepare("SELECT owner_approver_id FROM staging_proposals WHERE id = ?").get(first.id).owner_approver_id, a.id);
+  // A second device of A: one send each, and a failure is not retried.
+  device.run(phoneA + "-2", Date.now(), a.id);
+  setReply(endpoint => new Response(null, { status: endpoint.endsWith("-2") ? 500 : 201 }));
+  calls.length = 0;
+  await propose(a);
+  assert.deepEqual(calls.sort(), [phoneA, phoneA + "-2"]);
+  // B's proposal reaches B's device only.
+  calls.length = 0;
+  await propose(b);
+  assert.deepEqual(calls, [phoneB]);
+});
+
+test("an owner without a device gets delivery none and nothing is re-routed", async t => {
+  const { a, propose, calls, sql, session } = await twoOwners(t);
+  sql.prepare("DELETE FROM staging_push_subscriptions WHERE approver_id = ?").run(a.id);
+  const { id, delivery } = await propose(a);
+  assert.equal(delivery, "none");
+  assert.deepEqual(calls, []);
+  assert.deepEqual((await ok(await session(a)("pending"))).map(p => p.id), [id]);
+});
+
+test("a gone endpoint is deleted after one attempt and the other owner's devices are untouched", async t => {
+  const { a, b, propose, calls, setReply, sql } = await twoOwners(t);
+  setReply(() => new Response(null, { status: 410 }));
+  await propose(a);
+  assert.deepEqual(calls, [phoneA]);
+  assert.deepEqual(sql.prepare("SELECT endpoint FROM staging_push_subscriptions").all().map(r => r.endpoint), [phoneB]);
+  await propose(a);
+  assert.deepEqual(calls, [phoneA]);
+  assert.equal(b.id, "approver-b");
+});
+
+test("an agent without a resolvable approver cannot propose: no row, no push, no publication", async t => {
+  const { x, as, calls, sql, env, publications, queueCalls, request, background } = await twoOwners(t);
+  const count = () => sql.prepare("SELECT count(*) AS n FROM staging_proposals").get().n;
+  await refused(await as(x.key)("propose", payment), 409, "no_approver");
+  // The shared legacy key names no approver either, over HTTP and MCP.
+  await refused(await as(env.STAGING_AGENT_KEY)("propose", payment), 409, "no_approver");
+  const viaMcp = await mcp(env, env.STAGING_AGENT_KEY).tool("request_human_approval", { action: payment.tool, args: payment.args });
+  assert.deepEqual(viaMcp, { isError: true, content: [{ type: "text", text: "no_approver" }] });
+  // A link to a revoked approver resolves to no one.
+  addApprover(sql, "gone");
+  sql.exec("UPDATE staging_approvers SET revoked_at = 1 WHERE id = 'gone'");
+  sql.prepare("INSERT INTO staging_companions VALUES (?, 'gone')").run(x.id);
+  await refused(await request("agent/propose", { key: x.key, body: payment, headerOrigin: null }), 409, "no_approver");
+  await Promise.all(background);
+  assert.equal(count(), 0);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(publications, []);
+  assert.deepEqual(queueCalls, []);
+});
+
+test("a revoked approver's proposals stop being decidable and are not handed to anyone else", async t => {
+  const { a, b, propose, session, sql, as, request } = await twoOwners(t);
+  const { id } = await propose(a);
+  sql.prepare("UPDATE staging_approvers SET revoked_at = ? WHERE id = ?").run(Date.now(), a.id);
+  await refused(await as(a.agent.key)("propose", payment), 409, "no_approver");
+  await refused(await request("proposal", { cookie: a.cookie, key: null, body: { id } }), 401, "unauthorized");
+  await refused(await session(b)("approval/start", { proposalId: id, credentialId: "passkey-b" }), 404, "unavailable");
+  await refused(await session(b)("approval/reject", { proposalId: id }), 404, "unavailable");
+  assert.deepEqual(await ok(await session(b)("pending")), []);
+  assert.equal(sql.prepare("SELECT status FROM staging_proposals WHERE id = ?").get(id).status, "pending");
+});
+
+test("another account gets the unknown-id 404 on every read path", async t => {
+  const { a, b, propose, session, request, as } = await twoOwners(t);
+  const { id } = await propose(a);
+  const unknown = await session(b)("proposal", { id: "00000000-0000-4000-8000-000000000000" });
+  const foreign = await session(b)("proposal", { id });
+  assert.equal(foreign.status, 404);
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(await foreign.json(), await unknown.json());
+  await refused(await request("proposal", { body: { id } }), 404, "unavailable");
+  assert.equal((await ok(await session(a)("proposal", { id }))).status, "pending");
+  // Listings and latest-pending are per owner.
+  assert.deepEqual((await ok(await session(a)("pending"))).map(p => p.id), [id]);
+  assert.deepEqual(await ok(await session(b)("pending")), []);
+  assert.deepEqual(await ok(await session(a)("pending/latest")), { id });
+  assert.deepEqual(await ok(await session(b)("pending/latest")), { id: null });
+  // Agents: B's linked agent sees nothing, A's sees it.
+  assert.deepEqual(await ok(await as(b.agent.key)("pending")), []);
+  await refused(await as(b.agent.key)("status", { id, observeOnly: true }), 404, "unavailable");
+  assert.deepEqual((await ok(await as(a.agent.key)("pending"))).map(p => p.id), [id]);
+});
+
+test("another account gets 404 on every decision path and the owner still decides", async t => {
+  const { a, b, propose, session, sql, status, request } = await twoOwners(t);
+  const { id } = await propose(a);
+  await refused(await session(b)("approval/start", { proposalId: id, credentialId: "passkey-b" }), 404, "unavailable");
+  await refused(await session(b)("approval/start", { proposalId: id, credentialId: credential.id }), 404, "unavailable");
+  await refused(await request("approval/start", { body: { proposalId: id, credentialId: credential.id } }), 404, "unavailable");
+  const challenge = await ok(await session(a)("approval/start", { proposalId: id, credentialId: credential.id }));
+  sql.prepare("UPDATE challenges SET nonce = ? WHERE id = ?").run(fixture.withVerification.challenge, challenge.id);
+  const assertion = structuredClone(fixture.withVerification.response);
+  assertion.response.userHandle = userHandle;
+  await refused(await session(b)("approval/finish", { id: challenge.id, response: assertion }), 404, "unavailable");
+  await refused(await request("approval/finish", { body: { id: challenge.id, response: assertion } }), 404, "unavailable");
+  await refused(await session(b)("approval/abandon", { id: challenge.id, proposalId: id }), 409, "approval_unavailable");
+  await refused(await session(b)("approval/reject", { proposalId: id }), 404, "unavailable");
+  await refused(await session(b)("approval/reject", { id: challenge.id, proposalId: id }), 404, "unavailable");
+  await refused(await session(b)("approval/reject", { id: challenge.id }), 409, "approval_unavailable");
+  assert.equal(status(id), "pending");
+  assert.deepEqual(await ok(await session(a)("approval/finish", { id: challenge.id, response: assertion })), { approved: true });
+  assert.equal(status(id), "approved");
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM approval_receipts").get().n, 1);
+  // History stays with the owner, also by id.
+  const history = (who, path = "") => request("history" + path, { method: "GET", cookie: who.cookie, key: null });
+  assert.deepEqual((await ok(await history(a))).map(row => row.id), [id]);
+  assert.deepEqual(await ok(await history(b)), []);
+  await refused(await history(b, "/" + id), 404, "not_found");
+});
+
+test("the owner rejects in both branches while another account cannot", async t => {
+  const { a, b, propose, session, status } = await twoOwners(t);
+  const presence = await propose(a, { ...payment, requirePresence: true });
+  await refused(await session(b)("approval/reject", { proposalId: presence.id }), 404, "unavailable");
+  assert.deepEqual(await ok(await session(a)("approval/reject", { proposalId: presence.id })), { rejected: true });
+  assert.equal(status(presence.id), "rejected");
+  const plain = await propose(a);
+  const challenge = await ok(await session(a)("approval/start", { proposalId: plain.id, credentialId: credential.id }));
+  await refused(await session(b)("approval/reject", { id: challenge.id, proposalId: plain.id }), 404, "unavailable");
+  assert.deepEqual(await ok(await session(a)("approval/reject", { id: challenge.id, proposalId: plain.id })), { rejected: true });
+  assert.equal(status(plain.id), "rejected");
+});
+
+test("only the owner's own policy rules can approve its proposal", async t => {
+  const { a, b, as, sql } = await twoOwners(t);
+  const rule = sql.prepare("INSERT INTO staging_policy_rules VALUES (?, ?, 'payments.send', 10000, 50000, NULL, 1, NULL)");
+  rule.run("rule-b", b.id);
+  const held = await ok(await as(a.agent.key)("propose", payment));
+  assert.equal(held.autoApproved, undefined);
+  assert.equal(sql.prepare("SELECT status FROM staging_proposals WHERE id = ?").get(held.id).status, "pending");
+  rule.run("rule-a", a.id);
+  const approved = await ok(await as(a.agent.key)("propose", payment));
+  assert.equal(approved.autoApproved, true);
+  assert.equal(approved.rule.id, "rule-a");
+  assert.deepEqual({ ...sql.prepare("SELECT owner_approver_id, decided_by FROM staging_proposals WHERE id = ?").get(approved.id) },
+    { owner_approver_id: a.id, decided_by: "policy:rule-a" });
+});
+
+test("each owner's queue holds only its proposals, sockets are refused across owners, and expiry stays in the owner's queue", async t => {
+  const { a, b, propose, queueCalls, queueOwners, env, as } = await twoOwners(t);
+  const { id } = await propose(a);
+  assert.deepEqual(queueCalls.map(([kind, item]) => [kind, item.id]), [["upsert", id]]);
+  assert.deepEqual(queueOwners, [a.id]);
+  const connect = (key, route) => staging.fetch(new Request(origin + "/agents/" + route,
+    { headers: { Upgrade: "websocket", Authorization: "Bearer " + key } }), env);
+  await refused(await connect(b.agent.key, "approver/" + a.id), 404, "not_found");
+  await refused(await connect(b.agent.key, "approval-live/" + id), 404, "unavailable");
+  assert.equal(await (await connect(a.agent.key, "approver/" + a.id)).text(), "connected");
+  assert.equal(await (await connect(a.agent.key, "approval-live/" + id)).text(), "connected");
+  env.DB.prepare("UPDATE staging_proposals SET expires_at = 0 WHERE id = ?").bind(id).run();
+  assert.equal((await ok(await as(a.agent.key)("status", { id }))).status, "expired");
+  assert.deepEqual(queueCalls.at(-1), ["remove", id]);
+  assert.deepEqual(queueOwners, [a.id, a.id]);
+  assert.ok(!queueOwners.includes(b.id));
+});
+
+test("each owner has its own cap of twenty pending proposals", async t => {
+  const { a, b, sql, as, linkAgent } = await twoOwners(t);
+  // Two more agents for A, so the per-agent cap of ten is not what stops the twenty-first.
+  const helpers = [a.agent, linkAgent(a.id, newAgent(sql, "agent-a2")), linkAgent(a.id, newAgent(sql, "agent-a3"))];
+  for (let n = 0; n < 20; n++) await ok(await as(helpers[n % 3].key)("propose", payment));
+  await refused(await as(helpers[2].key)("propose", payment), 409, "too_many_pending");
+  await ok(await as(b.agent.key)("propose", payment));
+});
+
+test("migration 0022 backfills owners, expires ownerless pending rows and refuses new ownerless rows", () => {
+  const sql = new DatabaseSync(":memory:");
+  try {
+    for (const name of migrations.slice(0, -1)) sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
+    sql.exec(`INSERT INTO staging_approvers (id, name, created_at) VALUES ('a', 'A', 1), ('b', 'B', 1);
+      INSERT INTO staging_agents (id, name, key_hash, created_at) VALUES ('linked', 'companion', 'h1', 1), ('loose', 'executor', 'h2', 1);
+      INSERT INTO staging_companions VALUES ('linked', 'a');
+      INSERT INTO staging_policy_rules (id, approver_id, action, max_amount_minor, daily_limit_minor, created_at)
+        VALUES ('rule-b', 'b', 'payments.send', 100, 100, 1)`);
+    const add = sql.prepare(`INSERT INTO staging_proposals (id, tool, args_json, action_hash, summary, status, created_at, expires_at,
+      agent_id, target_approver_id, decided_by) VALUES (?, 'payments.send', '{}', 'h', 's', ?, 1, 9e15, ?, ?, ?)`);
+    add.run("targeted", "pending", "linked", "b", null);
+    add.run("companion", "pending", "linked", null, null);
+    add.run("ownerless", "pending", "loose", null, null);
+    add.run("legacy", "pending", null, null, null);
+    add.run("rejected-by-b", "rejected", "loose", null, "b");
+    add.run("policy-b", "approved", "loose", null, "policy:rule-b");
+    sql.exec(readFileSync(new URL("../migrations/0022_proposal_owner.sql", import.meta.url), "utf8"));
+    const rows = Object.fromEntries(sql.prepare("SELECT id, owner_approver_id AS owner, status FROM staging_proposals").all()
+      .map(row => [row.id, [row.owner, row.status]]));
+    assert.deepEqual(rows, {
+      targeted: ["b", "pending"], companion: ["a", "pending"], ownerless: [null, "expired"], legacy: [null, "expired"],
+      "rejected-by-b": ["b", "rejected"], "policy-b": ["b", "approved"],
+    });
+    assert.throws(() => add.run("new", "pending", "linked", null, null), /proposal owner required/);
+    sql.prepare(`INSERT INTO staging_proposals (id, tool, args_json, action_hash, summary, status, created_at, expires_at, owner_approver_id)
+      VALUES ('owned', 'payments.send', '{}', 'h', 's', 'pending', 1, 2, 'a')`).run();
+  } finally {
+    sql.close();
+  }
 });

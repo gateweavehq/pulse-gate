@@ -46,6 +46,7 @@ function resolve(rows, kind, input) {
 export function linkCompanion(argv, run = execute, log = console.log) {
   const { values } = parseArgs({ args: argv, options: {
     config: { type: "string" }, agent: { type: "string" }, approver: { type: "string" }, "dry-run": { type: "boolean" },
+    "any-agent": { type: "boolean" },
   } });
   const { config, agent, approver } = values;
   if (!config || !agent?.trim() || !approver?.trim()) throw Error("Specify --config, --agent and --approver");
@@ -53,12 +54,14 @@ export function linkCompanion(argv, run = execute, log = console.log) {
     try { return run(["d1", "execute", "DB", "--remote", "--json", "--config", config, "--command", sql]); }
     catch { throw Error("Staging D1 operation failed"); }
   }
-  return linkDevice(query, agent, approver, values["dry-run"], log);
+  return linkDevice(query, agent, approver, values["dry-run"], log, values["any-agent"]);
 }
 
-export function linkDevice(query, agent, approver, dryRun = false, log = () => {}) {
+// The link names the one approver an agent's proposals belong to. Only companions run live checks;
+// anyAgent links another agent (an executor or proposer) so its proposals have an owner.
+export function linkDevice(query, agent, approver, dryRun = false, log = () => {}, anyAgent = false) {
   const device = resolve(query("SELECT id, name FROM staging_agents WHERE revoked_at IS NULL"), "agent", agent);
-  if (device.name !== "companion") throw Error("Only agents named companion can run live checks");
+  if (device.name !== "companion" && !anyAgent) throw Error("Only agents named companion can run live checks. Pass --any-agent to set the owner of another agent's proposals");
   const owner = resolve(query("SELECT id, name FROM staging_approvers WHERE revoked_at IS NULL"), "approver", approver);
   const id = literal(device.id);
   const current = () => query(`SELECT a.id, a.name FROM staging_companions c
@@ -67,7 +70,7 @@ export function linkDevice(query, agent, approver, dryRun = false, log = () => {
   if (dryRun) return log(`would link ${agent} → ${owner.name}`);
   query(`INSERT INTO staging_companions (agent_id, approver_id)
     SELECT d.id, a.id FROM staging_agents d CROSS JOIN staging_approvers a
-    WHERE d.id = ${id} AND a.id = ${literal(owner.id)} AND d.name = 'companion'
+    WHERE d.id = ${id} AND a.id = ${literal(owner.id)} AND ${anyAgent ? "1" : "d.name = 'companion'"}
       AND d.revoked_at IS NULL AND a.revoked_at IS NULL
     ON CONFLICT(agent_id) DO UPDATE SET approver_id = excluded.approver_id`);
   const saved = current();
