@@ -37,7 +37,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence", "0019_targeted_test_proposal"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence", "0019_targeted_test_proposal", "0020_push_sw_version"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -3674,4 +3674,206 @@ test("normal proposals still broadcast to every active subscription when the tar
 test("MCP proposals cannot carry an approver target", async () => {
   const source = readFileSync(new URL("../worker/staging-mcp.mts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /approverId/);
+});
+
+// Staging-only connectivity ping: one neutral push to one approver's single FCM device.
+const androidEndpoint = "https://fcm.googleapis.com/fcm/send/owner-android";
+
+function pushDevice() {
+  const device = createECDH("prime256v1");
+  const devicePublic = device.generateKeys();
+  const auth = randomBytes(16);
+  const keys = { p256dh: devicePublic.toString("base64url"), auth: auth.toString("base64url") };
+  function decrypt(body) {
+    const record = Buffer.from(body);
+    const salt = record.subarray(0, 16);
+    const serverPublic = record.subarray(21, 21 + record[20]);
+    const info = Buffer.concat([Buffer.from("WebPush: info\0"), devicePublic, serverPublic]);
+    const material = hkdfSync("sha256", device.computeSecret(serverPublic), auth, info, 32);
+    const key = Buffer.from(hkdfSync("sha256", material, salt, "Content-Encoding: aes128gcm\0", 16));
+    const nonce = Buffer.from(hkdfSync("sha256", material, salt, "Content-Encoding: nonce\0", 12));
+    const decipher = createDecipheriv("aes-128-gcm", key, nonce);
+    decipher.setAuthTag(record.subarray(-16));
+    const plaintext = Buffer.concat([decipher.update(record.subarray(21 + record[20], -16)), decipher.final()]);
+    return JSON.parse(plaintext.subarray(0, plaintext.lastIndexOf(2)).toString("utf8"));
+  }
+  return { keys, decrypt };
+}
+
+async function pingAccount(t, { flag = "1" } = {}) {
+  const ctx = await account(t);
+  const { sql, env, request, signin } = ctx;
+  const { response } = await signin();
+  await ok(response);
+  const cookie = response.headers.get("set-cookie").split(";")[0];
+  const target = sql.prepare("SELECT approver_id FROM staging_sessions").get().approver_id;
+  const now = Date.now();
+  sql.prepare("INSERT INTO staging_approvers (id, name, created_at) VALUES ('other', 'Other profile', ?)").run(now);
+  const otherToken = "p".repeat(43);
+  sql.prepare("INSERT INTO staging_sessions (token_hash, approver_id, created_at, expires_at) VALUES (?, 'other', ?, ?)")
+    .run(hash(otherToken), now, now + 600_000);
+  const otherCookie = "__Host-pg_session=" + otherToken;
+  const device = pushDevice();
+  const subscribe = sql.prepare("INSERT INTO staging_push_subscriptions (endpoint, created_at, approver_id, keys_json, sw_version) VALUES (?, 1, ?, ?, ?)");
+  // Another approver's FCM device must never receive the ping.
+  subscribe.run("https://fcm.googleapis.com/fcm/send/other-profile", "other", JSON.stringify(device.keys), "v9");
+  if (flag !== null) env.STAGING_CONNECTIVITY_PING = flag;
+  env.STAGING_VAPID_PRIVATE_JWK = JSON.stringify(await vapidKey());
+  const executor = newAgent(sql, "executor");
+  const calls = [];
+  let reply = () => new Response(null, { status: 201 });
+  t.mock.method(globalThis, "fetch", async (endpoint, options) => {
+    calls.push({ endpoint, options });
+    return reply(endpoint);
+  });
+  const ping = (approverId, key = executor.key) => request("agent/connectivity-ping", { body: { approverId }, key, headerOrigin: null });
+  const counts = () => ({
+    proposals: sql.prepare("SELECT count(*) AS n FROM staging_proposals").get().n,
+    subscriptions: sql.prepare("SELECT endpoint, approver_id, keys_json, sw_version FROM staging_push_subscriptions ORDER BY endpoint").all()
+      .map(row => ({ ...row })),
+  });
+  return { ...ctx, cookie, otherCookie, target, device, subscribe, executor, calls, ping, counts, setReply(fn) { reply = fn; } };
+}
+
+function assertNothingElse({ background, queueCalls, publications }, before, after) {
+  assert.equal(background.length, 0, "no broadcast is scheduled");
+  assert.deepEqual(queueCalls, [], "no queue entry");
+  assert.deepEqual(publications, [], "no live publication");
+  assert.deepEqual(after, before, "no proposal stored and subscriptions unchanged");
+}
+
+test("connectivity ping sends one encrypted neutral push to the approver's single FCM subscription", async t => {
+  const ctx = await pingAccount(t);
+  const { request, cookie, target, device, ping, calls, counts, sql } = ctx;
+  // The page reports its worker version on subscription refresh.
+  await ok(await request("push/subscribe", { cookie, body: { endpoint: androidEndpoint, keys: device.keys, swVersion: "v9" } }));
+  assert.equal(sql.prepare("SELECT sw_version FROM staging_push_subscriptions WHERE endpoint = ?").get(androidEndpoint).sw_version, "v9");
+  const before = counts();
+  assert.deepEqual(await ok(await ping(target)), { sent: true, kind: "connectivity", pushStatus: 201 });
+  assert.deepEqual(calls.map(c => c.endpoint), [androidEndpoint]);
+  const { options } = calls[0];
+  assert.equal(options.redirect, "manual");
+  assert.equal(options.headers["Content-Encoding"], "aes128gcm");
+  assert.deepEqual(device.decrypt(options.body), { v: 2, kind: "connectivity" });
+  // No proposal, approval ID, link, amount or user data travels in the push.
+  for (const secret of [target, "approve", "pending", "http", "amount"]) {
+    assert.equal(JSON.stringify(device.decrypt(options.body)).includes(secret), false, secret);
+  }
+  assertNothingElse(ctx, before, counts());
+});
+
+for (const [name, rows, error] of [
+  ["no subscription", [], "no_push_destination"],
+  ["an Apple subscription", [["https://web.push.apple.com/owner-iphone"]], "apple_push_destination"],
+  ["a Mozilla subscription", [["https://updates.push.services.mozilla.com/wpush/v2/owner"]], "non_fcm_push_destination"],
+  ["a Windows subscription", [["https://db5p.notify.windows.com/w/?token=owner"]], "non_fcm_push_destination"],
+  ["two FCM subscriptions", [[androidEndpoint], [androidEndpoint + "-2"]], "ambiguous_push_destination"],
+  ["an FCM and an Apple subscription", [[androidEndpoint], ["https://web.push.apple.com/owner-iphone"]], "ambiguous_push_destination"],
+  ["an FCM subscription without payload keys", [[androidEndpoint, null]], "no_payload_keys"],
+  ["an FCM subscription from an older worker", [[androidEndpoint, undefined, null]], "stale_service_worker"],
+  ["an FCM subscription reporting another worker version", [[androidEndpoint, undefined, "v8"]], "stale_service_worker"],
+]) {
+  test(`connectivity ping fails closed for an approver with ${name}`, async t => {
+    const ctx = await pingAccount(t);
+    const { target, subscribe, device, ping, calls, counts } = ctx;
+    for (const [endpoint, keys = JSON.stringify(device.keys), version = "v9"] of rows) subscribe.run(endpoint, target, keys, version);
+    const before = counts();
+    await refused(await ping(target), 409, error);
+    assert.deepEqual(calls, [], "nothing is sent");
+    assertNothingElse(ctx, before, counts());
+  });
+}
+
+test("connectivity ping refuses unknown, revoked and malformed approvers without sending", async t => {
+  const ctx = await pingAccount(t);
+  const { sql, subscribe, device, ping, calls, counts } = ctx;
+  sql.exec("INSERT INTO staging_approvers (id, name, created_at, revoked_at) VALUES ('gone', 'Gone', 1, 2)");
+  subscribe.run(androidEndpoint, "gone", JSON.stringify(device.keys), "v9");
+  const before = counts();
+  await refused(await ping("missing"), 404, "unknown_approver");
+  await refused(await ping("gone"), 404, "unknown_approver");
+  for (const approverId of ["", 7, null, ["other"], undefined]) await refused(await ping(approverId), 400, "invalid_approver");
+  assert.equal((await ping(ctx.target, "x".repeat(40))).status, 401);
+  assert.deepEqual(calls, []);
+  assertNothingElse(ctx, before, counts());
+});
+
+test("connectivity ping is unreachable without its flag, in production and over MCP", async t => {
+  const ctx = await pingAccount(t, { flag: null });
+  const { target, subscribe, device, ping, calls, counts, env } = ctx;
+  subscribe.run(androidEndpoint, target, JSON.stringify(device.keys), "v9");
+  const before = counts();
+  await refused(await ping(target), 404, "not_found");
+  for (const value of ["true", "0", "yes", ""]) {
+    env.STAGING_CONNECTIVITY_PING = value;
+    await refused(await ping(target), 404, "not_found");
+  }
+  // The targeted proposal flag from #94 does not enable it either.
+  delete env.STAGING_CONNECTIVITY_PING;
+  env.STAGING_TARGETED_TEST_PUSH = "1";
+  await refused(await ping(target), 404, "not_found");
+  env.STAGING_CONNECTIVITY_PING = "1";
+  const { connectivityPingEnabled } = await import("../dist/worker/connectivity.mjs");
+  assert.equal(connectivityPingEnabled({ ...env }), true);
+  for (const host of ["https://pulse.gateweave.com", "https://gateweave.com", "https://www.gateweave.com", "not a url", undefined]) {
+    assert.equal(connectivityPingEnabled({ ...env, STAGING_ORIGIN: host }), false, String(host));
+  }
+  assert.equal(connectivityPingEnabled({ ...env, STAGING_ENABLED: "false" }), false);
+  env.STAGING_ENABLED = "false";
+  await refused(await ping(target), 404, "not_found");
+  assert.deepEqual(calls, []);
+  assertNothingElse(ctx, before, counts());
+
+  // The production Worker has no agent API and cannot import the staging path; MCP has no ping tool.
+  const production = (await import("../dist/worker/index.js")).default.default;
+  const response = production.fetch(new Request("https://pulse.gateweave.com/api/agent/connectivity-ping", { method: "POST",
+    body: JSON.stringify({ approverId: target }) }));
+  assert.equal(response.status, 404);
+  for (const name of ["index.ts", "public.mts", "staging-mcp.mts"]) {
+    const source = readFileSync(new URL("../worker/" + name, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /connectivity/, name);
+  }
+});
+
+test("connectivity ping makes one attempt: no retry, no re-send later and the subscription is kept", async t => {
+  const ctx = await pingAccount(t);
+  const { target, subscribe, device, ping, calls, setReply, counts, env, background } = ctx;
+  subscribe.run(androidEndpoint, target, JSON.stringify(device.keys), "v9");
+  const before = counts();
+  for (const [reply, status] of [[() => new Response(null, { status: 500 }), 500], [() => new Response(null, { status: 410 }), 410],
+    [() => { throw Error("push service unavailable"); }, null]]) {
+    setReply(reply);
+    const sentBefore = calls.length;
+    assert.deepEqual(await ok(await ping(target)), { sent: true, kind: "connectivity", pushStatus: status });
+    assert.equal(calls.length, sentBefore + 1, "exactly one send per request");
+  }
+  await staging.scheduled({}, env);
+  await Promise.all(background);
+  assert.equal(calls.length, 3, "the cron never sends it again");
+  assertNothingElse(ctx, before, counts());
+});
+
+test("only a signed-in worker report stores a valid version with its subscription", async t => {
+  const { request, cookie, otherCookie, device, sql } = await pingAccount(t);
+  const version = () => sql.prepare("SELECT sw_version FROM staging_push_subscriptions WHERE endpoint = ?").get(androidEndpoint).sw_version;
+  const subscribe = (body, options = { cookie }) => request("push/subscribe", { ...options, body: { endpoint: androidEndpoint, keys: device.keys, ...body } });
+  // The current page refreshes without a version; an older worker never reports one.
+  await ok(await subscribe({}));
+  assert.equal(version(), null);
+  for (const swVersion of ["9", "v9; drop", 9, "v".padEnd(10, "9")]) {
+    await ok(await subscribe({ swVersion }));
+    assert.equal(version(), null, String(swVersion));
+  }
+  await ok(await subscribe({ swVersion: "v9" }));
+  assert.equal(version(), "v9");
+  // The owner's own page refresh keeps the worker's report.
+  await ok(await subscribe({}));
+  assert.equal(version(), "v9");
+  // A refresh without a session cannot vouch for the worker, and clears it.
+  await ok(await request("push/subscribe", { body: { endpoint: androidEndpoint, swVersion: "v9" } }));
+  assert.equal(version(), null);
+  await ok(await subscribe({ swVersion: "v9" }));
+  // A different signed-in approver taking the endpoint over does not inherit it.
+  await ok(await subscribe({}, { cookie: otherCookie, key: null }));
+  assert.equal(version(), null);
 });

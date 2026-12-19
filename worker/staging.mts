@@ -22,8 +22,9 @@ import type { PolicyDatabase, WriteResult } from "./issuance.js";
 import { isTopLevelPasskeyResponse, verifyApprovalPasskey } from "./passkeys.js";
 import { actionHash, canonicalJSON } from "../shared/action.mjs";
 import { Approver, entryFromRow, type QueueRow } from "./approver.mjs";
-import { publicKey, readPushKeys, sendApprovalPush, validEndpoint } from "./push.mjs";
+import { publicKey, readPushKeys, sendApprovalPush, sendPush, validEndpoint } from "./push.mjs";
 import { singleAppleDestination, targetedTestEnabled, type Destination } from "./targeted.mjs";
+import { connectivityPayload, connectivityPingEnabled, singleFcmDestination, validSwVersion, type PingDestination } from "./connectivity.mjs";
 
 export { ApprovalLive, Approver };
 
@@ -44,6 +45,8 @@ interface Env extends ClipEnv {
   STAGING_VAPID_PRIVATE_JWK?: string;
   // Staging only, set on a temporary deployment for one targeted test push.
   STAGING_TARGETED_TEST_PUSH?: string;
+  // Staging only, set on a temporary deployment for one neutral connectivity push.
+  STAGING_CONNECTIVITY_PING?: string;
 }
 
 const userID = new TextEncoder().encode("pulsegate-staging-tester");
@@ -486,6 +489,29 @@ async function proposeTargeted(env: Env, db: Env["DB"], approverId: string, inse
   return { pushStatus: status };
 }
 
+// One neutral push to one approver's single FCM device. Nothing is stored, queued or retried,
+// and the subscription is left as it is whatever the push service answers.
+async function connectivityPing(env: Env, body: Record<string, unknown>) {
+  if (typeof body.approverId !== "string" || !field(body.approverId)) return json({ error: "invalid_approver" }, 400);
+  if (!env.STAGING_VAPID_PRIVATE_JWK) return json({ error: "push_unavailable" }, 503);
+  const jwk = JSON.parse(env.STAGING_VAPID_PRIVATE_JWK);
+  const approver = await env.DB.prepare("SELECT id FROM staging_approvers WHERE id = ? AND revoked_at IS NULL")
+    .bind(body.approverId).first<{ id: string }>();
+  if (!approver) return json({ error: "unknown_approver" }, 404);
+  const { results } = await env.DB.prepare(`SELECT endpoint, keys_json, sw_version FROM staging_push_subscriptions
+    WHERE approver_id = ? ORDER BY endpoint`).bind(approver.id).all<PingDestination>();
+  const check = await singleFcmDestination(results);
+  if (!check.ok) return json({ error: check.error }, 409);
+  // One attempt to the one checked endpoint.
+  let status: number | null = null;
+  try {
+    status = (await sendPush(check.endpoint, jwk, connectivityPayload, check.keys)).status;
+  } catch {
+    console.count("staging connectivity push failure");
+  }
+  return json({ sent: true, kind: connectivityPayload.kind, pushStatus: status });
+}
+
 function lookup(db: Env["DB"], id: unknown, owner?: string) {
   const filter = owner === undefined ? "" : " AND coalesce(agent_id, 'legacy') = ?";
   const values = owner === undefined ? [] : [owner];
@@ -846,6 +872,10 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       if (result === "limit") return json({ error: "nonce_limit" }, 429);
       return result ? json(result) : json({ error: "presence_refused" }, 409);
     }
+    case "connectivity-ping":
+      // Staging-only: off unless the deployment sets the flag, never over MCP.
+      if (mcp || !connectivityPingEnabled(env)) return json({ error: "not_found" }, 404);
+      return await connectivityPing(env, body);
     case "propose": {
       const { tool, args } = body;
       const refuse = (detail: string) => json({ error: "action_not_allowed", detail }, 400);
@@ -1075,15 +1105,21 @@ const handler = {
             if (body.keys !== undefined && !session) return json({ error: "unauthorized" }, 401);
             const keys = await readPushKeys(body.keys);
             if (body.keys !== undefined && !keys) return json({ error: "invalid_push_keys" }, 400);
+            // The service worker reports its version (staging/assets/sw.js). Only a signed-in report counts:
+            // an anonymous refresh or a new owner clears it, and the owner's own refresh without one keeps it.
+            const swVersion = session && validSwVersion(body.swVersion) ? body.swVersion : null;
             await db.batch([
               db.prepare(`DELETE FROM staging_push_subscriptions WHERE approver_id IN
                 (SELECT id FROM staging_approvers WHERE revoked_at IS NOT NULL)`),
-              db.prepare(`INSERT INTO staging_push_subscriptions(endpoint, created_at, approver_id, keys_json)
-                VALUES (?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET
+              db.prepare(`INSERT INTO staging_push_subscriptions(endpoint, created_at, approver_id, keys_json, sw_version)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET
                 keys_json = CASE WHEN excluded.approver_id IS NULL OR excluded.approver_id = approver_id
                   THEN coalesce(excluded.keys_json, keys_json) ELSE excluded.keys_json END,
+                sw_version = CASE WHEN excluded.approver_id IS NULL THEN NULL
+                  WHEN excluded.sw_version IS NOT NULL THEN excluded.sw_version
+                  WHEN excluded.approver_id = approver_id THEN sw_version ELSE NULL END,
                 approver_id = coalesce(excluded.approver_id, approver_id)`)
-                .bind(endpoint, Date.now(), session?.id ?? null, keys ? JSON.stringify(keys) : null),
+                .bind(endpoint, Date.now(), session?.id ?? null, keys ? JSON.stringify(keys) : null, swVersion),
               db.prepare(`DELETE FROM staging_push_subscriptions WHERE endpoint IN
                 (SELECT endpoint FROM staging_push_subscriptions ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 10)`),
             ]);

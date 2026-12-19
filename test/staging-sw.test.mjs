@@ -39,9 +39,10 @@ function worker(script = source) {
       async claim() { calls.push(["claim"]); },
     },
   };
-  const state = { online: true };
+  const state = { online: true, posts: [] };
   async function fetch(request, options) {
-    calls.push(["fetch", request.url, options?.cache]);
+    calls.push(["fetch", request.url ?? request, options?.cache]);
+    if (options?.method === "POST") state.posts.push({ url: request, credentials: options.credentials, body: JSON.parse(options.body) });
     if (!state.online) throw new TypeError("offline");
     return new Response("live");
   }
@@ -211,4 +212,131 @@ test("notification clicks open a window when reuse fails", async () => {
     await dispatch("notificationclick", { notification: { close() {}, data: { id: "opaque_123" } } });
     assert.deepEqual(calls, [["openWindow", "/#approve=opaque_123"]]);
   }
+});
+
+// Neutral connectivity push (staging connectivity ping).
+const connectivityText = "PulseGate connection test. No action needed.";
+
+async function checkConnectivity(script) {
+  const { dispatch, calls, registration, clients } = worker(script);
+  const badges = [];
+  registration.setAppBadge = (...args) => badges.push(args);
+  await dispatch("push", { data: { json: () => ({ v: 2, kind: "connectivity", id: "opaque_123", body: "private" }) } });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["show", connectivityText, { tag: "pulsegate-connectivity", data: { kind: "connectivity" } }],
+  ]);
+  assert.deepEqual(badges, [], "no badge");
+  const [, , options] = calls.pop();
+
+  // Click with no window open: the app root, never #pending or an approval.
+  await dispatch("notificationclick", { notification: { ...options, close() {} } });
+  assert.deepEqual(calls.splice(0), [["openWindow", "/"]]);
+
+  // Click with an app window open: focus only, no inbox message.
+  const events = [];
+  clients.matchAll = async () => [{ url: origin + "/#requests", focus() { events.push("focus"); }, postMessage(m) { events.push(m); } }];
+  await dispatch("notificationclick", { notification: { ...options, close() {} } });
+  assert.deepEqual(events, ["focus"]);
+  assert.deepEqual(calls, []);
+}
+
+test("connectivity push shows only neutral text, sets no badge and opens the app root", async () => {
+  await checkConnectivity(source);
+});
+
+test("only the exact versioned connectivity kind takes the neutral branch", async () => {
+  for (const payload of [{ kind: "connectivity" }, { v: 1, kind: "connectivity" }, { v: "2", kind: "connectivity" }, { v: 2, type: "connectivity" }]) {
+    const { dispatch, calls } = worker();
+    await dispatch("push", { data: { json: () => payload } });
+    assert.equal(calls[0][1], "A request is waiting for your approval", JSON.stringify(payload));
+  }
+});
+
+test("approval push and click are unchanged next to the connectivity branch", async () => {
+  const { dispatch, calls, registration } = worker();
+  const badges = [];
+  registration.setAppBadge = (...args) => badges.push(args);
+  await dispatch("push", { data: { json: () => ({ type: "approval-waiting", id: "opaque_123" }) } });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["show", "A request is waiting for your approval", { data: { id: "opaque_123" }, tag: "opaque_123" }],
+  ]);
+  assert.deepEqual(badges, [[]]);
+  const [, , options] = calls.pop();
+  await dispatch("notificationclick", { notification: { ...options, close() {} } });
+  assert.deepEqual(calls.pop(), ["openWindow", "/#approve=opaque_123"]);
+});
+
+test("break check: without the neutral early returns the connectivity test fails", async () => {
+  const noPushReturn = source.replace(/\n[ \t]*return; \/\/ connectivity-early-return/, "");
+  const noClickReturn = source.replace(/\n[ \t]*return; \/\/ connectivity-click-return/, "");
+  assert.notEqual(noPushReturn, source);
+  assert.notEqual(noClickReturn, source);
+  await assert.rejects(checkConnectivity(noPushReturn), assert.AssertionError);
+  await assert.rejects(checkConnectivity(noClickReturn), assert.AssertionError);
+});
+
+test("the worker exposes its version, which the cache name and the server ping require", async () => {
+  const version = source.match(/const swVersion = "(v\d+)";/)?.[1];
+  assert.ok(version);
+  const { dispatch, calls } = worker();
+  const replies = [];
+  await dispatch("message", { data: { type: "SW_VERSION" }, ports: [{ postMessage: m => replies.push(m) }] });
+  assert.deepEqual(JSON.parse(JSON.stringify(replies)), [{ swVersion: version }]);
+  assert.deepEqual(calls, []);
+  await dispatch("install");
+  assert.deepEqual(calls[0], ["open", "pulsegate-root-shell-" + version]);
+  const server = readFileSync(new URL("../worker/connectivity.mts", import.meta.url), "utf8");
+  assert.match(server, new RegExp(`connectivitySwVersion = "${version}"`));
+});
+
+function withSubscription(env, keys = { p256dh: "device-key", auth: "device-auth" }) {
+  const endpoint = "https://fcm.googleapis.com/fcm/send/device";
+  env.registration.pushManager = { async getSubscription() { return { endpoint, toJSON: () => ({ endpoint, keys }) }; } };
+  return { endpoint, keys };
+}
+const reportedVersion = source.match(/const swVersion = "(v\d+)";/)[1];
+
+test("the worker reports its version with its push subscription when it activates, once", async () => {
+  const env = worker();
+  const { endpoint, keys } = withSubscription(env);
+  await env.dispatch("activate");
+  assert.deepEqual(env.state.posts, [{ url: origin + "/api/push/subscribe", credentials: "same-origin",
+    body: { endpoint, keys, swVersion: reportedVersion } }]);
+  // Navigations served by the same worker do not report again.
+  env.calls.length = 0;
+  assert.equal(await (await env.load("/")).text(), "live");
+  assert.deepEqual(env.calls, [["fetch", origin + "/", "no-store"]]);
+  assert.equal(env.state.posts.length, 1);
+});
+
+test("an already active worker reports on the first app navigation and never without a subscription", async () => {
+  const env = worker();
+  const { endpoint, keys } = withSubscription(env);
+  assert.equal(await (await env.load("/")).text(), "live");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(env.state.posts.map(post => post.body), [{ endpoint, keys, swVersion: reportedVersion }]);
+  await env.load("/index.html");
+  await env.load("/app.js", "no-cors");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(env.state.posts.length, 1);
+
+  for (const pushManager of [undefined, { async getSubscription() { return null; } }]) {
+    const bare = worker();
+    bare.registration.pushManager = pushManager;
+    await bare.dispatch("activate");
+    await bare.load("/");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(bare.state.posts, []);
+  }
+});
+
+test("a failed report is retried on the next app navigation", async () => {
+  const env = worker();
+  withSubscription(env);
+  env.state.online = false;
+  await env.dispatch("activate");
+  env.state.online = true;
+  await env.load("/");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(env.state.posts.length, 2);
 });
