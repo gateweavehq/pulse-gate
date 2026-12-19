@@ -7,7 +7,8 @@ const staging = path.join(root, "site-staging");
 
 const styles = fs.readFileSync(path.join(root, "web/styles.css"), "utf8");
 const [baseStyles] = styles.split("/* Marketing only */");
-const sharedStyles = fs.readFileSync(path.join(root, "staging/fonts.css"), "utf8") + baseStyles;
+const sharedStyles = fs.readFileSync(path.join(root, "staging/fonts.css"), "utf8") + baseStyles
+  + fs.readFileSync(path.join(root, "staging/review.css"), "utf8");
 const publicFonts = [
   ["@fontsource-variable/inter", "inter", ["wght"]],
   ["@fontsource/plus-jakarta-sans", "plus-jakarta-sans", ["700", "800"]],

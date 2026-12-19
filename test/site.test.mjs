@@ -212,7 +212,7 @@ test("staging review labels the first-payment choice and explains disabled appro
   const html = read("index.html", staging);
   assert.match(read("styles.css", staging), /#review:has\(#recognise-recipient:checked\) #recipient-help \{ visibility: hidden;/);
   assert.match(html, /id="first-payment"[^>]*>[^<]+<\/strong>\s*(?:<div id="review" hidden>\s*)?<div id="recipient-check" hidden>/);
-  assert.match(html, /<label for="recognise-recipient"><input id="recognise-recipient" type="checkbox"[^>]*>I recognise this recipient and expected this payment<\/label>\s*<button id="wrong-recipient"[^>]*>I don't recognise them</);
+  assert.match(html, /<label for="recognise-recipient"><input id="recognise-recipient" type="checkbox"[^>]*>I recognise this recipient and expected this payment<\/label>\s*<button id="wrong-recipient"[^>]*><svg aria-hidden="true"[^]*?<\/svg>I don't recognise them<\/button>/);
   assert.match(html, /id="recipient-help" hidden>Confirm you recognise the recipient to approve\.</);
 });
 
