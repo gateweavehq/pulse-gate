@@ -24,7 +24,8 @@ import { actionHash, canonicalJSON } from "../shared/action.mjs";
 import { Approver, entryFromRow, type QueueRow } from "./approver.mjs";
 import { publicKey, readPushKeys, sendApprovalPush, sendPush, validEndpoint } from "./push.mjs";
 import { singleAppleDestination, targetedTestEnabled, type Destination } from "./targeted.mjs";
-import { connectivityPayload, connectivityPingEnabled, singleFcmDestination, validSwVersion, type PingDestination } from "./connectivity.mjs";
+import { approverHash, connectivityNonce, connectivityPayload, connectivityWindowMs, singleFcmDestination, validSwVersion,
+  type PingDestination } from "./connectivity.mjs";
 
 export { ApprovalLive, Approver };
 
@@ -489,9 +490,9 @@ async function proposeTargeted(env: Env, db: Env["DB"], approverId: string, inse
   return { pushStatus: status };
 }
 
-// One neutral push to one approver's single FCM device. Nothing is stored, queued or retried,
-// and the subscription is left as it is whatever the push service answers.
-async function connectivityPing(env: Env, body: Record<string, unknown>) {
+// One neutral push to one approver's single FCM device. Only the dispatch record is stored. Nothing is
+// queued or retried, and the subscription is left as it is whatever the push service answers.
+async function connectivityPing(env: Env, body: Record<string, unknown>, nonce: string) {
   if (typeof body.approverId !== "string" || !field(body.approverId)) return json({ error: "invalid_approver" }, 400);
   if (!env.STAGING_VAPID_PRIVATE_JWK) return json({ error: "push_unavailable" }, 503);
   const jwk = JSON.parse(env.STAGING_VAPID_PRIVATE_JWK);
@@ -501,7 +502,16 @@ async function connectivityPing(env: Env, body: Record<string, unknown>) {
   const { results } = await env.DB.prepare(`SELECT endpoint, keys_json, sw_version FROM staging_push_subscriptions
     WHERE approver_id = ? ORDER BY endpoint`).bind(approver.id).all<PingDestination>();
   const check = await singleFcmDestination(results);
+  // A refused destination, such as an older worker, does not use up the approver's ping.
   if (!check.ok) return json({ error: check.error }, 409);
+  // Single use: claim the slot atomically before sending. One per approver and flag nonce within 24 hours.
+  const hash = await approverHash(approver.id);
+  const now = Date.now();
+  const claim = await env.DB.prepare(`INSERT INTO staging_connectivity_pings (approver_hash, nonce, sent_at, result)
+    SELECT ?, ?, ?, 'sending' WHERE NOT EXISTS (SELECT 1 FROM staging_connectivity_pings
+      WHERE approver_hash = ? AND nonce = ? AND sent_at > ?)`)
+    .bind(hash, nonce, now, hash, nonce, now - connectivityWindowMs).run();
+  if (!changed(claim)) return json({ error: "already_sent" }, 409);
   // One attempt to the one checked endpoint.
   let status: number | null = null;
   try {
@@ -509,6 +519,8 @@ async function connectivityPing(env: Env, body: Record<string, unknown>) {
   } catch {
     console.count("staging connectivity push failure");
   }
+  await env.DB.prepare(`UPDATE staging_connectivity_pings SET result = ? WHERE approver_hash = ? AND nonce = ? AND sent_at = ?`)
+    .bind(status === null ? "failed" : String(status), hash, nonce, now).run();
   return json({ sent: true, kind: connectivityPayload.kind, pushStatus: status });
 }
 
@@ -872,10 +884,12 @@ async function agentOperation(env: Env, ctx: ExecutionContext, agent: AgentIdent
       if (result === "limit") return json({ error: "nonce_limit" }, 429);
       return result ? json(result) : json({ error: "presence_refused" }, 409);
     }
-    case "connectivity-ping":
+    case "connectivity-ping": {
       // Staging-only: off unless the deployment sets the flag, never over MCP.
-      if (mcp || !connectivityPingEnabled(env)) return json({ error: "not_found" }, 404);
-      return await connectivityPing(env, body);
+      const nonce = connectivityNonce(env);
+      if (mcp || !nonce) return json({ error: "not_found" }, 404);
+      return await connectivityPing(env, body, nonce);
+    }
     case "propose": {
       const { tool, args } = body;
       const refuse = (detail: string) => json({ error: "action_not_allowed", detail }, 400);

@@ -37,7 +37,7 @@ async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
   let total;
   t.after(() => sql.close());
-  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence", "0019_targeted_test_proposal", "0020_push_sw_version"]) {
+  for (const name of ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence", "0019_targeted_test_proposal", "0020_push_sw_version", "0021_connectivity_pings"]) {
     if (name === "0008_staging_approvers") beforeApprovers?.(sql);
     sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
@@ -3678,6 +3678,7 @@ test("MCP proposals cannot carry an approver target", async () => {
 
 // Staging-only connectivity ping: one neutral push to one approver's single FCM device.
 const androidEndpoint = "https://fcm.googleapis.com/fcm/send/owner-android";
+const pingNonce = "nonce-0123456789abcdef";
 
 function pushDevice() {
   const device = createECDH("prime256v1");
@@ -3700,7 +3701,7 @@ function pushDevice() {
   return { keys, decrypt };
 }
 
-async function pingAccount(t, { flag = "1" } = {}) {
+async function pingAccount(t, { flag = pingNonce } = {}) {
   const ctx = await account(t);
   const { sql, env, request, signin } = ctx;
   const { response } = await signin();
@@ -3727,12 +3728,14 @@ async function pingAccount(t, { flag = "1" } = {}) {
     return reply(endpoint);
   });
   const ping = (approverId, key = executor.key) => request("agent/connectivity-ping", { body: { approverId }, key, headerOrigin: null });
+  const dispatches = () => sql.prepare("SELECT approver_hash, nonce, result FROM staging_connectivity_pings ORDER BY rowid").all()
+    .map(row => ({ ...row }));
   const counts = () => ({
     proposals: sql.prepare("SELECT count(*) AS n FROM staging_proposals").get().n,
     subscriptions: sql.prepare("SELECT endpoint, approver_id, keys_json, sw_version FROM staging_push_subscriptions ORDER BY endpoint").all()
       .map(row => ({ ...row })),
   });
-  return { ...ctx, cookie, otherCookie, target, device, subscribe, executor, calls, ping, counts, setReply(fn) { reply = fn; } };
+  return { ...ctx, cookie, otherCookie, target, device, subscribe, executor, calls, ping, counts, dispatches, setReply(fn) { reply = fn; } };
 }
 
 function assertNothingElse({ background, queueCalls, publications }, before, after) {
@@ -3760,6 +3763,12 @@ test("connectivity ping sends one encrypted neutral push to the approver's singl
     assert.equal(JSON.stringify(device.decrypt(options.body)).includes(secret), false, secret);
   }
   assertNothingElse(ctx, before, counts());
+  // The dispatch is recorded with a hashed approver ID only.
+  const [record] = ctx.dispatches();
+  assert.deepEqual(Object.keys(record), ["approver_hash", "nonce", "result"]);
+  assert.match(record.approver_hash, /^[0-9a-f]{64}$/);
+  assert.equal(JSON.stringify(ctx.dispatches()).includes(target), false);
+  assert.deepEqual(ctx.dispatches(), [{ approver_hash: record.approver_hash, nonce: pingNonce, result: "201" }]);
 });
 
 for (const [name, rows, error] of [
@@ -3780,6 +3789,7 @@ for (const [name, rows, error] of [
     const before = counts();
     await refused(await ping(target), 409, error);
     assert.deepEqual(calls, [], "nothing is sent");
+    assert.deepEqual(ctx.dispatches(), [], "the approver's ping is not used up");
     assertNothingElse(ctx, before, counts());
   });
 }
@@ -3804,7 +3814,7 @@ test("connectivity ping is unreachable without its flag, in production and over 
   subscribe.run(androidEndpoint, target, JSON.stringify(device.keys), "v9");
   const before = counts();
   await refused(await ping(target), 404, "not_found");
-  for (const value of ["true", "0", "yes", ""]) {
+  for (const value of ["1", "true", "0", "yes", "", "short-nonce", "x".repeat(65), "bad nonce with spaces"]) {
     env.STAGING_CONNECTIVITY_PING = value;
     await refused(await ping(target), 404, "not_found");
   }
@@ -3812,7 +3822,7 @@ test("connectivity ping is unreachable without its flag, in production and over 
   delete env.STAGING_CONNECTIVITY_PING;
   env.STAGING_TARGETED_TEST_PUSH = "1";
   await refused(await ping(target), 404, "not_found");
-  env.STAGING_CONNECTIVITY_PING = "1";
+  env.STAGING_CONNECTIVITY_PING = pingNonce;
   const { connectivityPingEnabled } = await import("../dist/worker/connectivity.mjs");
   assert.equal(connectivityPingEnabled({ ...env }), true);
   for (const host of ["https://pulse.gateweave.com", "https://gateweave.com", "https://www.gateweave.com", "not a url", undefined]) {
@@ -3840,9 +3850,10 @@ test("connectivity ping makes one attempt: no retry, no re-send later and the su
   const { target, subscribe, device, ping, calls, setReply, counts, env, background } = ctx;
   subscribe.run(androidEndpoint, target, JSON.stringify(device.keys), "v9");
   const before = counts();
-  for (const [reply, status] of [[() => new Response(null, { status: 500 }), 500], [() => new Response(null, { status: 410 }), 410],
-    [() => { throw Error("push service unavailable"); }, null]]) {
+  for (const [reply, status, nonce] of [[() => new Response(null, { status: 500 }), 500, pingNonce + "-a"],
+    [() => new Response(null, { status: 410 }), 410, pingNonce + "-b"], [() => { throw Error("push service unavailable"); }, null, pingNonce + "-c"]]) {
     setReply(reply);
+    env.STAGING_CONNECTIVITY_PING = nonce;
     const sentBefore = calls.length;
     assert.deepEqual(await ok(await ping(target)), { sent: true, kind: "connectivity", pushStatus: status });
     assert.equal(calls.length, sentBefore + 1, "exactly one send per request");
@@ -3850,6 +3861,7 @@ test("connectivity ping makes one attempt: no retry, no re-send later and the su
   await staging.scheduled({}, env);
   await Promise.all(background);
   assert.equal(calls.length, 3, "the cron never sends it again");
+  assert.deepEqual(ctx.dispatches().map(row => row.result), ["500", "410", "failed"]);
   assertNothingElse(ctx, before, counts());
 });
 
@@ -3876,4 +3888,80 @@ test("only a signed-in worker report stores a valid version with its subscriptio
   // A different signed-in approver taking the endpoint over does not inherit it.
   await ok(await subscribe({}, { cookie: otherCookie, key: null }));
   assert.equal(version(), null);
+});
+
+test("connectivity ping is single use per approver and nonce for 24 hours", async t => {
+  const ctx = await pingAccount(t);
+  const { target, subscribe, device, ping, calls, env, sql, dispatches } = ctx;
+  subscribe.run(androidEndpoint, target, JSON.stringify(device.keys), "v9");
+  await ok(await ping(target));
+  // The second call is refused without a send, even from another agent.
+  await refused(await ping(target), 409, "already_sent");
+  await refused(await ping(target, newAgent(sql, "second").key), 409, "already_sent");
+  assert.equal(calls.length, 1);
+  // A new nonce allows exactly one more.
+  env.STAGING_CONNECTIVITY_PING = pingNonce + "-next";
+  await ok(await ping(target));
+  await refused(await ping(target), 409, "already_sent");
+  assert.equal(calls.length, 2);
+  // Going back to the earlier nonce does not reopen it.
+  env.STAGING_CONNECTIVITY_PING = pingNonce;
+  await refused(await ping(target), 409, "already_sent");
+  assert.equal(calls.length, 2);
+  // After 24 hours the same nonce allows one more.
+  sql.prepare("UPDATE staging_connectivity_pings SET sent_at = sent_at - ? WHERE nonce = ?").run(24 * 60 * 60 * 1000 + 1, pingNonce);
+  await ok(await ping(target));
+  await refused(await ping(target), 409, "already_sent");
+  assert.equal(calls.length, 3);
+  assert.deepEqual(dispatches().map(row => [row.nonce, row.result]),
+    [[pingNonce, "201"], [pingNonce + "-next", "201"], [pingNonce, "201"]]);
+  // Another approver has their own slot.
+  sql.prepare("DELETE FROM staging_push_subscriptions WHERE approver_id = 'other'").run();
+  subscribe.run(androidEndpoint + "-other", "other", JSON.stringify(device.keys), "v9");
+  await ok(await ping("other"));
+  assert.equal(calls.length, 4);
+});
+
+test("a stale worker refuses first and does not use up the ping", async t => {
+  const ctx = await pingAccount(t);
+  const { target, subscribe, device, ping, calls, sql, dispatches } = ctx;
+  subscribe.run(androidEndpoint, target, JSON.stringify(device.keys), "v8");
+  await refused(await ping(target), 409, "stale_service_worker");
+  await refused(await ping(target), 409, "stale_service_worker");
+  assert.deepEqual(calls, []);
+  assert.deepEqual(dispatches(), []);
+  sql.prepare("UPDATE staging_push_subscriptions SET sw_version = 'v9' WHERE endpoint = ?").run(androidEndpoint);
+  await ok(await ping(target));
+  await refused(await ping(target), 409, "already_sent");
+  assert.equal(calls.length, 1);
+});
+
+test("break check: without the single-use claim a second ping is sent", async t => {
+  const ctx = await pingAccount(t);
+  const { target, subscribe, device, calls, env, executor } = ctx;
+  subscribe.run(androidEndpoint, target, JSON.stringify(device.keys), "v9");
+  // Load the compiled Worker with the already_sent refusal removed, next to the real one.
+  const built = new URL("../dist/worker/staging.mjs", import.meta.url);
+  const text = readFileSync(built, "utf8");
+  const broken = text.replace(/if \(!changed\(claim\)\)\s*return json\(\{ error: "already_sent" \}, 409\);/, "");
+  assert.notEqual(broken, text, "the single-use refusal was found and removed");
+  const copy = new URL("../dist/worker/staging-break-single-use.mjs", import.meta.url);
+  await writeFile(copy, broken);
+  t.after(() => rm(copy, { force: true }));
+  const again = registerHooks({
+    resolve(specifier, context, next) {
+      return specifier === "agents" ? { url: new URL("./fixtures/agent.mjs", import.meta.url).href, shortCircuit: true }
+        : next(specifier, context);
+    },
+  });
+  let brokenWorker;
+  try { ({ default: brokenWorker } = await import(copy.href)); } finally { again.deregister(); }
+  const ping = worker => worker.fetch(new Request(origin + "/api/agent/connectivity-ping", { method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + executor.key },
+    body: JSON.stringify({ approverId: target }) }), env, { waitUntil() {} });
+  assert.equal((await ping(staging)).status, 200);
+  assert.equal((await ping(staging)).status, 409, "the real Worker refuses the second ping");
+  assert.equal(calls.length, 1);
+  assert.equal((await ping(brokenWorker)).status, 200, "without the rule the second ping goes out");
+  assert.equal(calls.length, 2);
 });

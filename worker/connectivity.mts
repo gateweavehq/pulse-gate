@@ -16,8 +16,22 @@ export type PingCheck =
   | { ok: true; endpoint: string; keys: PushKeys }
   | { ok: false; error: string };
 
+// One ping per approver and flag nonce within this window. A new nonce allows exactly one more.
+export const connectivityWindowMs = 24 * 60 * 60 * 1000;
+
+// The flag holds a nonce: 16 to 64 URL-safe characters, for example `openssl rand -hex 16`.
+export function connectivityNonce(env: { STAGING_ENABLED?: string; STAGING_CONNECTIVITY_PING?: string; STAGING_ORIGIN?: string }) {
+  const nonce = env.STAGING_CONNECTIVITY_PING;
+  return typeof nonce === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(nonce) && stagingOnly(env) ? nonce : null;
+}
+
 export function connectivityPingEnabled(env: { STAGING_ENABLED?: string; STAGING_CONNECTIVITY_PING?: string; STAGING_ORIGIN?: string }) {
-  return env.STAGING_CONNECTIVITY_PING === "1" && stagingOnly(env);
+  return connectivityNonce(env) !== null;
+}
+
+export async function approverHash(id: string) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("connectivity-ping:" + id)));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export function validSwVersion(value: unknown): value is string {
