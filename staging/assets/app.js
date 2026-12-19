@@ -1358,9 +1358,26 @@ async function updateBadge(count) {
   }
 }
 
-// Pending and history expose the action summary, without the proposal arguments.
-function keyFact({ summary }) {
-  const text = summary.replace(/ \(test only\)$/, "");
+// Pending and history summaries have a catalog title but may omit the tool.
+// A real command's folder can literally end in " (test only)".
+function isSimulated({ summary, title, tool }) {
+  return (
+    tool !== "shell.command" &&
+    title !== "Run a shell command" &&
+    !summary?.startsWith('Run "') &&
+    Boolean(summary?.endsWith(" (test only)"))
+  );
+}
+
+function actionTitle(row) {
+  return row.title + (isSimulated(row) ? " (test only)" : "");
+}
+function actionSummary(row) {
+  return isSimulated(row) ? row.summary.replace(/ \(test only\)$/, "") : row.summary;
+}
+
+function keyFact(row) {
+  const text = actionSummary(row);
   for (const pattern of [
     /^(?:Send|Refund) (€[\d,.]+) /,
     /^Delete (.+) in \S+$/,
@@ -1419,7 +1436,7 @@ function renderInbox() {
       button.append(
         agent,
         risk,
-        element("span", row.title),
+        element("span", actionTitle(row)),
         element("strong", keyFact(row)),
         bar,
         element("small", ""),
@@ -1975,7 +1992,7 @@ function renderHistory() {
     item.id = "record-" + row.id;
     item.className = "record";
     item.append(
-      element("strong", row.title),
+      element("strong", actionTitle(row)),
       element("span", keyFact(row)),
       badge(row.status),
       element("small", clock(row.decidedAt)),
@@ -2070,7 +2087,7 @@ function fields(rows) {
 }
 function renderDetail(row) {
   const body = byId("decision-body");
-  byId("decision-title").textContent = row.title;
+  byId("decision-title").textContent = actionTitle(row);
   const timeline = element("ol", "");
   timeline.className = "timeline";
   for (const [label, time] of [
@@ -2846,11 +2863,21 @@ function setFirstPayment(first) {
   approval.requireRecipient(first);
 }
 
+function setReviewSimulation(simulated) {
+  // A hidden element referenced by aria-describedby can still be read aloud.
+  for (const id of ["review-simulated", "reject-simulated"]) {
+    const label = byId(id);
+    label.hidden = !simulated;
+    label.textContent = simulated ? "Simulated" : "";
+  }
+}
+
 function reviewAction(item) {
   const amount = item.args?.amountMinor;
   const deletion = item.tool === "data.delete";
   byId("review-id").textContent = "Reviewing #" + proposalId.slice(-6) + " · " + agentLabel(item);
-  readable(byId("title"), localMoney(item.summary).replace(/ \(test only\)$/, ""));
+  setReviewSimulation(isSimulated(item));
+  readable(byId("title"), localMoney(actionSummary(item)));
   byId("amount-words").textContent = amount ? amountWords(amount) : "";
   const first = item.tool === "payments.send" && item.firstPayment === true && Boolean(item.args?.recipient?.trim());
   setFirstPayment(first);
@@ -2958,8 +2985,8 @@ function showResult(item, id, title) {
     : item.status === "redeemed"
       ? "The agent used this approval."
       : "The agent cannot run this request.";
-  byId("result-info").textContent =
-    agentLabel(item) + " · " + localMoney(item.summary).replace(/ \(test only\)$/, "") + ". " + note;
+  byId("result-simulated").hidden = !isSimulated(item);
+  byId("result-info").textContent = agentLabel(item) + " · " + localMoney(item.summary) + ". " + note;
   byId("result-detail").href = "#" + detailLink(id);
   byId("result").className = "panel " + item.status;
   navigator.serviceWorker
@@ -3000,7 +3027,7 @@ function showOutcome() {
     proposalId = undefined;
     renderInbox();
     window.scrollTo(0, 0);
-  } else announce(statusName(reviewed.status));
+  } else announce((isSimulated(reviewed) ? "Simulated · " : "") + statusName(reviewed.status));
 }
 async function reconcile(error) {
   const item = reviewed;
@@ -3035,6 +3062,7 @@ async function begin() {
   byId("settings").hidden = byId("access").hidden = true;
   byId("enrollment").hidden = true;
   if (signedIn && location.hash !== "#practice") history.pushState(null, "", "#practice");
+  setReviewSimulation(true);
   byId("review-id").textContent = "Practice";
   setFirstPayment(false);
   approval.configure(true, 490000);
@@ -3148,10 +3176,12 @@ for (const id of ["recognise-recipient", "wrong-recipient"]) {
   });
 }
 byId("recognise-recipient").addEventListener("change", updateControls);
+let rejectOpener;
 byId("wrong-recipient").addEventListener("click", () => openReject("wrong_recipient"));
 byId("reject").addEventListener("click", () => openReject());
 function openReject(reason) {
   if (byId("reject").hidden || byId("reject").disabled) return;
+  rejectOpener = byId(reason === "wrong_recipient" ? "wrong-recipient" : "reject");
   for (const radio of reasonInputs) radio.checked = radio.value === reason;
   rejectNote.value = "";
   countNote();
@@ -3166,6 +3196,8 @@ function closeReject() {
     heading.tabIndex = -1;
     heading.focus();
   } else if (reject.hidden || reject.disabled) byId("title").focus();
+  else if (rejectOpener && rejectOpener !== reject && !rejectOpener.hidden && !rejectOpener.disabled && !byId("recipient-check").hidden)
+    rejectOpener.focus();
   else reject.focus();
 }
 rejectSheet.addEventListener("cancel", closeReject);

@@ -479,8 +479,11 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
 .approve-app #requests .risk {
   justify-self: end;
 }
+.approve-app #requests button > span:nth-child(3),
 .approve-app #requests strong {
   grid-column: 1 / -1;
+}
+.approve-app #requests strong {
   font-size: var(--heading);
 }
 .approve-app #requests small:nth-child(7) {
@@ -553,6 +556,10 @@ pre { font: inherit; font-size: .875rem; white-space: pre-wrap; }
   gap: 12px;
   margin: 0;
   padding: 0;
+}
+.approve-app #review-id {
+  display: inline-block;
+  max-width: 100%;
 }
 .approve-app #review .panel {
   margin: 8px 0 12px;

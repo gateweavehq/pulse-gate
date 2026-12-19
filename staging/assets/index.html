@@ -70,7 +70,15 @@
       <section id="inbox" hidden aria-label="Waiting requests">
         <div class="row"><h1>Requests</h1><button class="quiet" id="refresh" type="button">Refresh</button></div>
         <small id="updated"></small>
-        <div id="result" class="panel" hidden><strong id="outcome" aria-live="polite"></strong><small id="result-time"></small><p id="result-info"></p><a id="result-detail" href="#history">View decision</a></div>
+        <div id="result" class="panel" hidden>
+          <div aria-live="polite" aria-atomic="true">
+            <span id="result-simulated" class="chip" hidden>Simulated</span>
+            <strong id="outcome"></strong>
+          </div>
+          <small id="result-time"></small>
+          <p id="result-info"></p>
+          <a id="result-detail" href="#history">View decision</a>
+        </div>
         <div id="opt-in" class="panel" hidden><strong>Get an alert when an agent asks</strong><p id="opt-help"></p><button id="enable-alerts" type="button">Enable alerts</button><button id="skip-alerts" type="button" class="quiet">Dismiss</button></div>
         <button id="new-requests" type="button" hidden></button>
         <p id="waiting"></p>
@@ -91,8 +99,9 @@
       <section id="review" aria-labelledby="title" hidden>
         <button id="back" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></svg>Requests</button>
         <div class="panel">
+          <span id="review-simulated" class="chip" hidden></span>
           <small id="review-id"></small>
-          <h1 id="title" tabindex="-1">Review request</h1>
+          <h1 id="title" tabindex="-1" aria-describedby="review-simulated">Review request</h1>
           <div id="reauth" hidden><p>This browser does not remember your passkey. Sign in again to approve.</p><button class="approve" id="reauthenticate" type="button">Sign in again</button></div>
           <span id="risk" class="risk"></span>
           <p id="amount-words"></p>
@@ -164,7 +173,8 @@
       <button hidden type="button" id="live-record">Start</button>
       <button type="button" id="live-dismiss">Not now</button>
     </dialog>
-    <dialog id="reject-sheet" aria-labelledby="reject-title">
+    <dialog id="reject-sheet" aria-labelledby="reject-title" aria-describedby="reject-simulated">
+      <span id="reject-simulated" class="chip" hidden></span>
       <h2 id="reject-title">Reject this request?</h2>
       <form id="reject-form">
         <fieldset id="reject-reasons">

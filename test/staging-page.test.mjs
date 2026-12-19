@@ -129,6 +129,8 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
     const event = { preventDefault() {} };
     await new Promise(resolve => setImmediate(resolve));
     assert.match(node("summary").textContent, /€12.34/);
+    assert.equal(node("review-simulated").hidden, false);
+    assert.equal(node("review-simulated").textContent, "Simulated");
     assert.match(node("details").textContent, /Send a payment[\s\S]*"amountMinor": 1234/);
     assert.doesNotMatch(node("details").textContent, /payments\.send/);
     assert.equal(node("camera-consent").hidden, !requirePresence);
@@ -150,6 +152,7 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
     else await node(decision).click(event);
     if (decision === "reject") {
       assert.equal(node("reject-sheet").open, true);
+      assert.equal(node("reject-simulated").hidden, false);
       const radios = node("reject-reasons").children.map(label => label.children[0]);
       assert.equal(radios.length, 5);
       assert.ok(radios.every(input => input.type === "radio" && !input.checked));
@@ -165,8 +168,10 @@ for (const [decision, requirePresence] of [["approve", false], ["reject", false]
     assert.equal(context.location.hash, "#requests");
     assert.equal(node("review").hidden, true);
     assert.equal(node("inbox").hidden, false);
+    assert.equal(node("result-simulated").hidden, false);
     assert.equal(node("outcome").textContent, decision === "approve" ? "Approved" : "Rejected");
     assert.match(node("result-info").textContent,/Finance.*Send €12.34/);
+    assert.match(node("result-info").textContent, /\(test only\)/);
     assert.equal(node("result").hidden,false);
     assert.equal(node("result-detail").href,"#history/"+id);
   });
@@ -895,7 +900,7 @@ async function mobilePage(hash = "#requests", guide = policyGuide(), extra = {},
           devices.passkeys = devices.passkeys.filter(key => key.id !== body.id);
           return Response.json({ ok: true, signedOut: removal.signedOut });
         case "/api/session": return Response.json({ signedIn: true });
-        case "/api/pending": return Response.json(rows);
+        case "/api/pending": return Response.json(rows.map(({ tool, ...row }) => row));
         case "/api/history": return Response.json(decisions);
         case "/api/proposal": return Response.json({ ...rows.find(row => row.id === body.id), maxPayment: guide?.maxPayment, ...extra, facts: [], status: "pending" });
         case "/api/session/start": return Response.json({ id: "step", options: {} });
@@ -947,9 +952,27 @@ test("cards use textContent and display human titles, key facts and pending coun
   assert.equal(node("badge").hidden, false);
   for (const [i, [tool, title, , fact]] of actions.entries()) {
     const card = node("requests").children[i];
-    assert.deepEqual(card.children.slice(0, 4).map(n => n.textContent), ["<img>", "High", title, fact], tool);
+    const label = tool === "shell.command" ? title : title + " (test only)";
+    assert.deepEqual(card.children.slice(0, 4).map(n => n.textContent), ["<img>", "High", label, fact], tool);
     assert.equal(card.children[5].textContent, "4 min left");
   }
+});
+
+test("a real command in a folder ending in (test only) keeps the folder and never gets a simulation badge", async () => {
+  const { node, context, intervals } = await mobilePage("#approve=request_6");
+  assert.equal(node("review-simulated").hidden, true);
+  assert.equal(node("review-simulated").textContent, "");
+  assert.equal(node("title").textContent, 'Run "echo <img>" in /tmp (test only)');
+  node("reject").click(clickEvent);
+  assert.equal(node("reject-sheet").open, true);
+  assert.equal(node("reject-simulated").hidden, true);
+  assert.equal(node("reject-simulated").textContent, "");
+  node("cancel-reject").click();
+  context.Date = { now: () => Date.now() + 250000 };
+  intervals.get(1000)();
+  assert.equal(node("outcome").textContent, "Expired");
+  assert.equal(node("result-simulated").hidden, true);
+  assert.match(node("result-info").textContent, /in \/tmp \(test only\)/);
 });
 
 async function pull(node) {
@@ -1382,15 +1405,21 @@ test("first payment gates both paths, cancels a hold and resets on reopening", a
 test("first payment keeps live guidance and opens the existing rejection sheet with Wrong recipient", async () => {
   const { node } = await mobilePage("#approve=request_0", policyGuide(), { ...firstPayment, requirePresence: true });
   assert.equal(node("approve")["aria-describedby"], "presence-steps recipient-help");
+  node("wrong-recipient").hidden = false;
+  node("wrong-recipient").focus = test.mock.fn();
+  node("reject").focus = test.mock.fn();
   node("wrong-recipient").click();
   assert.equal(node("reject-sheet").open, true);
   const selected = node("reject-reasons").children.filter(label => label.children[0].checked);
   assert.deepEqual(selected.map(label => label.children[1].textContent), ["Wrong recipient"]);
   assert.ok(selected[0].children[0].focused);
   node("cancel-reject").click();
+  assert.equal(node("wrong-recipient").focus.mock.callCount(), 1);
+  assert.equal(node("reject").focus.mock.callCount(), 0);
   node("reject").click();
   assert.ok(node("reject-reasons").children.every(label => !label.children[0].checked));
   node("cancel-reject").click();
+  assert.equal(node("reject").focus.mock.callCount(), 1);
   node("recognise-recipient").checked = true;
   node("recognise-recipient").change();
   assert.equal(node("approve").disabled, true);
