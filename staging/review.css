@@ -483,6 +483,75 @@
   background: #07110e;
 }
 .approve-app #live-dialog #live-frame:has(#live-fit[aria-pressed="true"]) :is(#live-camera,#live-preview) { object-fit: contain; }
+.approve-app #live-phase {
+  position: absolute;
+  left: 14px;
+  bottom: 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 13px;
+  max-width: calc(100% - 96px);
+  color: white;
+  background: #08130fe6;
+  font: 650 .875rem/1.35 "DM Sans", sans-serif;
+  font-variant-numeric: tabular-nums;
+  border-radius: 20px;
+  pointer-events: none;
+}
+.approve-app #live-phase::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border: 2px solid var(--guide);
+  border-radius: 50%;
+}
+.approve-app #live-phase:has(#live-remaining:not(:empty))::before { background: #ff847b; border-color: #ff847b; }
+.approve-app #live-remaining:empty { display: none; }
+.approve-app #live-remaining { margin-left: auto; }
+@media (max-width: 380px) {
+  .approve-app #live-phase { left: 10px; padding-inline: 9px; gap: 5px; }
+}
+.approve-app #live-dialog:has(#live-wait:not([hidden])) #live-status {
+  margin: 16px 0;
+  background: transparent;
+  padding: 0;
+  color: var(--ink);
+  text-align: center;
+}
+.approve-app #live-dialog:has(#live-wait:not([hidden])) #live-status::before { display: none; }
+.approve-app #live-wait { text-align: center; }
+.approve-app #live-wait p { margin: 6px auto; }
+.approve-app #live-wait p:first-of-type { font-weight: 650; color: var(--accent); }
+.approve-app .check-clock {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 4px;
+  width: 4.5em;
+  aspect-ratio: 1;
+  margin: 0 auto 16px;
+  position: relative;
+  color: var(--ink);
+  font: 650 1.5rem/1 "DM Sans", sans-serif;
+  font-variant-numeric: tabular-nums;
+  border-radius: 50%;
+  background: var(--tint);
+}
+.approve-app .check-clock small { font-size: .8125rem; font-weight: 500; }
+.approve-app .check-clock::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 4px solid var(--border);
+  border-top-color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .approve-app .check-clock::before { animation: pg-clock 1.5s linear infinite; }
+  @keyframes pg-clock { to { transform: rotate(1turn); } }
+}
 .approve-app #live-dialog #live-fit {
   position: absolute;
   bottom: 14px;

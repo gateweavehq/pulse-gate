@@ -184,9 +184,15 @@
         <div hidden id="live-hold"></div>
       </div>
       <p id="live-status" tabindex="-1" role="status" aria-live="polite"></p>
+      <div hidden id="live-wait">
+        <div class="check-clock" role="timer" aria-label="Time since recording stopped"><span id="live-elapsed"></span><small>elapsed</small></div>
+        <p>Camera off</p>
+        <p id="live-estimate">Allow about 20 seconds after upload.</p>
+      </div>
       <div hidden id="live-frame">
         <video autoplay muted playsinline id="live-camera"></video>
         <canvas id="live-preview" aria-label="Camera preview"></canvas>
+        <div id="live-phase"><span id="live-phase-name">Preview</span><span id="live-remaining" aria-hidden="true"></span></div>
         <div hidden id="live-warning">Keep your face in view</div>
         <button id="live-fit" type="button" aria-pressed="false" aria-label="Show full camera frame">
           <svg aria-hidden="true" viewBox="0 0 24 24">
@@ -201,7 +207,7 @@
           <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h18m-6-6 6 6-6 6"/></svg>Turn when the arrow lights up. Hold still.</li>
           <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>Look back when it disappears.</li>
         </ol>
-        <p><strong>About 16 seconds of face video, no sound.</strong> Recording starts when you tap Start or after 1.5 seconds of good framing. Turn up the volume for spoken cues.</p>
+        <p><strong>About 16 seconds of silent video.</strong> Allow another 20 seconds after upload. Recording starts when you tap Start or after 1.5 seconds of good framing. Turn up the volume for spoken cues.</p>
         <p>Your device frames your face. The recording can be wider than the preview. Use the corner arrows to see the full frame. If framing fails, we send the full camera view.</p>
         <p>The video goes to our Cloudflare server. The Presage SmartSpectra SDK processes it in memory. <span id="clip-consent"></span> If the server is busy or times out, we may resend the same clip once.</p>
         <p>Only measurements without video may reach Presage. We still need to verify this traffic independently.</p>

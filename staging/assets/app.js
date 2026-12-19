@@ -444,6 +444,7 @@ function syncLive(state) {
 }
 
 function stopCapture(attempt) {
+  clearTimeout(attempt.waitTimer);
   attempt.closeGuide?.();
   attempt.closeGuide = null;
   for (const timer of attempt.timers) clearTimeout(timer);
@@ -456,6 +457,7 @@ function stopCapture(attempt) {
   attempt.stream = null;
   if (liveAttempt === attempt) {
     byId("live-camera").srcObject = null;
+    byId("live-wait").hidden = true;
     byId("live-frame").hidden = true;
     byId("live-record").hidden = true;
     byId("live-record").onclick = null;
@@ -481,6 +483,7 @@ function showLiveConsent() {
   byId("keep-clip").checked = false;
   byId("live-privacy").open = false;
   byId("live-copy").hidden = false;
+  byId("live-wait").hidden = true;
   byId("live-frame").hidden = true;
   byId("live-status").textContent = "";
   byId("live-start").hidden = false;
@@ -762,6 +765,7 @@ function guidePreview(attempt, video, start) {
   function checkRecording() {
     if (closed) return;
     recordingTimer = setTimeout(checkRecording, 250);
+    showRecordingTime(attempt.recording);
     if (!detector || video.readyState < 2 || video.paused) return;
     const now = performance.now();
     try {
@@ -858,6 +862,33 @@ function guidePreview(attempt, video, start) {
   });
 }
 
+function showRecordingTime({ start, duration }) {
+  const left = Math.ceil((duration - (performance.now() - start)) / 1000);
+  const display = Math.max(1, left) + "s";
+  const remaining = byId("live-remaining");
+  if (remaining.textContent !== display) remaining.textContent = display;
+}
+
+// Fetch exposes no boundary between upload and processing. Count up through
+// both, including a retry, and never imply a verdict from the time elapsed.
+function showLiveWait(attempt) {
+  const start = performance.now();
+  const estimate = byId("live-estimate");
+  estimate.textContent = "Allow about 20 seconds after upload.";
+  byId("live-wait").hidden = false;
+  function update() {
+    if (liveAttempt !== attempt || attempt.abort.signal.aborted) return;
+    const elapsed = Math.floor((performance.now() - start) / 1000);
+    byId("live-elapsed").textContent = elapsed + "s";
+    if (elapsed >= 25 && !attempt.longWait) {
+      attempt.longWait = true;
+      estimate.textContent = "Taking longer than usual. Keep this screen open.";
+    }
+    attempt.waitTimer = setTimeout(update, 1000);
+  }
+  update();
+}
+
 function recordLive(attempt, schedule, mimeType) {
   const { plan, cues, duration } = schedule;
   const status = byId("live-status");
@@ -895,7 +926,9 @@ function recordLive(attempt, schedule, mimeType) {
     attempt.usedFraming = !!attempt.framed;
     if (!attempt.framed) attempt.frame.useRaw();
     attempt.frame.startRecording(cameraStopped);
-    attempt.recording = { start: performance.now(), cue: cues[0] };
+    attempt.recording = { start: performance.now(), duration, cue: cues[0] };
+    byId("live-phase-name").textContent = "Recording";
+    showRecordingTime(attempt.recording);
     attempt.beginChecks();
     const clock = attempt.audio.currentTime;
     const at = (ms, fn) => attempt.timers.push(setTimeout(fn, ms));
@@ -908,7 +941,7 @@ function recordLive(attempt, schedule, mimeType) {
       speakLive(text);
     };
     for (let ms = 0; ms < start; ms += 1000) {
-      at(ms, () => { status.textContent = "Face the camera. Starting in " + Math.ceil((start - ms) / 1000); });
+      at(ms, () => { status.textContent = "Face the camera · " + Math.ceil((start - ms) / 1000); });
     }
     at(start, () => announce("Look at the camera"));
     at(prepare, () => {
@@ -985,6 +1018,8 @@ async function startLive() {
       attempt.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: "user" } });
     }
     signal.throwIfAborted();
+    byId("live-phase-name").textContent = "Preview";
+    byId("live-remaining").textContent = "";
     byId("live-frame").hidden = false;
     byId("live-fit").setAttribute("aria-pressed", "false");
     byId("live-dialog").scrollTop = 0;
@@ -1034,7 +1069,8 @@ async function startLive() {
     const clip = await recordLive(attempt, schedule, mime);
     stopCapture(attempt);
     signal.throwIfAborted();
-    status.textContent = "Uploading and checking your video…";
+    status.textContent = "Sending and checking video…";
+    showLiveWait(attempt);
     message = "The check could not finish. Try again.";
     const upload = () => fetch("/api/live/submit?nonce=" + encodeURIComponent(schedule.nonce), {
       method: "POST", body: clip, signal,
@@ -1055,6 +1091,7 @@ async function startLive() {
       status.textContent = "Retrying the upload…";
       await new Promise(resolve => setTimeout(resolve, 1000));
       signal.throwIfAborted();
+      status.textContent = "Sending and checking video…";
       response = await upload();
     }
     const result = await response.json();
@@ -1064,7 +1101,7 @@ async function startLive() {
       message = "Live check passed. Use your passkey to approve.";
       await pollReview();
     } else if (response.status === 429) message = "Too many checks. Wait two minutes before trying again.";
-    else if (result.reason === "no_face") message = "We lost your face. Keep your face in view and hold the phone steady in even light.";
+    else if (result.reason === "no_face") message = "We couldn’t keep your face in view. Face a light and hold the phone steady.";
     else if (result.reason === "no_live_signal") message = "We couldn't read a live signal. Face a window or a lamp and hold still before and after the turn.";
     else if (result.reason?.startsWith("step_missed:")) message = "We didn't see the whole turn. Turn when you hear 'turn now', hold until 'look back', then face the camera.";
     else if (result.reason === "too_short") message = "The video was too short. Keep this page open during the check.";
