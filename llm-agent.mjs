@@ -225,7 +225,7 @@ async function main() {
     }
     const client = await modelClient(env.OPENROUTER_API_KEY, !!env.SENTRY_DSN?.trim());
     mcp = await connectMcp(url, env.PULSEGATE_EXECUTOR_KEY, !!env.SENTRY_DSN?.trim());
-    return await runAgent({ client, mcp, instruction, demoSecondRedeem, model: env.PULSEGATE_AGENT_MODEL || "anthropic/claude-haiku-5-5" });
+    return await runAgent({ client, mcp, instruction, demoSecondRedeem, model: env.PULSEGATE_AGENT_MODEL || "anthropic/claude-haiku-5.5" });
   } finally {
     try { await mcp?.close(); } finally { await Sentry.flush(5000); }
   }
