@@ -315,7 +315,7 @@ Set the Worker secret with the config for your staging Worker. Wrangler prompts 
 wrangler secret put SENTRY_DSN --config "$config"
 ```
 
-In the agent shell, set `PULSEGATE_EXECUTOR_KEY` from the executor key file and `OPENROUTER_API_KEY` from your secret store. Set `SENTRY_DSN` to enable agent tracing. `PULSEGATE_MCP_URL` defaults to `https://pulse-staging.gateweave.com/mcp`. Set it to your staging endpoint if it differs. `PULSEGATE_AGENT_MODEL` defaults to `anthropic/claude-haiku-5-5`.
+In the agent shell, set `PULSEGATE_EXECUTOR_KEY` from the executor key file and `OPENROUTER_API_KEY` from your secret store. Set `SENTRY_DSN` to enable agent tracing. `PULSEGATE_MCP_URL` defaults to `https://pulse-staging.gateweave.com/mcp`. Set it to your staging endpoint if it differs. `PULSEGATE_AGENT_MODEL` defaults to `anthropic/claude-haiku-5.5`.
 
 ```sh
 npm run agent:llm -- "Pay 12.34 EUR to vendor@gateweave.com"
