@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 
-export function commandArgs(args, platform) {
+function commandArgs(args, platform) {
   const shell = platform === "win32";
   // Node joins shell arguments without quoting. Keep SQL and paths single
   // arguments and reject cmd expansion, control characters and embedded quotes.
