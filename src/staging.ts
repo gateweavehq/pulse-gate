@@ -15,7 +15,7 @@ export function stagingOrigin(value?: string) {
   } catch { /* Invalid configuration leaves the companion in mock mode. */ }
 }
 
-export function validApproval(origin: string, id: unknown, url: unknown): id is string {
+function validApproval(origin: string, id: unknown, url: unknown): id is string {
   return typeof id === "string" && uuid.test(id) && url === origin + "/#approve=" + id;
 }
 

@@ -13,7 +13,7 @@ export interface HandoffWindow {
   once(event: "focus", listener: () => void): void;
 }
 
-export interface HandoffNotification {
+interface HandoffNotification {
   show(): void;
   on?(event: "click", listener: () => void): void;
 }

@@ -6,7 +6,7 @@ import { COUNTDOWN_MS, pickPlan, secondaryMin, secondaryWindow, sideOf, timing }
 
 // The first 32 bits of a v4 UUID are random. Reconstruct the issued plan
 // from the stored nonce without trusting a client-supplied plan.
-export const issuedPlan = (nonce: string, turnsOnly: boolean) =>
+const issuedPlan = (nonce: string, turnsOnly: boolean) =>
   pickPlan(() => Number.parseInt(nonce.slice(0, 8), 16) / 2 ** 32, turnsOnly);
 
 const nonceMs = 120_000;

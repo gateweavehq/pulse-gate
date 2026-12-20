@@ -26,22 +26,12 @@ export interface SignalSample {
   ts: number;
 }
 
-export interface ChallengeRequest {
-  actionHash: string;
-  summary: string;
-}
-
 export interface Challenge {
   challengeId: string;
   nonce: string;
   /** e.g. "close-eyes" | "turn-left" | "say-code" */
   prompt: string;
   expiresAt: number;
-}
-
-export interface VerifyResult {
-  token: string;
-  decision: "approved" | "rejected";
 }
 
 export interface RealSignal {
