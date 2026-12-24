@@ -15,7 +15,6 @@ function consentHeaders({ mode, days }) {
 const privacy = [
   `By default, we delete the video after the check. In a test environment, we keep every video to fix problems. If we offer a checkbox to help improve the check, we keep your video only if you tick it. You can continue without ticking it.`,
   `We keep one encrypted copy in Cloudflare R2 for the period shown before you start the camera (normally ${defaultDays} days), then delete it automatically. To request earlier deletion, email privacy@gateweave.com with the date, time and time zone of your check.`,
-  `Legal review (to confirm with a lawyer). Confirm the basis for keeping videos and the process for handling deletion requests.`,
 ];
 
 module.exports = { defaultDays, consentHeaders, privacy };
