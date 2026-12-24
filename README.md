@@ -63,7 +63,7 @@ The public Worker ([worker/index.ts](worker/index.ts)) still returns HTTP 503
 for challenge, verification, redemption and key discovery.
 
 The staging Worker ([worker/staging.mts](worker/staging.mts)) runs the full
-passkey flow. The companion presence path needs migrations through 0014, a companion key
+passkey flow. The companion presence path needs migrations through 0022, a companion key
 linked to the enrolled approver and that approver’s signed-in browser.
 See [agent handoff](staging/README.md#agent-handoff). Agents can propose EUR test payments and
 collect a single-use receipt after browser approval.
@@ -248,7 +248,7 @@ In R2 bucket settings, add an object lifecycle rule for prefix `clips/` to delet
 
 Cloudflare Containers requires a Workers Paid plan. Budget for compute, memory, disk, network and Presage usage. The example runs one `standard-3` instance (2 vCPU, 8 GiB RAM, 16 GB disk), one analysis at a time, sleeping after two idle minutes. Keep outbound HTTPS enabled for Presage authorization and model downloads on every session.
 
-1. Install dependencies with `npm ci` and use Docker with Linux amd64 support and a recent Wrangler 4. Merge the [commented staging example](staging/README.md#optional-browser-check) into a private staging config. Apply D1 migrations through 0018.
+1. Install dependencies with `npm ci` and use Docker with Linux amd64 support and a recent Wrangler 4. Merge the [commented staging example](staging/README.md#optional-browser-check) into a private staging config. Apply D1 migrations through 0022. 0022 gives every proposal its owner and fills it in for the existing ones; a pending proposal it cannot place expires.
 2. Run the following from the root, replacing the config path and D1 database name with yours. Enter the key at the secret prompt. The Container class supplies it at runtime.
 
    ```sh
