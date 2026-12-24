@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import worker from "../worker/public.mts";
+import clipCopy from "../shared/clip-copy.cjs";
 
 const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const origin = "https://pulse.gateweave.com";
@@ -253,7 +254,9 @@ test("public assets, copy, form accessibility, privacy and deployment", () => {
   const html = read("web/beta.html");
   for (const text of [
     "PulseGate Founding Beta", "We onboard the first <span id=\"cohort\">200</span> approvers by hand, in small waves, so every report gets an answer.",
-    "Pricing will be announced before the beta opens. Nothing is charged during the beta.",
+    "There is no public price. Paid pilots are by private written quote. Nothing is charged during the beta.",
+    "With the desktop companion, the video stays on your computer.", "uploads it to our Cloudflare server", 'href="/privacy#camera"',
+    `we keep the video, encrypted, for ${clipCopy.defaultDays} days to fix problems, then delete it automatically`,
     "Signup needs only an email address. No camera is needed here.",
     '<label for="email">Email</label>', 'role="alert"', 'href="/privacy#beta"', 'type="submit">Request a seat</button>',
     "Check your inbox and confirm your email.", 'href="/#request-title"', "Optional demo: <a href=\"/#request-title\">try the simulated approval on our home page</a>. It needs no camera and does not change your place.", "Open the invite within 24 hours.",

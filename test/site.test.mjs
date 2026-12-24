@@ -568,6 +568,8 @@ test("both privacy notices use the shared browser clip policy", () => {
     assert.ok(html.includes(`<p>${paragraph}</p>`));
   }
   for (const page of [markdown, html]) assert.doesNotMatch(page, /delete the clip right away|never store it/i);
+  for (const page of [markdown, html]) assert.doesNotMatch(page, /Legal review|to confirm with a lawyer/i);
+  assert.match(html, /id="camera">\s*<h2>Optional browser camera check<\/h2>/);
 });
 
 test("the example card is labelled as simulated and every footer carries the Gateweave byline", () => {
