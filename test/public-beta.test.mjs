@@ -88,6 +88,31 @@ function setup(t, host = origin) {
     }
     return result;
   }
+  // What a person does with a link in the mail: open it, which must change nothing, then press the page's one button.
+  async function press(path) {
+    const before = JSON.stringify(sql.prepare("SELECT * FROM beta_signups ORDER BY position").all());
+    const page = await worker.fetch(new Request(host + "/api/beta/" + path, { headers: { "CF-Connecting-IP": ip } }), env);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("Content-Type"), /^text\/html/);
+    assert.equal(page.headers.get("Cache-Control"), "no-store");
+    assert.equal(page.headers.get("Referrer-Policy"), "no-referrer");
+    assert.match(page.headers.get("Content-Security-Policy"), /form-action 'self'/);
+    const html = await page.text();
+    assert.doesNotMatch(html, /@|confirm_token|leave_token|email_hash|ip_hash/);
+    assert.equal(JSON.stringify(sql.prepare("SELECT * FROM beta_signups ORDER BY position").all()), before, "opening the link changed nothing");
+    const forms = [...html.matchAll(/<form method="post" action="([^"]+)">/g)];
+    assert.equal(forms.length, 1);
+    assert.equal(html.match(/<button /g).length, 1);
+    const decode = value => value.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
+    const fields = new URLSearchParams([...html.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)].map(m => [m[1], decode(m[2])]));
+    const response = await worker.fetch(new Request(host + forms[0][1], {
+      method: "POST", headers: { "CF-Connecting-IP": ip, "Content-Type": "application/x-www-form-urlencoded" }, body: fields,
+    }), env);
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(await response.text(), "");
+    return response.headers.get("Location");
+  }
   const signup = (email = address, status = 200, extra = {}, headers) =>
     call("signup", status, { email, ...extra }, headers);
   const rows = () => sql.prepare("SELECT * FROM beta_signups ORDER BY position").all();
@@ -96,11 +121,11 @@ function setup(t, host = origin) {
     assert.ok(url, action);
     return url.slice((host + "/api/beta/").length);
   };
-  return { sql, env, call, signup, rows, messages, link, places };
+  return { sql, env, call, press, signup, rows, messages, link, places };
 }
 
 test("signup allocates consecutive positions, stores keyed hashes and stays unconfirmed", async t => {
-  const { signup, rows, sql, call } = setup(t);
+  const { signup, rows, sql, call, press } = setup(t);
   const indexes = sql.prepare("PRAGMA index_list(beta_signups)").all();
   assert.ok(indexes.some(index => index.name === "beta_active_email" && index.unique && index.partial));
   assert.equal(sql.prepare("PRAGMA index_info(beta_position)").get().name, "position");
@@ -146,7 +171,7 @@ test("invalid emails and malformed fields are rejected at the length boundary", 
 });
 
 test("honeypot returns fake success with only rate events", async t => {
-  const { signup, rows, env, call, link, sql, messages } = setup(t);
+  const { signup, rows, env, call, press, link, sql, messages } = setup(t);
   env.BETA_SEATS = 1;
   const trap = { pg_extra: "spam" };
   await signup("bad", 400, trap);
@@ -155,7 +180,7 @@ test("honeypot returns fake success with only rate events", async t => {
   assert.equal(messages.length, 0);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM beta_rate_events").get().n, 1);
   assert.deepEqual(fake, await signup());
-  await call(link("confirm"), 303);
+  await press(link("confirm"));
   assert.deepEqual(await signup(address, 200, trap), signupResult(true, 1, true));
   assert.equal(messages.length, 1);
   assert.equal(rows().length, 1);
@@ -183,12 +208,12 @@ test("five signups per IP per rolling hour, including duplicate attempts", async
 });
 
 test("200 seats, 201 through 250 reserves, then interest without mail or queue numbers", async t => {
-  const { signup, call, env, link, messages, rows, sql } = setup(t);
+  const { signup, call, press, env, link, messages, rows, sql } = setup(t);
   env.BETA_MAIL_HOURLY = 300;
   for (let i = 1; i <= 250; i++) {
     const result = await signup(i + "@gmail.com", 200, {}, { "CF-Connecting-IP": "192.0.2." + i });
     assert.deepEqual(result, signupResult(true, 200, i > 200));
-    assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=" + Number(i <= 200) + "&place=" + i);
+    assert.equal(await press(link("confirm")), origin + "/beta?confirmed=1&seat=" + Number(i <= 200) + "&place=" + i);
     if ([200, 201, 250].includes(i)) {
       assert.deepEqual(await call("stats", 200), {
         seats: 200, reserves: 50, taken: 200, seatsFull: true, reservesFull: i === 250, challenge: null,
@@ -203,20 +228,20 @@ test("200 seats, 201 through 250 reserves, then interest without mail or queue n
 });
 
 test("leave checks a real signup token, clears personal data, excludes departures and allows rejoining", async t => {
-  const { signup, call, rows, env, link } = setup(t);
+  const { signup, call, press, rows, env, link } = setup(t);
   env.BETA_SEATS = 1;
   await signup();
   const confirm = link("confirm");
-  await call(confirm, 303);
+  await press(confirm);
   const [before] = rows();
   const token = new URL(origin + "/" + link("leave")).searchParams.get("t");
   assert.equal(before.leave_token_hash, hash(token));
   const path = "leave?id=" + before.id;
   for (const bad of [path, path + "&t=bad", "leave?id=missing&t=" + token, "leave?t=" + token]) {
-    assert.equal(await call(bad, 303), origin + "/beta?left=0");
+    assert.equal(await press(bad), origin + "/beta?left=0");
     assert.deepEqual(rows(), [before]);
   }
-  assert.equal(await call(path + "&t=" + token, 303), origin + "/beta?left=1");
+  assert.equal(await press(path + "&t=" + token), origin + "/beta?left=1");
   const [left] = rows();
   assert.equal(left.email, null);
   assert.equal(left.email_hash, before.email_hash);
@@ -224,16 +249,16 @@ test("leave checks a real signup token, clears personal data, excludes departure
   assert.ok(left.left_at >= before.created_at);
   for (const field of ["src", "id", "mail_sent_at", "mail_attempt_at", "mail_error_at", "confirm_token_hash", "leave_token_hash"]) assert.equal(left[field], null);
   assert.deepEqual(await call("stats", 200), { seats: 1, taken: 0, reserves: 50, seatsFull: false, reservesFull: false, challenge: null });
-  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=0");
+  assert.equal(await press(confirm), origin + "/beta?confirmed=0");
   assert.deepEqual(await signup(), signupResult(true, 1));
-  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1&place=1");
+  assert.equal(await press(link("confirm")), origin + "/beta?confirmed=1&seat=1&place=1");
   assert.equal(rows().length, 2);
   for (let i = 0; i < 3; i++) await signup(i + address);
   await signup("last" + address, 429);
 });
 
 test("unknown routes and wrong methods return JSON, missing secret closes all routes", async t => {
-  const { call, env, signup, rows } = setup(t);
+  const { call, press, env, signup, rows } = setup(t);
   for (const path of ["unknown", "signup"]) assert.deepEqual(await call(path, 404), { error: "not_found" });
   delete env.BETA_HASH_KEY;
   for (const path of ["unknown", "stats", "leave"]) await call(path, 503);
@@ -375,7 +400,7 @@ test("page handles stats, reserves, leave, errors, editing and inline success", 
 
 test("one transactional message with two independent HMAC-only links on the request host", async t => {
   const host = "https://preview.example.org:8443";
-  const { signup, rows, messages, link, call } = setup(t, host);
+  const { signup, rows, messages, link, call, press } = setup(t, host);
   await signup();
   assert.equal(messages.length, 1);
   const [{ from, to, subject, text, html }] = messages;
@@ -400,11 +425,11 @@ test("one transactional message with two independent HMAC-only links on the requ
     assert.equal(row[action + "_token_hash"], hash(token));
     assert.ok(!JSON.stringify(row).includes(token));
   }
-  assert.equal(await call(link("confirm"), 303), host + "/beta?confirmed=1&seat=1&place=1");
+  assert.equal(await press(link("confirm")), host + "/beta?confirmed=1&seat=1&place=1");
 });
 
 test("ten minute cooldown is atomic, rotates tokens and stops after confirmation", async t => {
-  const { signup, messages, call, link, rows } = setup(t);
+  const { signup, messages, call, press, link, rows } = setup(t);
   t.mock.timers.enable({ apis: ["Date"], now: 10000000 });
   await signup();
   const first = link("confirm");
@@ -415,14 +440,14 @@ test("ten minute cooldown is atomic, rotates tokens and stops after confirmation
   await Promise.all([signup(), signup()]);
   assert.equal(messages.length, 2);
   assert.equal(rows().length, 1);
-  assert.equal(await call(first, 303), origin + "/beta?confirmed=0");
-  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1&place=1");
+  assert.equal(await press(first), origin + "/beta?confirmed=0");
+  assert.equal(await press(link("confirm")), origin + "/beta?confirmed=1&seat=1&place=1");
   assert.equal(rows()[0].confirmed_at, Date.now());
   const before = rows();
   t.mock.timers.tick(49 * 3600000);
   await signup();
   assert.equal(messages.length, 2);
-  assert.equal(await call(link("confirm"), 303), origin + "/beta?confirmed=1&seat=1&place=1");
+  assert.equal(await press(link("confirm")), origin + "/beta?confirmed=1&seat=1&place=1");
   assert.deepEqual(rows(), before);
 });
 
@@ -449,32 +474,32 @@ test("missing or throwing mail binding retains signup, hides provider errors and
 });
 
 test("bad, missing, mismatched and expired confirmation links fail before and after cleanup", async t => {
-  const { signup, rows, call, link, messages } = setup(t);
+  const { signup, rows, call, press, link, messages } = setup(t);
   t.mock.timers.enable({ apis: ["Date"], now: 10000000 });
   await signup();
   const verify = t.mock.method(crypto.subtle, "verify");
   const path = link("confirm");
   const before = rows();
   for (const bad of ["confirm", path + "x", path.replace(before[0].id, "unknown"), link("leave").replace("leave", "confirm")]) {
-    assert.equal(await call(bad, 303), origin + "/beta?confirmed=0");
+    assert.equal(await press(bad), origin + "/beta?confirmed=0");
     assert.deepEqual(rows(), before);
   }
   assert.equal(verify.mock.callCount(), 3);
   t.mock.timers.tick(48 * 3600000 + 1);
-  assert.equal(await call(path, 303), origin + "/beta?confirmed=0");
+  assert.equal(await press(path), origin + "/beta?confirmed=0");
   assert.deepEqual(rows(), before);
   await signup();
   assert.equal(rows().length, 1);
   assert.notEqual(rows()[0].id, before[0].id);
   assert.equal(messages.length, 2);
-  assert.equal(await call(path, 303), origin + "/beta?confirmed=0");
+  assert.equal(await press(path), origin + "/beta?confirmed=0");
 });
 
 test("cleanup removes at most 50 expired pending rows and prunes old rate events", async t => {
-  const { signup, rows, sql, call, link } = setup(t);
+  const { signup, rows, sql, call, press, link } = setup(t);
   t.mock.timers.enable({ apis: ["Date"], now: 10000000 });
   for (let i = 0; i < 52; i++) await signup(i + address, 200, {}, { "CF-Connecting-IP": "192.0.2." + i });
-  await call(link("confirm"), 303);
+  await press(link("confirm"));
   t.mock.timers.tick(48 * 3600000 + 1);
   await signup("50" + address);
   assert.equal(rows().length, 3);
@@ -484,7 +509,7 @@ test("cleanup removes at most 50 expired pending rows and prunes old rate events
 });
 
 test("limits accept numeric strings and reject invalid values", async t => {
-  const { env, signup, call } = setup(t);
+  const { env, signup, call, press } = setup(t);
   for (const name of ["BETA_SEATS", "BETA_RESERVES", "BETA_DOMAIN_DAILY", "BETA_MAIL_HOURLY", "BETA_MAIL_DAILY", "BETA_MAIL_DOMAIN_HOURLY"]) {
     for (const value of ["NaN", "Infinity", 0, -1, "0.9", "1.5", ""]) {
       env[name] = value;
@@ -497,12 +522,12 @@ test("limits accept numeric strings and reject invalid values", async t => {
 });
 
 test("signup order determines rank, and a departure promotes the earliest confirmed waiter", async t => {
-  const { env, signup, call, messages, link } = setup(t);
+  const { env, signup, call, press, messages, link } = setup(t);
   env.BETA_SEATS = "2";
   for (let i = 0; i < 4; i++) assert.equal((await signup(i + address)).seatsFull, i >= 2);
   // place is the held-place rank in signup order, as shown at signup; seat follows the confirmed order.
   const check = async (i, seat, place) => {
-    assert.equal(await call(link("confirm", messages[i]), 303), origin + `/beta?confirmed=1&seat=${seat}&place=${place}`);
+    assert.equal(await press(link("confirm", messages[i])), origin + `/beta?confirmed=1&seat=${seat}&place=${place}`);
   };
   await check(3, 1, 4);
   await check(2, 1, 3);
@@ -510,7 +535,7 @@ test("signup order determines rank, and a departure promotes the earliest confir
   await check(0, 1, 1);
   await check(2, 0, 3);
   await check(3, 0, 4);
-  await call(link("leave", messages[1]), 303);
+  await press(link("leave", messages[1]));
   assert.deepEqual(await call("stats", 200), { seats: 2, taken: 2, reserves: 50, seatsFull: true, reservesFull: false, challenge: null });
   assert.equal((await signup()).seatsFull, true);
   await check(4, 0, 4);
@@ -559,7 +584,7 @@ test("confirmation notice takes focus and shows the place, seat or reserve, or a
 });
 
 test("a new signup reports its place; a repeat request, departures and the honeypot do not leak one", async t => {
-  const { env, signup, call, link, messages, places } = setup(t);
+  const { env, signup, call, press, link, messages, places } = setup(t);
   env.BETA_SEATS = 1;
   await signup();
   await signup("b@example.org");
@@ -571,7 +596,7 @@ test("a new signup reports its place; a repeat request, departures and the honey
   await signup("bot@example.org", 200, { pg_extra: "x" });
   assert.equal(places.at(-1), 3);
   // A departed signup frees its place for the count.
-  await call(link("leave", messages[0]), 303);
+  await press(link("leave", messages[0]));
   await signup("c@example.org");
   assert.equal(places.at(-1), 2);
   const response = await worker.fetch(new Request(origin + "/api/beta/signup", {
@@ -708,10 +733,10 @@ test("real and honeypot requests share both IPv6 limits and the IPv4 limit", asy
 });
 
 test("hourly cleanup bounds signup deletes and prunes only expired rate and mail events", async t => {
-  const { sql, env, rows, signup, call, link } = setup(t);
+  const { sql, env, rows, signup, call, press, link } = setup(t);
   startClock(t);
   await signup();
-  await call(link("confirm"), 303);
+  await press(link("confirm"));
   t.mock.timers.tick(1);
   await signup("b" + address);
   t.mock.timers.tick(6 * day - 1);
@@ -736,7 +761,7 @@ test("hourly cleanup bounds signup deletes and prunes only expired rate and mail
 });
 
 test("resend gives a full 48 hours for confirmation and both cleanup paths", async t => {
-  const { env, signup, link, rows, call } = setup(t);
+  const { env, signup, link, rows, call, press } = setup(t);
   startClock(t);
   for (const email of [address, "b" + address]) await signup(email);
   t.mock.timers.tick(47 * hour);
@@ -748,20 +773,20 @@ test("resend gives a full 48 hours for confirmation and both cleanup paths", asy
   await signup("c" + address);
   assert.equal(rows().length, 3);
   // The first address is still inside its own 48 hours, so it still holds place 1.
-  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1&place=2");
+  assert.equal(await press(confirm), origin + "/beta?confirmed=1&seat=1&place=2");
   t.mock.timers.tick(1);
   await worker.scheduled({}, env);
   assert.deepEqual(rows().map(row => row.position), [2, 3]);
 });
 
 test("confirming out of order keeps each person's signup place and never repeats one", async t => {
-  const { signup, call, messages, link } = setup(t);
+  const { signup, call, press, messages, link } = setup(t);
   startClock(t);
   await signup("a" + address);
   await signup("b" + address);
   const shown = new Set();
   const confirm = async (i, place) => {
-    const location = await call(link("confirm", messages[i]), 303);
+    const location = await press(link("confirm", messages[i]));
     assert.equal(location, origin + "/beta?confirmed=1&seat=1&place=" + place);
     shown.add(new URL(location).searchParams.get("place"));
   };
@@ -772,7 +797,7 @@ test("confirming out of order keeps each person's signup place and never repeats
 });
 
 test("blocked and failed resends preserve the last delivered link and expiry", async t => {
-  const { env, signup, link, rows, call, sql } = setup(t);
+  const { env, signup, link, rows, call, press, sql } = setup(t);
   startClock(t);
   env.BETA_MAIL_HOURLY = 1;
   await signup();
@@ -785,16 +810,16 @@ test("blocked and failed resends preserve the last delivered link and expiry", a
   assert.equal((await signup()).mailed, false);
   assert.equal(rows()[0].mail_sent_at, sent);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM beta_mail_log").get().n, 1);
-  assert.equal(await call(confirm, 303), origin + "/beta?confirmed=1&seat=1&place=1");
+  assert.equal(await press(confirm), origin + "/beta?confirmed=1&seat=1&place=1");
 });
 
 test("leaving and immediately rejoining cannot reset the address limit", async t => {
-  const { signup, messages, link, call, rows } = setup(t);
+  const { signup, messages, link, call, press, rows } = setup(t);
   startClock(t);
   for (let i = 0; i < 3; i++) {
     await signup();
     assert.equal(messages.length, i + 1);
-    assert.equal(await call(link("leave"), 303), origin + "/beta?left=1");
+    assert.equal(await press(link("leave")), origin + "/beta?left=1");
   }
   assert.deepEqual(await signup(), signupResult());
   assert.equal(rows().length, 3);
@@ -856,11 +881,11 @@ test("custom domain limit exempts only listed providers and their canonical equi
 
 for (const cap of ["BETA_MAIL_HOURLY", "BETA_MAIL_DAILY"]) {
   test(cap + " hides membership across all signup paths when closed", async t => {
-    const { signup, env, call, link, messages } = setup(t);
+    const { signup, env, call, press, link, messages } = setup(t);
     startClock(t);
     env[cap] = 5;
     await signup("confirmed@example.org");
-    await call(link("confirm"), 303);
+    await press(link("confirm"));
     for (let i = 0; i < 3; i++) {
       await signup();
       t.mock.timers.tick(600000);
@@ -875,7 +900,7 @@ for (const cap of ["BETA_MAIL_HOURLY", "BETA_MAIL_DAILY"]) {
 }
 
 test("Turnstile is off unless both settings exist", async t => {
-  const { signup, call, env } = setup(t);
+  const { signup, call, press, env } = setup(t);
   const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error(); });
   for (const [key, secret] of [[undefined, undefined], ["public", undefined], [undefined, "private"]]) {
     env.TURNSTILE_SITEKEY = key;
@@ -888,7 +913,7 @@ test("Turnstile is off unless both settings exist", async t => {
 
 for (const [scenario, status] of [["success", 200], ["failure", 400], ["wrong action", 400], ["wrong hostname", 400], ["timeout", 400], ["network", 503], ["missing", 400], ["honeypot", 400]]) {
   test("Turnstile verification before writes: " + scenario, async t => {
-    const { env, signup, call, messages, sql } = setup(t);
+    const { env, signup, call, press, messages, sql } = setup(t);
     env.TURNSTILE_SECRET = "private";
     env.TURNSTILE_SITEKEY = "public";
     const writes = () => sql.prepare("SELECT total_changes() AS n").get().n;
@@ -1033,7 +1058,7 @@ test("only beta allows Turnstile script and frame, and privacy and setup explain
 });
 
 test("pending entries fill capacity atomically and a new signup can replace interest after expiry", async t => {
-  const { env, signup, sql, rows, call, messages } = setup(t);
+  const { env, signup, sql, rows, call, press, messages } = setup(t);
   startClock(t);
   env.BETA_SEATS = env.BETA_RESERVES = "1";
   await signup();
@@ -1127,4 +1152,51 @@ test("both caps use the registrable domain approximation and daily exemptions", 
   env.BETA_MAIL_DOMAIN_HOURLY = 1;
   env.BETA_DOMAIN_DAILY = 10;
   assert.equal((await signup("user@other.example.com")).mailed, false);
+});
+
+test("opening the confirm or leave link changes nothing; only the page's button does (AGT-314)", async t => {
+  const { signup, rows, link, press, env } = setup(t);
+  await signup();
+  const before = JSON.stringify(rows());
+  // A mail scanner opens every link in the message, more than once, before the person reads it.
+  for (const action of ["leave", "confirm", "leave"]) {
+    const response = await worker.fetch(new Request(origin + "/api/beta/" + link(action), { headers: { "CF-Connecting-IP": ip } }), env);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.ok(html.includes(action === "confirm" ? ">Confirm my email</button>" : ">Leave the list</button>"));
+    assert.ok(html.includes(`<form method="post" action="/api/beta/${action}">`));
+  }
+  assert.equal(JSON.stringify(rows()), before);
+  assert.equal(rows()[0].confirmed_at, null);
+  assert.equal(rows()[0].left_at, null);
+  // The person's own press on Confirm still works, and so does Leave afterwards.
+  assert.equal(await press(link("confirm")), origin + "/beta?confirmed=1&seat=1&place=1");
+  assert.notEqual(rows()[0].confirmed_at, null);
+  assert.equal(await press(link("leave")), origin + "/beta?left=1");
+  assert.notEqual(rows()[0].left_at, null);
+});
+
+test("the link page escapes what the link carries", async t => {
+  const { env } = setup(t);
+  const response = await worker.fetch(new Request(origin + '/api/beta/confirm?id=%22%3E%3Cscript%3Ex%3C%2Fscript%3E&t=a%26b'), env);
+  const html = await response.text();
+  assert.doesNotMatch(html, /<script/);
+  assert.ok(html.includes('value="&#34;&#62;&#60;script&#62;x&#60;/script&#62;"'));
+  assert.ok(html.includes('value="a&#38;b"'));
+});
+
+test("a confirm or leave POST without its fields fails without a change", async t => {
+  const { signup, rows, env } = setup(t);
+  await signup();
+  const before = JSON.stringify(rows());
+  for (const [action, failure] of [["confirm", "confirmed=0"], ["leave", "left=0"]]) {
+    for (const body of [undefined, "", "id=&t=", "t=x", JSON.stringify({ id: "x", t: "y" })]) {
+      const response = await worker.fetch(new Request(origin + "/api/beta/" + action, {
+        method: "POST", headers: { "CF-Connecting-IP": ip, "Content-Type": "application/x-www-form-urlencoded" }, body,
+      }), env);
+      assert.equal(response.status, 303);
+      assert.equal(response.headers.get("Location"), origin + "/beta?" + failure);
+    }
+  }
+  assert.equal(JSON.stringify(rows()), before);
 });

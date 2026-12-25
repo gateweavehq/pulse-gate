@@ -326,9 +326,42 @@ async function signup(request: Request, env: Env, capacity: Capacity, limits: {
   return success(status, mailed, place);
 }
 
-async function followLink(url: URL, env: Env, action: "confirm" | "leave", seats: number) {
-  const id = url.searchParams.get("id");
-  const token = url.searchParams.get("t");
+// Mail systems open the links in a message to check them before anybody reads it. So opening a confirm
+// or leave link only shows a page with one button; the button's POST is what confirms or leaves.
+const linkPages = {
+  confirm: { title: "Confirm your email", text: "Press the button to confirm your place on the PulseGate beta list.", button: "Confirm my email" },
+  leave: { title: "Leave the beta list", text: "Press the button to leave the PulseGate beta list. Your email address is then deleted.", button: "Leave the list" },
+} as const;
+const attribute = (value: string) => value.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
+
+function linkPage(url: URL, action: "confirm" | "leave") {
+  const page = linkPages[action];
+  const field = (name: string) => `<input type="hidden" name="${name}" value="${attribute(url.searchParams.get(name) ?? "")}">`;
+  const body = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>${page.title} · PulseGate</title><link rel="stylesheet" href="/styles.css"></head>
+<body><main class="beta-link"><h1>${page.title}</h1><p>${page.text}</p>
+<form method="post" action="/api/beta/${action}">${field("id")}${field("t")}<button type="submit">${page.button}</button></form>
+</main></body></html>`;
+  return new Response(body, {
+    headers: {
+      ...headers,
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "Referrer-Policy": "no-referrer",
+      "X-Robots-Tag": "noindex",
+    },
+  });
+}
+
+async function followLink(request: Request, url: URL, env: Env, action: "confirm" | "leave", seats: number) {
+  const form = await request.formData().catch(() => null);
+  const value = (name: string) => {
+    const field = form?.get(name);
+    return typeof field === "string" && field ? field : null;
+  };
+  const id = value("id");
+  const token = value("t");
   const redirect = (result: string) => new Response(null, {
     status: 303, headers: { ...headers, Location: new URL("/beta?" + result, url).href },
   });
@@ -399,8 +432,10 @@ export default {
         return json({ ...availability({ seats, reserves }, taken), taken: Math.min(taken, seats), challenge: challenge(env) });
       }
       case "POST /api/beta/signup": return signup(request, env, { seats, reserves }, { hourly, daily, domainHourly, domainDaily });
-      case "GET /api/beta/leave": return followLink(url, env, "leave", seats);
-      case "GET /api/beta/confirm": return followLink(url, env, "confirm", seats);
+      case "GET /api/beta/leave": return linkPage(url, "leave");
+      case "GET /api/beta/confirm": return linkPage(url, "confirm");
+      case "POST /api/beta/leave": return followLink(request, url, env, "leave", seats);
+      case "POST /api/beta/confirm": return followLink(request, url, env, "confirm", seats);
       default: return json({ error: "not_found" }, 404);
     }
   },
