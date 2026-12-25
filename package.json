@@ -25,6 +25,7 @@
   "optionalDependencies": {
     "@smartspectra/node-sdk": "3.5.0"
   },
+  "packageManager": "bun@1.5.0",
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/bundle-companion.cjs",
@@ -32,11 +33,12 @@
     "seed:local": "node scripts/seed-local.mjs",
     "dev:local": "npx --yes wrangler@4.150.0 dev --local --config staging/wrangler.local.jsonc",
     "dev": "tsc -p tsconfig.json --watch",
-    "start": "npm run build && electron .",
+    "start": "bun run build && electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && npm run build:live && tsc worker/container.mts worker/public.mts worker/staging.mts worker/index.ts worker/approval.mts worker/issuance.ts worker/receipts.ts worker/passkeys.ts --strict --skipLibCheck --target ES2022 --module NodeNext --allowJs --outDir dist && node --test test/live.test.mjs test/claude-code-hook.test.mjs test/agent-key.test.mjs test/local-demo.test.mjs test/liveness.test.cjs test/glasses.test.cjs test/challenge-controller.test.cjs test/renderer.test.cjs test/worker.test.cjs test/action.test.mjs test/receipts.test.cjs test/issuance.test.cjs test/passkeys.test.cjs test/approval.test.mjs test/staging.test.mjs test/measurement.test.cjs test/autoframe.test.cjs test/adaptive.test.cjs test/companion-staging.test.cjs test/demo-agent.test.mjs test/staging-page.test.mjs test/site.test.mjs test/public-beta.test.mjs test/staging-sw.test.mjs test/llm-agent.test.mjs test/readme.test.mjs",
+    "test": "bun run build && bun run build:live && tsc worker/container.mts worker/public.mts worker/staging.mts worker/index.ts worker/approval.mts worker/issuance.ts worker/receipts.ts worker/passkeys.ts --strict --skipLibCheck --target ES2022 --module NodeNext --allowJs --outDir dist && node --test test/live.test.mjs test/claude-code-hook.test.mjs test/agent-key.test.mjs test/local-demo.test.mjs test/liveness.test.cjs test/glasses.test.cjs test/challenge-controller.test.cjs test/renderer.test.cjs test/worker.test.cjs test/action.test.mjs test/receipts.test.cjs test/issuance.test.cjs test/passkeys.test.cjs test/approval.test.mjs test/staging.test.mjs test/measurement.test.cjs test/autoframe.test.cjs test/adaptive.test.cjs test/companion-staging.test.cjs test/demo-agent.test.mjs test/staging-page.test.mjs test/site.test.mjs test/public-beta.test.mjs test/staging-sw.test.mjs test/llm-agent.test.mjs test/readme.test.mjs scripts/repair-lock.test.mjs",
     "agent:llm": "node llm-agent.mjs",
-    "build:live": "node scripts/build-live.cjs"
+    "build:live": "node scripts/build-live.cjs",
+    "repair:lock": "node scripts/repair-lock.mjs"
   },
   "version": "0.1.0",
   "dependencies": {
@@ -65,5 +67,11 @@
   "overrides": {
     "glob": "14.0.7",
     "lru-cache@^11": "11.5.4"
-  }
+  },
+  "trustedDependencies": [
+    "@parcel/watcher",
+    "esbuild",
+    "koffi",
+    "protobufjs"
+  ]
 }

@@ -1,4 +1,4 @@
-// Run npm run build:site, then NODE_PATH=<Playwright host node_modules> node scripts/ui-shots.mjs.
+// Run bun run build:site, then NODE_PATH=<Playwright host node_modules> node scripts/ui-shots.mjs.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";

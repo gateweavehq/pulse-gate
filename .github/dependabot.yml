@@ -21,7 +21,8 @@ updates:
         update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
-  - package-ecosystem: npm
+  # After a bump, `bun run repair:lock` mends bun.lock if Dependabot left it out of step.
+  - package-ecosystem: bun
     directory: /
     schedule:
       interval: weekly
