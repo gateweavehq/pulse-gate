@@ -92,7 +92,7 @@ test("stdout contains the private invite and commands but no keys or child outpu
   assert.ok(first.includes(`http://localhost:8787/#invite=${read(".local-demo/judge.invite")}`));
   enroll();
   const linked = start("--link");
-  assert.match(linked, /npm start/);
+  assert.match(linked, /bun run start/);
   assert.match(linked, /node demo-agent.mjs --staging --key-file .local-demo\/executor.key --amount 4900 /);
   const vars = parseEnv(read("staging/.dev.vars"));
   assert.equal(createPrivateKey({ key: JSON.parse(vars.STAGING_SIGNING_JWK), format: "jwk" }).asymmetricKeyType, "ed25519");

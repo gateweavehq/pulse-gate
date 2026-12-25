@@ -12,8 +12,8 @@ The Electron companion defaults to mock mode. Simulation cannot satisfy a requir
 
 ## Judge quickstart (one computer, real camera)
 
-Use Windows x64 for the SmartSpectra native runtime, Node 22.12+, a webcam,
-a passkey-capable browser and a SmartSpectra API key. In the repo root, put
+Use Windows x64 for the SmartSpectra native runtime, Node 22.12+, Bun 1.5, a
+webcam, a passkey-capable browser and a SmartSpectra API key. In the repo root, put
 `SMARTSPECTRA_API_KEY=your-key` in `.env`. Setup preserves it and replaces
 the companion key and staging URL with local values. Use fresh PowerShell
 terminals without exported PulseGate settings.
@@ -22,22 +22,22 @@ terminals without exported PulseGate settings.
 Setup uses npx to fetch Wrangler and applies migrations only to local D1.
 
 ```powershell
-npm ci --include=optional
-npm exec -- install-electron
+bun install --frozen-lockfile
+bun x install-electron
 node scripts/local-demo.mjs
-npm run dev:local
+bun run dev:local
 ```
 
 Once the Worker is ready, open the private invite printed by setup.
 Register a passkey on `http://localhost:8787` and keep that browser signed in.
-After signing in locally, run `npm run seed:local` to add sample requests, rules and history to local D1.
+After signing in locally, run `bun run seed:local` to add sample requests, rules and history to local D1.
 Run it again to refresh the sample. It replaces only rows with IDs starting with `seed-`.
 
 **Terminal 2** links the companion to your passkey account and launches it.
 
 ```powershell
 node scripts/local-demo.mjs --link
-npm start
+bun run start
 ```
 
 **Terminal 3** proposes a simulated €4,900 payment. No money moves.
@@ -162,9 +162,9 @@ and Guard. Staging still uses the earlier `pulsegate-approval+jwt` profile.
 ## Develop
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm run typecheck
-npm test
+bun install --frozen-lockfile --ignore-scripts
+bun run typecheck
+bun run test
 ```
 
 See the [staging guide](staging/README.md) for running the staging Worker locally.
@@ -175,8 +175,8 @@ After the install above, download the Electron runtime. Mock mode
 uses simulated signals and needs no camera, API key or credits.
 
 ```sh
-npm exec -- install-electron
-npm start
+bun x install-electron
+bun run start
 ```
 
 ### Run the companion and demo agent against staging
@@ -192,20 +192,20 @@ node demo-agent.mjs --staging --key-file "$key_dir/executor.key" --amount 12.34 
 ```
 
 Launch the companion in a second terminal with the same staging URL and
-`PULSEGATE_AGENT_KEY="$(cat "$HOME/.config/pulsegate/companion.key")" npm start`.
+`PULSEGATE_AGENT_KEY="$(cat "$HOME/.config/pulsegate/companion.key")" bun run start`.
 Key provisioning is documented in [Hosted deploy](staging/README.md#hosted-deploy). The agent
 waits for the receipt, checks its own action and redeems once. With no staging
 configuration, the companion shows the local €240 request.
 
 ### SmartSpectra
 
-On Windows x64, use Node 22.12 or later and run `npm ci --include=optional`
+On Windows x64, use Node 22.12 or later and Bun 1.5, and run `bun install --frozen-lockfile`
 in the repo root to install SmartSpectra 3.5.0 and its native runtime.
 Main reads `SMARTSPECTRA_API_KEY` from the launching environment or from
 a local `.env` beside the root `package.json`. Restart the companion after
 changing the environment. Keep credentials out of Git and distributed builds.
 
-Run `npm start`, select **Use real camera measurement**, then **Start check**.
+Run `bun run start`, select **Use real camera measurement**, then **Start check**.
 Read the consent panel and choose **Continue** to open the camera.
 The companion refuses known virtual camera labels before requesting a nonce.
 For local testing, set both `PULSEGATE_DEBUG=1` and
@@ -226,7 +226,7 @@ The Worker must claim the nonce before it expires. A pass can arrive up to 180 s
 
 A private Cloudflare Container decodes the entire clip into RAM with ffmpeg before feeding Presage SmartSpectra at 30 fps. It requires a live presence signal (a stable pulse or a breathing sample), one timed head turn and return, and at least one face landmark sample in 70% or more of the 250 ms intervals outside the turn and return window. Start turning 200 to 2,000 ms after the first tone. The passkey and receipt flow is the same as for a companion check. The method is `smartspectra-server`. The browser needs the cue times to play the tones, so a tampered client knows them in advance by design. A recording from an untrusted device cannot prove camera provenance. Approval still requires the approver’s passkey.
 
-Run `npm test` on Linux to exercise the MP4 path and crash cleanup with the fake SDK. These tests require tmpfs at `/dev/shm`. Other platforms exercise WebM only. The container clears its dedicated `/dev/shm/pulsegate-live` directory before listening.
+Run `bun run test` on Linux to exercise the MP4 path and crash cleanup with the fake SDK. These tests require tmpfs at `/dev/shm`. Other platforms exercise WebM only. The container clears its dedicated `/dev/shm/pulsegate-live` directory before listening.
 
 The container processes clips in memory, including a temporary RAM file for seekable MP4 input. It clears its copy after processing. The Worker can retain the uploaded clip as described below. We do not archive landmarks or readings. Only measurements without video may reach Presage. Telemetry is off. Verify SDK traffic independently before launch. The Worker logs the outcome, rounded time coverage, frame count, device class, covered and total intervals (`bins`), landmark frame counts by second (`perSec`) and the browser's face detection share (`clientFace`, rounded to one decimal or `na`). It also logs video size (`srcW`, `srcH`), rotation, framing (`framed`), guide status (`guide`) and use of the default zoom (`defaultZoom`). It logs median face width as a fraction of camera width (`faceSize`, rounded to 0.05), whether exposure was adjusted (`exposure`, 0 or 1) and the pass used (`pass`, 1 or 2). Unavailable fields use `na`. If the face guide fails to load, we log a technical error category (`guideErr`) for the GPU and CPU delegates. It carries no personal data or error message. We log the rounded mean brightness of the first second excluding gray padding (`srcLuma`). The Worker records average brightness during canvas recording (`canvasLuma`), average decoded brightness each second (`lumaPerSec`), recording format (`recMime`) and the video probe error category (`probeErr`). The same fields go to Sentry Logs in the EU when enabled. The guide sends no images or boxes. The detection share and guide status are for logging only. Face size and default zoom help decide whether to retry. D1 also holds challenge and approval metadata, and the receipt identifies the method, step names and verification time. See [the draft privacy note](PRIVACY.md).
 
@@ -248,13 +248,13 @@ In R2 bucket settings, add an object lifecycle rule for prefix `clips/` to delet
 
 Cloudflare Containers requires a Workers Paid plan. Budget for compute, memory, disk, network and Presage usage. The example runs one `standard-3` instance (2 vCPU, 8 GiB RAM, 16 GB disk), one analysis at a time, sleeping after two idle minutes. Keep outbound HTTPS enabled for Presage authorization and model downloads on every session.
 
-1. Install dependencies with `npm ci` and use Docker with Linux amd64 support and a recent Wrangler 4. Merge the [commented staging example](staging/README.md#optional-browser-check) into a private staging config. Apply D1 migrations through 0022. 0022 gives every proposal its owner and fills it in for the existing ones; a pending proposal it cannot place expires.
+1. Install dependencies with `bun install --frozen-lockfile` and use Docker with Linux amd64 support and a recent Wrangler 4. Merge the [commented staging example](staging/README.md#optional-browser-check) into a private staging config. Apply D1 migrations through 0022. 0022 gives every proposal its owner and fills it in for the existing ones; a pending proposal it cannot place expires.
 2. Run the following from the root, replacing the config path and D1 database name with yours. Enter the key at the secret prompt. The Container class supplies it at runtime.
 
    ```sh
    wrangler d1 migrations apply pulse-staging --remote --config staging/wrangler.jsonc
    wrangler secret put SMARTSPECTRA_API_KEY --config staging/wrangler.jsonc
-   npm run build:live
+   bun run build:live
    docker build --platform linux/amd64 -t pulsegate-live live
    wrangler deploy --config staging/wrangler.jsonc
    wrangler containers list --config staging/wrangler.jsonc
@@ -286,7 +286,7 @@ The Worker sends transactional confirmation mail from PulseGate <beta@gateweave.
 
 Keep the real configuration outside the repo or in the ignored `wrangler.public.jsonc`. The commands below assume a copy of `wrangler.public.example.jsonc` at that ignored path in the repo root.
 
-1. Run `npm run build:site`. Wrangler serves the built `site/` directory directly.
+1. Run `bun run build:site`. Wrangler serves the built `site/` directory directly.
 2. Create D1 with `npx wrangler d1 create pulse-gate-beta` and put the database ID in the real config.
 3. Apply `migrations-public/` with `npx wrangler d1 migrations apply BETA_DB --remote --config wrangler.public.jsonc`.
 4. Set a strong random secret with `npx wrangler secret put BETA_HASH_KEY --config wrangler.public.jsonc`.

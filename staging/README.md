@@ -23,7 +23,7 @@ node examples/deploy.mjs
 node examples/grant-admin.mjs
 ```
 
-To let a model drive the flow, use `npm run agent:llm -- --scenario deploy`. Scenario names match the example filenames without the extension. The default is `payment`.
+To let a model drive the flow, use `bun run agent:llm --scenario deploy`. Scenario names match the example filenames without the extension. The default is `payment`.
 
 ## Connect your agent
 
@@ -233,7 +233,7 @@ Add the binding and append the SQLite migration in the external hosted Wrangler 
 }
 ```
 
-Build with `npm run build:site`. Deploy `site-staging/` on the staging host and `site/` on the marketing host.
+Build with `bun run build:site`. Deploy `site-staging/` on the staging host and `site/` on the marketing host.
 Migration aliases (remove after clients move) serve the old API, agent sockets and MCP directly. The two legacy page routes redirect to `/`. Keep `/staging/sw.js` available for installed phones to retire the old service worker. Each alias request logs `{"event":"staging_legacy_path","kind":"api|agents|mcp"}` to Workers Logs. The config turns on `observability` with `invocation_logs: false`, which turns off the automatic per-request records that carry request URLs, headers and client IPs. Console lines and uncaught exceptions are still kept, so never log request data, keys or ids. Use the same setting in the hosted config. Remove the aliases once that event stays at zero for a week, counted from the first day the hosted Worker is confirmed to collect it.
 
 Set the hosted config's `STAGING_ENABLED` to `"true"` and `STAGING_ORIGIN` to the exact HTTPS origin. Keep the Ed25519 `STAGING_SIGNING_JWK` configured. The optional `STAGING_ACCESS_KEY` enables bearer access during the transition. The existing `STAGING_AGENT_KEY` stays active as agent ID `legacy` during the migration. Proposals created before migration 0007 have a NULL owner and belong to `legacy`.
@@ -260,7 +260,7 @@ The migration command must apply through `0021_connectivity_pings.sql` before de
 
 ```sh
 export PULSEGATE_STAGING_URL='https://<staging-host>'
-PULSEGATE_AGENT_KEY="$(cat "$key_dir/companion.key")" npm start
+PULSEGATE_AGENT_KEY="$(cat "$key_dir/companion.key")" bun run start
 # In the executor shell with the same URL and key_dir
 node demo-agent.mjs --staging --key-file "$key_dir/executor.key" --amount 12.34 --to vendor@gateweave.com
 ```
@@ -318,7 +318,7 @@ wrangler secret put SENTRY_DSN --config "$config"
 In the agent shell, set `PULSEGATE_EXECUTOR_KEY` from the executor key file and `OPENROUTER_API_KEY` from your secret store. Set `SENTRY_DSN` to enable agent tracing. `PULSEGATE_MCP_URL` defaults to `https://pulse-staging.gateweave.com/mcp`. Set it to your staging endpoint if it differs. `PULSEGATE_AGENT_MODEL` defaults to `anthropic/claude-haiku-5.5`.
 
 ```sh
-npm run agent:llm -- "Pay 12.34 EUR to vendor@gateweave.com"
+bun run agent:llm "Pay 12.34 EUR to vendor@gateweave.com"
 ```
 
 Approve the proposal on the staging page while the agent polls. The agent prints each tool name and status, followed by the total input and output tokens. One status call keeps polling while the proposal is pending, at least three seconds apart and up to 20 polls (at least 57 seconds, longer when the server answers slowly), so the person has time to approve. A receipt from any poll is held by the agent. The agent allows eight model turns and up to five minutes for the payment loop.
@@ -327,7 +327,7 @@ In Sentry’s staging environment, open `invoke_agent pulsegate-payments` to see
 
 When tracing is enabled the runner samples every agent run. A random conversation ID links the agent, model, tools and MCP calls. On the first successful claim, the Worker records `approval.wait_ms` from the saved request and decision times. This excludes polling delay. Filter `approval.method` by `passkey` or `rule` to distinguish human decisions from automatic approvals. The phone's separate browser request is outside the agent trace. The status tool captures the wait and its outcome. Successful claims provide the timing metric. Pending and unclaimed requests do not.
 
-The default runner deletes a used receipt. A model asking to use it again gets `receipt_unavailable` locally. For the hosted staging demonstration only, set `PULSEGATE_DEMO_SECOND_REDEEM=1` for one invocation of `npm run agent:llm`. This asks for a human decision even if a rule matches. After the first confirmed simulated redemption the runner makes one additional call with the same receipt and expects `receipt_refused`. A second success, expiry or transport failure fails the demonstration. Leave the switch unset in normal configurations.
+The default runner deletes a used receipt. A model asking to use it again gets `receipt_unavailable` locally. For the hosted staging demonstration only, set `PULSEGATE_DEMO_SECOND_REDEEM=1` for one invocation of `bun run agent:llm`. This asks for a human decision even if a rule matches. After the first confirmed simulated redemption the runner makes one additional call with the same receipt and expects `receipt_refused`. A second success, expiry or transport failure fails the demonstration. Leave the switch unset in normal configurations.
 
 Graph `redeem.outcome` on MCP tool calls for `redeemed`, `refused` and `expired`. A refusal is still an SDK error.
 

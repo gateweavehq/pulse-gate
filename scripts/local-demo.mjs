@@ -102,7 +102,7 @@ export function setup(argv, run = execFileSync, platform = process.platform) {
   const [major, minor] = process.versions.node.split(".").map(Number);
   if (major < 22 || (major === 22 && minor < 12)) throw Error("Install Node 22.12 or later.");
   if (!existsSync(config) || !existsSync("node_modules/typescript/bin/tsc") || !existsSync("node_modules/electron/package.json")) {
-    throw Error("Run npm ci --include=optional from the repository root first.");
+    throw Error("Run bun install --frozen-lockfile from the repository root first.");
   }
 
   const env = { ...process.env };
@@ -136,7 +136,7 @@ export function setup(argv, run = execFileSync, platform = process.platform) {
   const enrolled = query(`SELECT a.id FROM staging_approvers a WHERE a.name = '${owner}'
     AND a.revoked_at IS NULL AND EXISTS (SELECT 1 FROM approval_passkeys p
     WHERE p.approver_id = a.id AND p.revoked_at IS NULL)`);
-  console.log("Terminal 1 (keep running)\nnpm run dev:local");
+  console.log("Terminal 1 (keep running)\nbun run dev:local");
   if (!enrolled.length) {
     console.log(`Register a passkey in your browser using this private invite:\n${origin}/#invite=${invite(query)}`);
     console.log("Then in terminal 2 run\nnode scripts/local-demo.mjs --link");
@@ -146,7 +146,7 @@ export function setup(argv, run = execFileSync, platform = process.platform) {
   console.log("Checking local agent keys and linking the companion...");
   provision(query);
   console.log("Set SMARTSPECTRA_API_KEY in the root .env for real measurement.");
-  console.log("Terminal 2\nnpm start");
+  console.log("Terminal 2\nbun run start");
   console.log("Terminal 3 (PowerShell)");
   console.log(`$env:PULSEGATE_STAGING_URL='${origin}'`);
   console.log("node demo-agent.mjs --staging --key-file .local-demo/executor.key --amount 4900 --to vendor@gateweave.com");

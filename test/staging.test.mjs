@@ -1201,11 +1201,13 @@ function mcp(env, key, path = "/mcp") {
 
 test("the MCP server is an exact direct dependency in both manifests", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url)));
-  const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url)));
+  // bun.lock is JSON with trailing commas.
+  const lockText = readFileSync(new URL("../bun.lock", import.meta.url), "utf8");
+  const lock = JSON.parse(lockText.replace(/,(\s*[}\]])/g, "$1"));
   const name = "@modelcontextprotocol/server";
-  const version = lock.packages["node_modules/" + name].version;
+  const version = lock.packages[name][0].slice(name.length + 1);
   assert.equal(manifest.dependencies[name], version);
-  assert.equal(lock.packages[""].dependencies[name], version);
+  assert.equal(lock.workspaces[""].dependencies[name], version);
 });
 
 test("MCP caps streamed bodies at 16 KiB regardless of Content-Length", async t => {
