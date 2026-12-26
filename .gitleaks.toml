@@ -436,3 +436,16 @@ targetRules = ["generic-api-key"]
 paths = ['''^packages/sync-server/test/portable-boundary\.test\.ts$''']
 regexTarget = "secret"
 regexes = ['''^PROTECTED_SENTINEL_TRK207$''']
+
+[[allowlists]]
+description = "agent-bus registry: SHA-256 hashes of the seats' random keys, never a key"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^agents\.registry\.json$''']
+regexTarget = "secret"
+regexes = ['''^[0-9a-f]{64}$''']
+
+[[allowlists]]
+description = "pulse-gate passkey fixture: ids and public answers of a made-up passkey for pulse.test, no private key"
+targetRules = ["generic-api-key"]
+paths = ['''^test/fixtures/passkey\.json$''']
