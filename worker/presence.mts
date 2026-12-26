@@ -1,8 +1,9 @@
 import { base64url } from "jose";
-import { z } from "zod";
+import * as v from "valibot";
 import { canonicalJSON } from "../shared/action.mjs";
 import type { PolicyDatabase } from "./issuance.js";
 import { COUNTDOWN_MS, pickPlan, secondaryMin, secondaryWindow, sideOf, timing } from "../src/presencePlan.js";
+import { zodStrictObject } from "./schema.mjs";
 
 // The first 32 bits of a v4 UUID are random. Reconstruct the issued plan
 // from the stored nonce without trusting a client-supplied plan.
@@ -13,36 +14,45 @@ const nonceMs = 120_000;
 const handoffMs = 180_000;
 
 const REACTION_TOLERANCE_MS = 20;
-const step = z.strictObject({
-  action: z.enum(["close-eyes", "turn-left", "turn-right"]),
-  side: z.enum(["left", "right"]).nullable(),
-  cueDelayMs: z.number().int(),
-  reactionMs: z.number().int(),
-}).refine(({ action, side, cueDelayMs, reactionMs }) => {
+// Zod 4.6.7's `.int()` means a safe integer; its number refuses ±Infinity.
+const int = v.pipe(v.number(), v.safeInteger());
+const stepAction = v.picklist(["close-eyes", "turn-left", "turn-right"]);
+const step = v.pipe(zodStrictObject({
+  action: stepAction,
+  side: v.nullable(v.picklist(["left", "right"])),
+  cueDelayMs: int,
+  reactionMs: int,
+}), v.check(({ action, side, cueDelayMs, reactionMs }) => {
   const { minDelay, maxDelay, minReaction, maxReaction } = timing(action);
   return side === sideOf(action) && cueDelayMs >= minDelay && cueDelayMs <= maxDelay &&
     reactionMs >= minReaction - REACTION_TOLERANCE_MS && reactionMs <= maxReaction + REACTION_TOLERANCE_MS;
-});
-const pass = z.strictObject({
-  method: z.literal("smartspectra"), liveSignal: z.literal(true),
-  challenge: z.tuple([step, step, step]), completedAt: z.number().int().positive(),
-  attention: z.literal("ok"),
-});
-const storedPass = z.union([
-  pass.extend({ plan: z.literal("turns").optional() }),
-  z.strictObject({
-    method: z.literal("smartspectra-server"), liveSignal: z.literal(true), attention: z.literal("ok"),
-    completedAt: z.number().int(),
-    challenge: z.union([
-      z.tuple([z.strictObject({ action: z.enum(["turn-left", "turn-right"]) })]),
-      z.array(z.strictObject({ action: step.shape.action })).length(3),
+}));
+const passEntries = {
+  method: v.literal("smartspectra"), liveSignal: v.literal(true),
+  challenge: v.strictTuple([step, step, step]), completedAt: v.pipe(int, v.gtValue(0)),
+  attention: v.literal("ok"),
+};
+const pass = zodStrictObject(passEntries);
+const storedPass = v.union([
+  zodStrictObject({ ...passEntries, plan: v.optional(v.literal("turns")) }),
+  zodStrictObject({
+    method: v.literal("smartspectra-server"), liveSignal: v.literal(true), attention: v.literal("ok"),
+    completedAt: int,
+    challenge: v.union([
+      v.strictTuple([zodStrictObject({ action: v.picklist(["turn-left", "turn-right"]) })]),
+      v.pipe(v.array(zodStrictObject({ action: stepAction })), v.length(3)),
     ]),
   }),
 ]);
-const result = z.discriminatedUnion("attention", [pass, pass.extend({
-  attention: z.literal("low"), liveSignal: z.boolean(), challenge: z.array(step).max(3),
+// Zod's discriminated union on `attention`: the two values differ, so a union decides the same.
+const result = v.union([pass, zodStrictObject({
+  ...passEntries, attention: v.literal("low"), liveSignal: v.boolean(), challenge: v.pipe(v.array(step), v.maxLength(3)),
 })]);
-const submission = z.strictObject({ id: z.string(), nonce: z.uuid(), result });
+// Zod's uuid without a version: any version from 1 to 8, or the nil and max UUIDs.
+const uuid = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
+const submission = zodStrictObject({ id: v.string(), nonce: v.pipe(v.string(), v.regex(uuid)), result });
+/** Read by test/zod-parity.test.mjs, which holds the Zod schemas these replaced. */
+export const presenceSchemas = { submission, storedPass };
 
 async function hash(value: unknown) {
   const bytes = new TextEncoder().encode(canonicalJSON(value));
@@ -80,9 +90,9 @@ export async function presenceOperation(db: PolicyDatabase, agentId: string, bod
     const eligible = await db.prepare(`SELECT 1 ${scope}`).bind(agentId, body.id, now).first();
     return eligible ? "limit" : null;
   }
-  const parsed = submission.safeParse(body);
+  const parsed = v.safeParse(submission, body);
   if (!parsed.success) return null;
-  const { nonce, result: check } = parsed.data;
+  const { nonce, result: check } = parsed.output;
   const issued = await db.prepare(`SELECT turns_only, created_at FROM staging_presence
     WHERE id = ? AND proposal_id = ? AND agent_id = ? AND used_at IS NULL AND expires_at > ?`)
     .bind(nonce, body.id, agentId, now).first<{ turns_only: number; created_at: number }>();
@@ -124,8 +134,9 @@ export async function acceptedPresence(db: PolicyDatabase, proposal: string, dig
     .first<{ id: string; result_json: string; result_hash: string; used_at: number; expires_at: number }>();
   if (!row) return;
   if (row.expires_at <= Date.now()) return "expired" as const;
-  const check = storedPass.safeParse(JSON.parse(row.result_json)).data;
-  if (!check) return;
+  const stored = v.safeParse(storedPass, JSON.parse(row.result_json));
+  if (!stored.success) return;
+  const check = stored.output;
   if (await hash(check) !== row.result_hash) return;
   const nonce = await hash(["pulsegate-presence-v1", challengeId, digest, row.id, row.result_hash]);
   return { id: row.id, hash: row.result_hash, nonce, expiresAt: row.expires_at,
