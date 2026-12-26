@@ -1,6 +1,6 @@
 [install]
-# A dependency version may enter only 14 days (1209600 seconds) after it was published. Bun checks
+# A dependency version may enter only 3 days (259200 seconds) after it was published. Bun checks
 # this when it resolves a version, not when it installs what bun.lock already holds.
-minimumReleaseAge = 1209600
+minimumReleaseAge = 259200
 # The layout npm made, so packages find the same dependencies they found under npm.
 linker = "hoisted"
