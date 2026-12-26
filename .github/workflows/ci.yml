@@ -30,6 +30,11 @@ jobs:
           bun-version: "1.5.0"
       - name: Install test dependencies
         run: bun install --frozen-lockfile --ignore-scripts
+      # GitHub does not read bun.lock, so its package warnings never see these versions. This
+      # step asks the registry about every locked version: a critical finding always fails, and a
+      # high one fails unless scripts/dependency-audit-policy.json accepts exactly that finding.
+      - name: Audit dependency policy
+        run: bun run audit:dependencies
       - name: Typecheck
         run: bun run typecheck
       - name: Test
