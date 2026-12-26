@@ -492,7 +492,7 @@ test("only the mobile approval bar sticks to the safe bottom edge", () => {
 
 test("public fonts are pinned, local, preloaded and limited to six Latin WOFF2 files", () => {
   const { devDependencies } = JSON.parse(readFileSync("package.json", "utf8"));
-  for (const pkg of ["@fontsource-variable/inter", "@fontsource/plus-jakarta-sans"]) assert.equal(devDependencies[pkg], "5.3.0");
+  for (const [pkg, version] of [["@fontsource-variable/inter", "5.3.2"], ["@fontsource/plus-jakarta-sans", "5.3.1"]]) assert.equal(devDependencies[pkg], version);
   const fonts = ["latin", "latin-ext"].flatMap(subset => [
     `inter-${subset}-wght-normal.woff2`, `plus-jakarta-sans-${subset}-800-normal.woff2`, `plus-jakarta-sans-${subset}-700-normal.woff2`,
   ]);
