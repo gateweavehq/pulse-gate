@@ -20,6 +20,7 @@ import { ApprovalLive, type LiveState } from "./live.mjs";
 import { approveByPolicy, approveWithPasskey, redeemSignedApproval } from "./approval.mjs";
 import type { PolicyDatabase, WriteResult } from "./issuance.js";
 import { isTopLevelPasskeyResponse, verifyApprovalPasskey } from "./passkeys.js";
+import { type DemoEnv, pruneDemo, serveDemo } from "./demo.mjs";
 import { actionHash, canonicalJSON } from "../shared/action.mjs";
 import { Approver, entryFromRow, type QueueRow } from "./approver.mjs";
 import { publicKey, readPushKeys, sendApprovalPush, sendPush, validEndpoint } from "./push.mjs";
@@ -29,12 +30,11 @@ import { approverHash, connectivityNonce, connectivityPayload, connectivityWindo
 
 export { ApprovalLive, Approver };
 
-interface Env extends ClipEnv {
+interface Env extends ClipEnv, DemoEnv {
   LIVE_CHECK?: DurableObjectNamespace;
   STRIPE_SANDBOX_KEY?: string;
   SENTRY_DSN?: string;
   STAGING_ALLOW_DEMO_SECOND_REDEEM?: string;
-  CEREMONY_LIMITER?: RateLimit;
   Approver: DurableObjectNamespace<Approver>;
   ApprovalLive: DurableObjectNamespace<ApprovalLive>;
   DB: PolicyDatabase;
@@ -1112,6 +1112,12 @@ const handler = {
         return new Response(null, { status: 204, headers: { "Cache-Control": "no-store", ...clipCopy.consentHeaders(policy) } });
       }
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+      if (url.pathname.startsWith("/api/demo/")) {
+        if (url.origin !== env.STAGING_ORIGIN) return json({ error: "not_found" }, 404);
+        const body = await readBody(request);
+        return body instanceof Response ? body : await serveDemo(request, env, url.pathname.slice("/api/demo/".length), body,
+          { origin: env.STAGING_ORIGIN, keyId: signingKeyId, signingJwk: env.STAGING_SIGNING_JWK });
+      }
       const agentRoute = url.pathname.startsWith("/api/agent/");
       const agent = agentRoute && url.origin === env.STAGING_ORIGIN ? await agentFrom(request, env) : null;
       if (agentRoute && !agent) return agentUnauthorized();
@@ -1499,7 +1505,7 @@ export default {
   async scheduled(_event: ScheduledController, env: Env) {
     const now = Date.now();
     // Existing objects still expire after new writes are switched off.
-    await Promise.all([prunePresence(env.DB, now), env.CLIPS && expireClips(env.CLIPS, now)]);
+    await Promise.all([prunePresence(env.DB, now), pruneDemo(env.DB, now), env.CLIPS && expireClips(env.CLIPS, now)]);
   },
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     return (env.SENTRY_DSN?.trim() ? traced : handler).fetch(request, env, ctx);

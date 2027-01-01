@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <title>Approve a demo booking · PulseGate</title>
+  <link rel="icon" href="/logo-light.svg">
+  <link rel="stylesheet" href="/demo.css">
+  <script defer src="/demo.js"></script>
+</head>
+<body>
+  <main>
+    <header><img src="/logo-light.svg" width="28" height="28" alt=""><strong>PulseGate</strong></header>
+    <p class="demo">Demo: approvals here unlock only a simulated action.</p>
+    <h1 id="title" tabindex="-1">Opening the request…</h1>
+    <p id="lead" role="status"></p>
+    <section id="request" hidden>
+      <dl id="facts"></dl>
+      <p id="consequence"></p>
+      <div class="buttons">
+        <button id="approve" class="main" type="button">Approve</button>
+        <button id="decline" type="button">Decline</button>
+      </div>
+      <p id="left" class="fine"></p>
+    </section>
+    <p id="privacy" class="fine">The first approval creates a passkey for this demo on your device. Your fingerprint, face or PIN never leaves it. We delete the request and our half of the passkey within a day. You can remove yours in your device's password settings.</p>
+    <noscript>This page needs JavaScript to use your passkey.</noscript>
+  </main>
+</body>
+</html>

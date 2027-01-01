@@ -36,7 +36,7 @@ type Fields = Record<string, v.GenericSchema>;
 
 // The same detail the Zod schema's first problem gave: Zod 4.6.7 checks the declared fields in
 // order, then names unknown keys; a literal or an option list names its values.
-function define<const F extends Fields>(title: string, fields: F, describe: (args: { [K in keyof F]: v.InferOutput<F[K]> }) => Presentation, simulated = true) {
+export function define<const F extends Fields>(title: string, fields: F, describe: (args: { [K in keyof F]: v.InferOutput<F[K]> }) => Presentation, simulated = true) {
   return (args: unknown) => {
     // Only use catalog field names and constraints. Unknown keys can contain private input.
     if (!isObject(args)) return { view: null, detail: "args must be an object" };

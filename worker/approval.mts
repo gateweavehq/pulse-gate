@@ -53,6 +53,7 @@ function signReceipt(challenge: VerifiedApproval["challenge"], jti: string, nowM
   config: ApprovalTokenConfig & { privateKey: CryptoKey }, policy?: string) {
   return new SignJWT({ act: challenge.actionHash, nonce: challenge.nonce, ...(policy && { policy }),
     ...(challenge.practice && { practice: true }),
+    ...(challenge.demo && { demo: true }),
     ...(challenge.presence && { presence: challenge.presence }) })
     .setProtectedHeader({ alg: algorithm, typ: tokenType, kid: config.keyId })
     .setIssuer(config.issuer)
@@ -67,7 +68,7 @@ function signReceipt(challenge: VerifiedApproval["challenge"], jti: string, nowM
 export async function redeemSignedApproval(
   db: ApprovalDatabase,
   token: string,
-  expected: { audience: string; actionHash: string; requirePresence?: boolean; practice?: boolean },
+  expected: { audience: string; actionHash: string; requirePresence?: boolean; practice?: boolean; demo?: boolean },
   config: ApprovalTokenConfig & { publicKey: CryptoKey },
   clock = Date.now,
   onExpired?: () => void,
@@ -86,6 +87,7 @@ export async function redeemSignedApproval(
     });
     if (
       (payload.practice === true) !== !!expected.practice
+      || (payload.demo === true) !== !!expected.demo
       || (expected.requirePresence && !payload.presence)
       || protectedHeader.kid !== config.keyId || payload.aud !== expected.audience
       || payload.act !== expected.actionHash || typeof payload.nonce !== "string" || !payload.nonce
