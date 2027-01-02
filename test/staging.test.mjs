@@ -35,7 +35,7 @@ const tester = "tester";
 const cookieName = "__Host-pg_session";
 const routes = ["enroll/start", "enroll/finish", "approval/start", "approval/finish", "approval/reject", "redeem"];
 
-const migrations = ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence", "0019_targeted_test_proposal", "0020_push_sw_version", "0021_connectivity_pings", "0022_proposal_owner"];
+const migrations = ["0001_init", "0002_approval_receipts", "0003_atomic_approval_issuance", "0004_staging_enrollments", "0005_staging_proposals", "0006_push_subscriptions", "0007_staging_agents", "0008_staging_approvers", "0009_proposal_reason", "0010_policy_history", "0011_push_encryption_keys", "0012_presence", "0013_turns_only", "0014_presence_cleanup", "0015_reject_reason", "0016_device_names", "0017_session_passkey", "0018_browser_presence", "0019_targeted_test_proposal", "0020_push_sw_version", "0021_connectivity_pings", "0022_proposal_owner", "0023_demo_door"];
 
 async function setup(t, beforeApprovers) {
   const sql = new DatabaseSync(":memory:");
@@ -4365,7 +4365,7 @@ test("each owner has its own cap of twenty pending proposals", async t => {
 test("migration 0022 backfills owners, expires ownerless pending rows and refuses new ownerless rows", () => {
   const sql = new DatabaseSync(":memory:");
   try {
-    for (const name of migrations.slice(0, -1)) sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
+    for (const name of migrations.slice(0, migrations.indexOf("0022_proposal_owner"))) sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
     sql.exec(`INSERT INTO staging_approvers (id, name, created_at) VALUES ('a', 'A', 1), ('b', 'B', 1);
       INSERT INTO staging_agents (id, name, key_hash, created_at) VALUES ('linked', 'companion', 'h1', 1), ('loose', 'executor', 'h2', 1);
       INSERT INTO staging_companions VALUES ('linked', 'a');
@@ -4397,7 +4397,7 @@ test("migration 0022 backfills owners, expires ownerless pending rows and refuse
 test("migration 0022 keeps each decided proposal with the approver who decided it, not the agent's present link", () => {
   const sql = new DatabaseSync(":memory:");
   try {
-    for (const name of migrations.slice(0, -1)) sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
+    for (const name of migrations.slice(0, migrations.indexOf("0022_proposal_owner"))) sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
     // "relinked" was B's agent and is now linked to A; "unlinked" was B's agent and has no link now.
     sql.exec(`INSERT INTO staging_approvers (id, name, created_at) VALUES ('a', 'A', 1), ('b', 'B', 1);
       INSERT INTO staging_agents (id, name, key_hash, created_at) VALUES ('relinked', 'companion', 'h1', 1), ('unlinked', 'executor', 'h2', 1);

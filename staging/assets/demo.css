@@ -1,0 +1,24 @@
+@font-face { font-family: "DM Sans"; src: url("/fonts/dm-sans.woff2") format("woff2"); font-weight: 100 1000; font-display: swap; }
+:root { color-scheme: light dark; --paper: #f7f5f1; --card: #fff; --ink: #1d1b18; --muted: #5f5a52; --line: #ddd7cd; --edge: #857a69; --yes: #0b7a45; --on-yes: #fff; --mark: #efe6d6; }
+@media (prefers-color-scheme: dark) { :root { --paper: #181c19; --card: #212623; --ink: #eceee9; --muted: #adb3ab; --line: #363d38; --edge: #7f887f; --yes: #58c98e; --on-yes: #0c2316; --mark: #33302a; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.5 "DM Sans", system-ui, sans-serif; }
+main { max-width: 30rem; margin: auto; padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left)); }
+header { display: flex; align-items: center; gap: 9px; font-size: 1.1rem; }
+.demo { margin: 20px 0; padding: 10px 14px; border-radius: 8px; background: var(--mark); font-weight: 600; }
+h1 { margin: 0 0 6px; font-size: 1.75rem; line-height: 1.2; letter-spacing: -.02em; text-wrap: balance; }
+h1:focus { outline: none; }
+#lead { margin: 0 0 18px; color: var(--muted); }
+#request { border: 1px solid var(--line); border-radius: 16px; background: var(--card); padding: 20px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 20px; margin: 0; }
+dt { color: var(--muted); } dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+#consequence { margin: 18px 0; }
+.buttons { display: grid; gap: 10px; }
+button { min-height: 50px; border: 1px solid var(--edge); border-radius: 10px; background: transparent; color: var(--ink); font: 650 1rem "DM Sans", system-ui, sans-serif; cursor: pointer; }
+button.main { border-color: transparent; background: var(--yes); color: var(--on-yes); }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 3px solid var(--edge); outline-offset: 3px; }
+.fine { font-size: .9rem; color: var(--muted); }
+#left { margin: 14px 0 0; font-variant-numeric: tabular-nums; }
+#privacy { margin-top: 20px; }

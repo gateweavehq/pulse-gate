@@ -360,3 +360,30 @@ Leave the supplied config unchanged. In a private staging config next to it, mer
 ```
 
 Use a private bucket and configure the [R2 lifecycle backstop](../README.md#browser-clip-retention) before enabling retention.
+
+## Demo door
+
+A demo site can let a visitor approve one simulated booking with a passkey on the visitor's own device. The door is off unless all three settings exist:
+
+| Setting | Meaning |
+| --- | --- |
+| `DEMO_DOOR` | `on` opens it. Any other value closes it at once, also for requests already open. |
+| `DEMO_DOOR_KEY` | Secret of at least 32 characters. Only the demo site's server holds it. |
+| `DEMO_DOOR_AUDIENCE` | The receipt audience. Use a name no other executor has. |
+
+Apply `0023_demo_door.sql` first. The site's server sends `POST` requests with `Authorization: Bearer <DEMO_DOOR_KEY>`:
+
+| Call | Body | Answer |
+| --- | --- | --- |
+| `/api/demo/request` | `{ action: "book_stay", args, network }` | `{ id, url, expiresAt }`. Show `url` to the visitor as a link or QR code. |
+| `/api/demo/status` | `{ id }` | `{ status }`: `pending`, `approved`, `declined`, `expired` or `collected`. The first `approved` answer also holds `receipt`. No later answer does. |
+| `/api/demo/redeem` | `{ receipt, action, args }` | `{ redeemed: true }` once, otherwise status 409. |
+
+`args` has exactly `room`, `arrival`, `departure`, `guests`, `guest_name` and `total_eur`. `network` is a keyed SHA-256 digest of the visitor's network, so no address reaches this service.
+
+- A request and its receipt each last 120 seconds. One link gives one decision.
+- 12 requests per network and hour, 400 per day (UTC), counted in D1.
+- The receipt has the usual format, the demo audience and `demo: true`. The staging executor refuses it, and a demo passkey opens no staging session.
+- No push, mail or message is sent, and no approver account is made.
+- The cleaning job deletes requests, receipts and passkeys after 12 hours without use, at the latest after 24. It also runs when the door is closed.
+- It shows that somebody with this device confirmed these exact details. It does not show who that is, and there is no live check.
